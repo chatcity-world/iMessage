@@ -51,6 +51,27 @@ const defaultSettings = {
     npcs: [], // {id, name, desc, image, scope, scopeName}
 };
 
+const FIXED_SETTINGS = {
+    enabled: true,
+    autoDetect: true,
+    detectUserMessages: true, // 캐릭터 메시지·내 메시지 둘 다 감지
+    keywords: DEFAULT_KEYWORDS,
+    autoReply: true,
+    replyDelay: 1500,
+    injectToMain: true,
+    injectPerThread: 8,
+    injectDepth: 2,
+    summaryEnabled: true,
+    summaryBatch: 10,
+    extraInstruction: '',
+    timeMode: 'auto',
+    scanDepth: 40,
+    theme: 'auto',
+    bannerEnabled: true,
+    bannerDuration: 5,
+    sound: true,
+};
+
 /* ---------------------------------------------------------------- utils */
 
 const ctx = () => SillyTavern.getContext();
@@ -62,6 +83,8 @@ function settings() {
     for (const [k, v] of Object.entries(defaultSettings)) {
         if (s[k] === undefined) s[k] = Array.isArray(v) ? [] : v;
     }
+    // 설정 화면에 없는 항목은 항상 기본값으로 고정
+    Object.assign(s, FIXED_SETTINGS);
     return s;
 }
 
@@ -1454,74 +1477,17 @@ function buildSettings() {
     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
   </div>
   <div class="inline-drawer-content">
-    <label class="checkbox_label"><input type="checkbox" data-k="enabled"> 사용</label>
-    <div class="flex-container">
-      <div id="ism_open" class="menu_button">메시지 열기</div>
-      <div id="ism_test" class="menu_button">알림 테스트</div>
-    </div>
-    <small>마법봉(입력창 왼쪽) 메뉴 → iMessage 로도 열 수 있어요.</small>
-
-    <div class="ism-sec">출력 언어</div>
-    <select data-k="outputLang" class="text_pole">
-      <option value="ko">한출 — 한국어로 문자</option>
-      <option value="en">영출 — 영어 문자 + 아래에 작게 한국어 번역</option>
-    </select>
-
-    <div class="ism-sec">화면</div>
-    <label>테마
-      <select data-k="theme" class="text_pole">
-        <option value="auto">시스템 따라가기</option>
-        <option value="light">라이트</option>
-        <option value="dark">다크</option>
+    <label>출력 언어
+      <select data-k="outputLang" class="text_pole">
+        <option value="ko">한출</option>
+        <option value="en">영출 (영어 + 한국어 번역)</option>
       </select></label>
     <label>글자 크기 <input type="number" data-k="fontSize" class="text_pole" min="12" max="26"> px</label>
 
-    <div class="ism-sec">알림</div>
-    <label class="checkbox_label"><input type="checkbox" data-k="bannerEnabled"> 알림 배너</label>
-    <label>배너 표시 시간 <input type="number" data-k="bannerDuration" class="text_pole" min="2" max="30"> 초</label>
-    <label class="checkbox_label"><input type="checkbox" data-k="sound"> 알림음</label>
-
     <div class="ism-sec">NPC</div>
-    <small>NPC를 추가하면 메시지 앱에서 대화할 수 있어요. 프사는 눌러서 바꿀 수 있어요.</small>
     <div id="ism_npcs"></div>
     <div id="ism_addnpc" class="menu_button"><i class="fa-solid fa-user-plus"></i> NPC 추가</div>
     <input type="file" id="ism_npcfile" accept="image/*" hidden>
-
-    <div class="ism-sec">메인 채팅 감지</div>
-    <label class="checkbox_label"><input type="checkbox" data-k="autoDetect"> 메인 채팅에서 문자 묘사가 나오면 알림 + 문자 생성</label>
-    <label class="checkbox_label"><input type="checkbox" data-k="detectUserMessages"> 내(유저) 메시지도 감지</label>
-    <small>감지 키워드 (쉼표로 구분). 키워드 바로 앞에 나온 이름(캐릭터/NPC)이 보낸 사람이 돼요.</small>
-    <textarea data-k="keywords" class="text_pole" rows="3"></textarea>
-
-    <div class="ism-sec">시간</div>
-    <select data-k="timeMode" class="text_pole">
-      <option value="auto">메인 채팅에서 자동 감지</option>
-      <option value="manual">직접 지정</option>
-      <option value="real">실제 현재 시간</option>
-    </select>
-    <input type="datetime-local" data-k="manualTime" class="text_pole" id="ism_manualTime">
-    <small id="ism_timePreview"></small>
-    <label>감지할 최근 메시지 수 <input type="number" data-k="scanDepth" class="text_pole" min="1" max="500"></label>
-
-    <div class="ism-sec">답장 / 기억</div>
-    <label class="checkbox_label"><input type="checkbox" data-k="autoReply"> 내가 문자 보내면 자동 답장</label>
-    <label>답장 대기 <input type="number" data-k="replyDelay" class="text_pole" min="300" step="100"> ms</label>
-    <label class="checkbox_label"><input type="checkbox" data-k="injectToMain"> 문자 내역을 메인 롤플 프롬프트에 넣기</label>
-    <label>대화방별 최근 문자 수 <input type="number" data-k="injectPerThread" class="text_pole" min="1" max="50"></label>
-    <label class="checkbox_label"><input type="checkbox" data-k="summaryEnabled"> 오래된 문자 자동 요약 (대화방별)</label>
-    <label>밀려난 문자가 <input type="number" data-k="summaryBatch" class="text_pole" min="2" max="50"> 개 쌓이면 요약</label>
-    <small>대화방마다 최근 문자는 그대로, 그보다 오래된 문자는 요약으로 메인 롤플에 들어가요.</small>
-    <div class="flex-container">
-      <div id="ism_sumnow" class="menu_button">지금 요약하기</div>
-      <div id="ism_sumview" class="menu_button">요약 보기 / 수정</div>
-    </div>
-    <div id="ism_sumbox"></div>
-    <label>삽입 깊이 <input type="number" data-k="injectDepth" class="text_pole" min="0" max="50"></label>
-    <small>추가 지시 (선택)</small>
-    <textarea data-k="extraInstruction" class="text_pole" rows="2" placeholder="예: 문자할 땐 마침표 안 찍고 ㅋㅋ 자주 씀"></textarea>
-
-    <div class="ism-sec"></div>
-    <div id="ism_clear" class="menu_button redWarningBG">이 채팅의 문자 전부 삭제</div>
   </div>
 </div>`;
     $('#extensions_settings2').append(html);
