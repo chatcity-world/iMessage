@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.9.3';
+const ISM_VERSION = '2.9.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -525,6 +525,19 @@ function updateInjection(forceEmpty = false) {
 /* ------------------------------------------------------------ generation */
 
 let mainGenerating = false;
+
+/** 메인 채팅이 실제로 생성 중인지: 이벤트 플래그 + 실리태번의 '중지' 버튼이 보이는지로 판단
+ *  (번역 확장 등 다른 확장이 시작 이벤트만 남기고 끝 이벤트를 안 보내 플래그가 꼬이는 경우 대비) */
+function mainBusy() {
+    if (!mainGenerating) return false;
+    const stop = document.getElementById('mes_stop');
+    if (stop) {
+        const st = getComputedStyle(stop);
+        const visible = st.display !== 'none' && st.visibility !== 'hidden' && stop.offsetParent !== null;
+        if (!visible) { mainGenerating = false; return false; }
+    }
+    return true;
+}
 let ourGenerating = false;
 const replyTimers = {};
 const queue = [];
@@ -791,7 +804,7 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
 
 async function waitMainIdle() {
     let n = 0;
-    while (mainGenerating && n < 600) { await sleep(500); n++; }
+    while (mainBusy() && n < 600) { await sleep(500); n++; }
 }
 
 function forceChIdFor(tid) {
@@ -1032,7 +1045,7 @@ let pendingTranslations = 0;
 
 async function translateUserMessage(tid, msg) {
     let n = 0;
-    while ((ourGenerating || mainGenerating) && n++ < 120) await sleep(500);
+    while ((ourGenerating || mainBusy()) && n++ < 120) await sleep(500);
     const tc = contactById(tid);
     const to = tc?.type === 'group' ? `the group chat "${tc.name}"` : (tc?.name || 'a friend');
     const prompt = [
@@ -1378,7 +1391,7 @@ function scheduleDetect() {
     clearTimeout(detectTimer);
     detectTimer = setTimeout(() => {
         // 메인이 아직 생성(스트리밍) 중이면 중간 글자로 처리하지 않음 → 생성 끝날 때 다시 불림
-        if (mainGenerating) return;
+        if (mainBusy()) return;
         const chat = ctx().chat || [];
         const last = chat.length - 1;
         // 바로 앞이 내 메시지면 그것부터 (순서: 내 문자 → 답장)
@@ -2339,6 +2352,8 @@ jQuery(async () => {
     ev.on(T.GENERATION_ENDED, () => { mainGenerating = false; scheduleDetect(); retryPending(); rerender(); setTimeout(() => scanNpcs(), 4000); });
     if (T.GENERATION_STOPPED) ev.on(T.GENERATION_STOPPED, () => { mainGenerating = false; });
     ev.on(T.MESSAGE_RECEIVED, scheduleDetect);
+    if (T.CHARACTER_MESSAGE_RENDERED) ev.on(T.CHARACTER_MESSAGE_RENDERED, scheduleDetect);
+    if (T.MESSAGE_SWIPED) ev.on(T.MESSAGE_SWIPED, () => setTimeout(scheduleDetect, 500));
     ev.on(T.MESSAGE_SENT, () => { if (settings().detectUserMessages) scheduleDetect(); });
     if (T.GROUP_UPDATED) ev.on(T.GROUP_UPDATED, () => rerender());
 
