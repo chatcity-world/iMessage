@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.8.6';
+const ISM_VERSION = '2.8.7';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -861,7 +861,9 @@ async function runQueue() {
                     await sleep(Math.min(2200, 500 + items[i].text.length * 35));
                 }
                 // 같은 장면을 다시 처리해도 중복으로 안 들어가게
-                if (items[i].src && th.messages.some(m => m.sender === items[i].sender && (m.src === items[i].src || normText(m.text) === normText(items[i].text)))) continue;
+                const recent = th.messages.slice(-25);
+                const nt = normText(items[i].text);
+                if (recent.some(m => m.sender === items[i].sender && ((items[i].src && m.src === items[i].src) || (nt && (normText(m.text) === nt || normText(m.tr) === nt))))) continue;
                 const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: burstTime, read: isUser ? false : isThreadVisible(job.tid) };
                 if (items[i].src) msg.src = items[i].src;
                 if (items[i].tr) msg.tr = items[i].tr;
@@ -1089,9 +1091,22 @@ function extractQuotes(text) {
 /** 본문에서 "이름: 내용" 줄 뽑기 → [{ sender, text }] (sender: 연락처 id 또는 'user') */
 function extractNamedLines(text, members) {
     const out = [];
-    for (const raw of String(text || '').split(/\n+/)) {
-        const m = raw.trim().match(/^[*_\s"“]*([^:：*_\n"“]{1,30}?)[*_\s"”]*[:：]\s*(.+)$/);
-        if (!m) continue;
+    const whoIs = (nm) => nameMatches(userName(), nm) ? 'user' : (members.find(mm => nameMatches(mm.name, nm))?.id || null);
+    let current = null; // "이름" 한 줄 다음 줄들이 그 사람 메시지인 형식
+    for (const raw of String(text || '').split(/\n/)) {
+        const line = raw.trim();
+        if (!line) { current = null; continue; }
+        const solo = line.match(/^[*_\s\[【(]*([^:：*_\[\]【】()\n"“]{1,30}?)[*_\s\]】)]*[:：]?\s*$/);
+        if (solo && whoIs(solo[1].trim())) { current = whoIs(solo[1].trim()); continue; }
+        const m = line.match(/^[*_\s"“\[【]*([^:：*_\n"“\]】]{1,30}?)[*_\s"”\]】]*[:：]\s*(.+)$/)
+            || line.match(/^[*_\s]*[\[【(]\s*([^\]】)\n]{1,30}?)\s*[\]】)][*_\s]*(.+)$/);
+        if (!m) {
+            if (current && /^[>"“'‘]/.test(line)) {
+                const b = line.replace(/^>\s*/, '').replace(/^["“'‘]+|["”'’]+$/g, '').trim();
+                if (b) out.push({ sender: current, text: b });
+            } else current = null;
+            continue;
+        }
         const nm = m[1].trim();
         let body = m[2].trim().replace(/^[*_\s]+|[*_\s]+$/g, '').replace(/^["“']+|["”']+$/g, '').trim();
         if (!body) continue;
@@ -1210,7 +1225,7 @@ async function checkMainChat(atIndex) {
             `The latest story message shows activity in the group chat "${g.name}" on ${userName()}'s phone (members: ${groupMembers(g).map(m => m.name).join(', ')}). ` +
             'Transcribe the group chat messages that appear in the story, in order, one bubble per line as "Name: message". If the story quotes the exact words, use them; if it only describes them, write the natural messages. ' +
             `If ${userName()} sent something to the group in this scene, put it on lines starting with ">> ". Do not invent messages the story does not imply.`,
-            { allowSkip: true, allowUserLines: true });
+            { allowSkip: true, allowUserLines: !!msg.is_user });
         return;
     }
 
@@ -1321,6 +1336,8 @@ let detectChain = Promise.resolve();
 function scheduleDetect() {
     clearTimeout(detectTimer);
     detectTimer = setTimeout(() => {
+        // 메인이 아직 생성(스트리밍) 중이면 중간 글자로 처리하지 않음 → 생성 끝날 때 다시 불림
+        if (mainGenerating) return;
         const chat = ctx().chat || [];
         const last = chat.length - 1;
         // 바로 앞이 내 메시지면 그것부터 (순서: 내 문자 → 답장)
