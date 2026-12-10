@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.9.7';
+const ISM_VERSION = '2.9.8';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -818,7 +818,8 @@ function forceChIdFor(tid) {
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
 function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null } = {}) {
     if (!available() || !contactById(tid)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, origin: currentOrigin });
+    currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
 
@@ -893,6 +894,7 @@ async function runQueue() {
                 if (recent.some(m => m.sender === items[i].sender && ((items[i].src && m.src === items[i].src) || (nt && (normText(m.text) === nt || normText(m.tr) === nt))))) continue;
                 const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: burstTime, read: isUser ? false : isThreadVisible(job.tid) };
                 if (items[i].src) msg.src = items[i].src;
+                if (job.origin !== null && job.origin !== undefined) msg.origin = job.origin;
                 if (items[i].tr) msg.tr = items[i].tr;
                 th.messages.push(msg);
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
@@ -999,6 +1001,7 @@ async function runSummaries() {
 }
 
 function scheduleReply(tid) {
+    currentOrigin = null;
     const s = settings();
     if (!s.autoReply) return;
     clearTimeout(replyTimers[tid]);
@@ -1016,6 +1019,7 @@ function scheduleReply(tid) {
 }
 
 async function sendUserText(tid, text) {
+    currentOrigin = null;
     text = String(text || '').trim();
     const th = thread(tid);
     if (!text || !th) return;
@@ -1109,6 +1113,27 @@ function keywordList() {
 /** 줄 전체가 백틱으로 감싸진 줄들 */
 function backtickLines(text) {
     return String(text || '').split(/\n/).map(l => l.trim()).filter(l => /^`[^`]+`$/.test(l)).map(l => l.slice(1, -1).trim()).filter(Boolean);
+}
+
+let currentOrigin = null;
+
+/** 메인 채팅 idx번 메시지에서 들어온 말풍선 제거 */
+function removeOrigin(idx) {
+    const st = store();
+    if (!st) return;
+    let n = 0;
+    for (const t of Object.values(st.threads)) {
+        const before = t.messages.length;
+        t.messages = t.messages.filter(m => m.origin !== idx);
+        n += before - t.messages.length;
+    }
+    if (n) dlog(`#${idx}`, 'replaced', n, 'old bubbles');
+}
+
+/** 이 문장들이 이미 그 대화방에 있는지 */
+function linesPresent(tid, lines) {
+    const msgs = threadMessages(tid);
+    return lines.every(l => msgs.some(m => m.sender === l.sender && (m.src === hash(normText(l.text)) || normText(m.text) === normText(l.text) || normText(m.tr) === normText(l.text))));
 }
 
 /** 따옴표 안 문장들 */
@@ -1238,10 +1263,15 @@ async function checkMainChat(atIndex) {
 
     const st = store();
     if (!st) return;
-    const key = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}${msg.is_user ? ':u3' : ''}`;
-    if (st.processed.includes(key)) { dlog(`#${idx}`, 'already processed'); return; }
-    st.processed.push(key);
-    if (st.processed.length > 200) st.processed.splice(0, st.processed.length - 200);
+    const key = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}`;
+    st.byIdx ||= {};
+    if (!msg.is_user) {
+        if (st.byIdx[idx] === key) { dlog(`#${idx}`, 'already processed'); return; }
+        // 같은 자리 메시지가 바뀜(스와이프·재생성) → 이전 버전에서 들어간 말풍선은 빼고 새로 넣음
+        if (st.byIdx[idx]) removeOrigin(idx);
+        st.byIdx[idx] = key;
+    }
+    currentOrigin = idx;
 
     // 문자 보낸 사람이 아직 연락처에 없을 수 있으니 NPC부터 확인
     await scanNpcs({ force: true });
@@ -1257,6 +1287,7 @@ async function checkMainChat(atIndex) {
             lines = (backtickLines(text).length ? backtickLines(text) : extractQuotes(text)).map(q => ({ sender: 'user', text: q }));
         }
         dlog(`#${idx}`, 'group', g.name, 'lines:', lines.map(l => `${l.sender === 'user' ? 'me' : threadName(l.sender)}: ${l.text.slice(0, 30)}`));
+        if (msg.is_user && lines.length && linesPresent(gtid, lines)) { dlog(`#${idx}`, 'my texts already in thread'); return; }
         if (lines.length) {
             generateTexts(gtid,
                 `The latest story message shows these messages in the group chat "${g.name}" on ${userName()}'s phone. ` +
@@ -1280,6 +1311,7 @@ async function checkMainChat(atIndex) {
     // 내 메시지에 문자 내용이 따옴표/백틱으로 있으면 그대로 내 말풍선으로 넣고, 상대 답장은 따로 생성
     if (msg.is_user) {
         const mine = backtickLines(text).length ? backtickLines(text) : extractQuotes(text);
+        if (mine.length && linesPresent(who.id, mine.map(q => ({ sender: 'user', text: q })))) { dlog(`#${idx}`, 'my texts already in thread'); return; }
         if (mine.length) {
             generateTexts(who.id,
                 `${userName()} texted ${who.name} these messages in the story:\n` + mine.map((q, i) => `${i + 1}. ${q}`).join('\n'),
@@ -1289,6 +1321,10 @@ async function checkMainChat(atIndex) {
                 { allowNoReply: true });
             return;
         }
+    }
+    if (msg.is_user) {
+        if (st.byIdx[`u${idx}`] === key) { dlog(`#${idx}`, 'already processed'); return; }
+        st.byIdx[`u${idx}`] = key;
     }
     const author = msg.is_user ? userName() : (msg.name || who.name);
     generateTexts(who.id,
