@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.9.1';
+const ISM_VERSION = '2.9.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1089,6 +1089,11 @@ function keywordList() {
     return String(settings().keywords || '').split(/[,\n]/).map(x => x.trim()).filter(Boolean);
 }
 
+/** 줄 전체가 백틱으로 감싸진 줄들 */
+function backtickLines(text) {
+    return String(text || '').split(/\n/).map(l => l.trim()).filter(l => /^`[^`]+`$/.test(l)).map(l => l.slice(1, -1).trim()).filter(Boolean);
+}
+
 /** 따옴표 안 문장들 */
 function extractQuotes(text) {
     const out = [];
@@ -1136,7 +1141,7 @@ function extractNamedLines(text, members) {
 /** 본문이 단톡 장면이면(“단톡/단체 채팅” 언급 또는 "이름: 내용" 줄이 2명 이상) 해당 단톡방 id. 없으면 만듦 */
 function detectGroupThread(text) {
     const people = peopleContacts();
-    const groupish = /단체\s*(채팅|톡|방|대화)|단톡|그룹\s*(채팅|톡|방)|group\s*chat/i.test(text);
+    const groupish = /단체\s*(채팅|톡|방|대화)|단톡|그룹\s*(채팅|톡|방)|group\s*(chat|text|thread|message)|\b(the|our|their|a)\s+group\b|groupchat|\bgc\b/i.test(text);
     // 본문의 "이름: 내용" 줄에 나온 사람들
     const lineSenders = new Set(extractNamedLines(text, people).map(l => l.sender).filter(x => x !== 'user'));
     const speakers = people.filter(p => {
@@ -1209,6 +1214,8 @@ async function checkMainChat(atIndex) {
     }
     // 키워드가 없어도 "이름: 내용" 줄이 2개 이상이면 단톡 장면으로 봄
     if (!hit && extractNamedLines(text, peopleContacts()).length >= 2) { hit = '(group lines)'; pos = 0; }
+    // 내 메시지에서 백틱(`…`)으로 감싼 줄 = 내가 보낸 문자 (이 채팅의 표기 방식)
+    if (!hit && msg.is_user && backtickLines(text).length) { hit = '(backtick)'; pos = text.indexOf('`'); }
     if (!hit) return;
 
     const st = store();
@@ -1250,6 +1257,19 @@ async function checkMainChat(atIndex) {
 
     const who = pickSender(text, pos, msg);
     if (!who) return;
+    // 내 메시지에 문자 내용이 따옴표/백틱으로 있으면 그대로 내 말풍선으로 넣고, 상대 답장은 따로 생성
+    if (msg.is_user) {
+        const mine = backtickLines(text).length ? backtickLines(text) : extractQuotes(text);
+        if (mine.length) {
+            generateTexts(who.id,
+                `${userName()} texted ${who.name} these messages in the story:\n` + mine.map((q, i) => `${i + 1}. ${q}`).join('\n'),
+                { allowSkip: false, fixedLines: mine.map(q => ({ sender: 'user', text: q })) });
+            generateTexts(who.id,
+                `${userName()} just texted ${who.name} (the last message(s) in the thread). Write ${who.name}'s reply.`,
+                { allowNoReply: true });
+            return;
+        }
+    }
     const author = msg.is_user ? userName() : (msg.name || who.name);
     generateTexts(who.id,
         `In the latest story message (written by ${author}), the narration indicates that ${who.name} sent a text message to ${userName()} ` +
