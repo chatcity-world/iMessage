@@ -8,6 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
+const ISM_VERSION = '2.8.6';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -860,7 +861,7 @@ async function runQueue() {
                     await sleep(Math.min(2200, 500 + items[i].text.length * 35));
                 }
                 // 같은 장면을 다시 처리해도 중복으로 안 들어가게
-                if (items[i].src && th.messages.some(m => m.src === items[i].src || normText(m.text) === normText(items[i].text))) continue;
+                if (items[i].src && th.messages.some(m => m.sender === items[i].sender && (m.src === items[i].src || normText(m.text) === normText(items[i].text)))) continue;
                 const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: burstTime, read: isUser ? false : isThreadVisible(job.tid) };
                 if (items[i].src) msg.src = items[i].src;
                 if (items[i].tr) msg.tr = items[i].tr;
@@ -1980,7 +1981,7 @@ function buildSettings() {
     const html = `
 <div id="ism-settings" class="inline-drawer">
   <div class="inline-drawer-toggle inline-drawer-header">
-    <b>iMessage</b>
+    <b>iMessage <small id="ism_ver" style="opacity:.5;font-weight:400"></small></b>
     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
   </div>
   <div class="inline-drawer-content">
@@ -1999,6 +2000,7 @@ function buildSettings() {
   </div>
 </div>`;
     $('#extensions_settings2').append(html);
+    $('#ism_ver').text('v' + ISM_VERSION);
     const s = settings();
     const $s = $('#ism-settings');
 
