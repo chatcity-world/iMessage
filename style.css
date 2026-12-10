@@ -1209,3 +1209,9 @@ body.ism-lock { overflow: hidden; }
 #ism-root .ism-header.compact .ism-name { font-size: 10.5px; }
 #ism-root .ism-header.compact .ism-back { top: 8px; }
 #ism-root.ism-noframe .ism-header.compact .ism-back { top: calc(env(safe-area-inset-top, 0px) + 10px); }
+
+/* 단톡: 말풍선 꼬리 가림막이 옆 프사를 덮지 않게 */
+#ism-root .ism-row.grp .ism-mini { position: relative; z-index: 2; }
+#ism-root .ism-row.grp .ism-mini img { display: block; }
+#ism-root .ism-row.grp .ism-bubble { z-index: 1; }
+#ism-root .ism-sender { margin: 8px 0 2px 50px; }
