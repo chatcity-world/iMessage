@@ -999,13 +999,14 @@ async function scanNpcs({ force = false } = {}) {
     const chat = ctx().chat || [];
     if (!st || !chat.length) return;
     if (st.npcScanAt === chat.length) return;
-    if (!force && chat.length - (st.npcScanAt || 0) < NPC_SCAN_EVERY) return;
+    if (!force && st.npcScanAt !== undefined && chat.length - st.npcScanAt < NPC_SCAN_EVERY) return;
     npcScanning = true;
     try {
         await waitMainIdle();
         let n = 0;
         while ((ourGenerating || queue.length || summarizing) && n++ < 240) await sleep(500);
-        const recent = chat.slice(-20).filter(m => !m.is_system && m.mes)
+        const firstScan = st.npcScanAt === undefined;
+        const recent = chat.slice(firstScan ? -40 : -20).filter(m => !m.is_system && m.mes)
             .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).slice(0, 1500)}`).join('\n\n');
         const noProfile = settings().npcs.filter(x => x.name && !x.desc && (x.scope === 'global' || x.scope === scopeKey())).map(x => x.name);
         const known = [userName(), ...charContacts().map(c => c.name), ...npcContacts().map(c => c.name).filter(x => !noProfile.includes(x))];
@@ -1019,7 +1020,10 @@ async function scanNpcs({ force = false } = {}) {
             'Output ONLY a JSON array inside <npcs></npcs>, e.g. <npcs>[{"name":"Mia","desc":"..."}]</npcs>. If none, output <npcs>[]</npcs>.',
         ].join('\n');
         let raw = '';
-        try { raw = String(await callRaw(prompt) || ''); } catch (e) { console.warn('[iMessage] npc scan failed', e); return; }
+        try { raw = String(await callRaw(prompt) || ''); } catch (e) { console.warn('[iMessage] npc scan (raw) failed, retry with quiet', e); }
+        if (!/<npcs>|\[/.test(raw)) {
+            try { raw = String(await callQuiet(`[OOC: ${prompt}]`) || ''); } catch (e) { console.warn('[iMessage] npc scan failed', e); return; }
+        }
         if (store() !== st) return; // 채팅이 바뀜
         st.npcScanAt = chat.length;
         raw = raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
@@ -1437,6 +1441,7 @@ function openPhone(tid) {
     $root.addClass('open').attr('aria-hidden', 'false');
     $('body').addClass('ism-lock');
     hideBanner();
+    scanNpcs();
     if (tid && contactById(tid)) openThread(tid);
     else if (view === 'thread' && currentThread && contactById(currentThread)) openThread(currentThread);
     else setView('list');
@@ -1929,6 +1934,7 @@ jQuery(async () => {
         currentThread = null;
         summaryPending.clear();
         setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); $('#ism_sumbox').empty(); }, 50);
+        setTimeout(() => scanNpcs(), 3000); // 처음 여는 채팅이면 바로 인물 수집
     });
     ev.on(T.GENERATION_STARTED, (type, opts, dryRun) => {
         if (dryRun || type === 'quiet') return;
