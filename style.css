@@ -635,16 +635,16 @@ body.ism-lock { overflow: hidden; }
 /* ---------- 영출: 한국어 번역 ---------- */
 
 #ism-root .ism-tr {
-    margin-top: 3px;
-    padding-top: 3px;
+    margin-top: 7px;
+    padding-top: 6px;
     border-top: .5px solid rgba(128, 128, 128, .28);
     font-size: 12.5px;
-    line-height: 16px;
+    line-height: 17px;
     letter-spacing: -.2px;
-    opacity: .62;
+    opacity: .5;
 }
 
-#ism-root .ism-row.me .ism-tr { border-top-color: rgba(255, 255, 255, .35); opacity: .8; }
+#ism-root .ism-row.me .ism-tr { border-top-color: rgba(255, 255, 255, .35); opacity: .7; }
 
 #ism-banner .ism-bn-tr {
     margin-top: 2px;
