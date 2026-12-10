@@ -970,13 +970,15 @@ async function scanNpcs({ force = false } = {}) {
         while ((ourGenerating || queue.length || summarizing) && n++ < 240) await sleep(500);
         const recent = chat.slice(-20).filter(m => !m.is_system && m.mes)
             .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).slice(0, 1500)}`).join('\n\n');
-        const known = [userName(), ...charContacts().map(c => c.name), ...npcContacts().map(c => c.name)];
+        const noProfile = settings().npcs.filter(x => x.name && !x.desc && (x.scope === 'global' || x.scope === scopeKey())).map(x => x.name);
+        const known = [userName(), ...charContacts().map(c => c.name), ...npcContacts().map(c => c.name).filter(x => !noProfile.includes(x))];
         const prompt = [
             'Story excerpt:', recent, '',
             `Already known (do NOT list): ${known.join(', ')}.`,
             `List the other NAMED individual people in this excerpt whom ${userName()} personally knows and could plausibly exchange text messages with (friends, roommates, classmates, coworkers, family, teammates, exes, etc.).`,
             'Exclude: unnamed people, celebrities, historical figures, animals, groups, organizations, places, and anyone only mentioned in passing with no relationship to the user.',
             `For each, give the name exactly as written in the story and a one-sentence profile in Korean (relationship to ${userName()}, personality, how they talk).`,
+            noProfile.length ? `Also include these existing contacts if they appear (they need a profile): ${noProfile.join(', ')}.` : '',
             'Output ONLY a JSON array inside <npcs></npcs>, e.g. <npcs>[{"name":"Mia","desc":"..."}]</npcs>. If none, output <npcs>[]</npcs>.',
         ].join('\n');
         let raw = '';
@@ -991,6 +993,8 @@ async function scanNpcs({ force = false } = {}) {
         const added = [];
         for (const item of Array.isArray(list) ? list : []) {
             const name = String(item?.name || '').trim().slice(0, 40);
+            const existing = s.npcs.find(x => !x.desc && x.name.trim().toLowerCase() === name.toLowerCase() && (x.scope === 'global' || x.scope === scopeKey()));
+            if (existing) { existing.desc = String(item?.desc || '').trim().slice(0, 300); save(); continue; }
             if (!name || npcKnown(name)) continue;
             s.npcs.push({ id: uid(), name, desc: String(item?.desc || '').trim().slice(0, 300), image: '', scope: scopeKey() || 'global', scopeName: scopeLabel(), auto: true });
             added.push(name);
