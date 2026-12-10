@@ -1127,8 +1127,16 @@ function closeSheet() {
 function deleteMessage(id, confirmed = false) {
     if (!id || !currentThread) return;
     if (!confirmed && !confirm('이 메시지를 삭제할까요?')) return;
-    const th = thread(currentThread);
+    const tid = currentThread;
+    const th = thread(tid);
+    const gone = th.messages.find(m => m.id === id);
     th.messages = th.messages.filter(m => m.id !== id);
+    // 이미 요약에 들어간 문자를 지웠으면 요약을 처음부터 다시 만듦
+    if (gone?.s && th.summary) {
+        th.summary = '';
+        th.messages.forEach(m => { delete m.s; });
+        summarizeThread(tid, true).then(rerender);
+    }
     rerender();
     persist();
 }
