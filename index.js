@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.0.1';
+const ISM_VERSION = '3.1.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -546,12 +546,23 @@ function langRules(group) {
     if (settings().outputLang === 'en') {
         return [
             '- Write the text messages in natural, casual ENGLISH (how a native speaker actually texts).',
-            '- After each English message, on the SAME line, add " ||| " and a natural Korean translation of it.',
+            '- After each English message, on the SAME line, add " ||| " and a Korean translation of it written the way Koreans actually text (반말/존댓말은 관계대로, 마침표 거의 없이, ㅋㅋ/ㅠㅠ/줄임말 자연스럽게, 번역투·문어체 금지).',
             group ? '  Format per line: <Name>: <English message> ||| <한국어 번역>' : '  Format per line: <English message> ||| <한국어 번역>',
         ];
     }
-    return ['- Write the text messages in KOREAN (한국어).'];
+    return ['- Write the text messages in KOREAN (한국어) the way Koreans actually text: 반말/존댓말은 관계대로, 마침표 거의 안 씀, ㅋㅋ/ㅎㅎ/ㅠㅠ/ㅇㅇ/ㄹㅇ/ㅁㅊ 같은 표현과 줄임말은 성격에 맞게, 번역투·문어체 금지 ("~하는 것 같아요!" "정말 기뻐요 😊" 같은 AI 말투 금지).'];
 }
+
+const HUMAN_RULES = [
+    '- SOUND LIKE A REAL PERSON TEXTING, NOT AN AI. Real texts are messy, lazy and specific:',
+    '  * Mostly lowercase, little punctuation, usually no period at the end. Fragments, run-ons, abbreviations (lol, omg, rn, idk, wyd, ngl, tbh) and the odd typo are normal — only as far as fits the person.',
+    '  * Do NOT echo or summarize what was just said, do NOT answer every point, do NOT always end with a question. Sometimes just react ("wait what", "LMAO", "ok", "fr").',
+    '  * No customer-service warmth, no therapy-speak, no speeches, no "I\'m here for you", no tidy wrap-ups, no over-explaining feelings. Affection shows through teasing, small details, and how fast/how much they text — not declarations.',
+    '  * Don\'t be uniformly enthusiastic. People are tired, distracted, sarcastic, dry, busy, petty, mid-something. Mention mundane specifics of what they\'re doing right now.',
+    '  * Emoji sparingly and not on every line; never the same emoji pattern repeatedly. No exclamation marks on everything.',
+    '  * Vary length wildly: one-word bubbles next to a longer rambling one.',
+    '  * Never sound polished, balanced or "written". If a line reads like a caption or a greeting card, rewrite it lazier.',
+];
 
 let currentJobNoReply = false;
 function job_allowsNoReply() { return currentJobNoReply; }
@@ -566,7 +577,7 @@ function buildQuietPrompt(tid, task) {
             `Task: ${task}`,
             '',
             'Rules:',
-            en ? '- Write each message in natural, casual ENGLISH, then on the SAME line add " ||| " and a natural Korean translation. Format: <number>: <English> ||| <한국어>'
+            en ? '- Keep each message as written (casual, lowercase, messy is fine — do NOT polish it), then on the SAME line add " ||| " and a Korean translation in real Korean texting style (no 번역투). Format: <number>: <English> ||| <한국어>'
                 : '- Write each message in KOREAN (한국어). Format: <number>: <message>',
             '- Keep every number, in order. No names, no narration, no extra lines.',
             '- OUTPUT FORMAT: output NOTHING except the numbered lines wrapped in <sms> and </sms>.',
@@ -584,6 +595,7 @@ function buildQuietPrompt(tid, task) {
         `- This is ${user}'s phone. Only messages exchanged WITH ${user} exist here. Never write a message addressed to anyone other than ${user}, and never show or quote texts that other people sent to each other (${user} cannot see other people's phones).`,
         '- This is casual phone texting: short and natural. No narration, no actions, no *asterisks*, no quotation marks, no timestamps.',
         '- Emoji / slang only if it fits the person.',
+        ...HUMAN_RULES,
         ...langRules(tc?.type === 'group'),
         s.extraInstruction ? `- ${s.extraInstruction}` : '',
     ];
@@ -1063,7 +1075,7 @@ async function translateUserMessage(tid, msg) {
     const tc = contactById(tid);
     const to = tc?.type === 'group' ? `the group chat "${tc.name}"` : (tc?.name || 'a friend');
     const prompt = [
-        `Translate this text message that ${userName()} is sending to ${to} into natural, casual English — exactly how a native speaker would text it.`,
+        `Translate this text message that ${userName()} is sending to ${to} into natural, casual English — exactly how a native speaker would text it (lowercase, little punctuation, no polishing — keep the same vibe and length).`,
         'Keep the tone, slang, emoji, punctuation style and length. Do not add or explain anything.',
         `Message: ${msg.text}`,
         'Output ONLY the English text wrapped in <en> and </en>.',
