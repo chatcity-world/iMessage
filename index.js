@@ -29,7 +29,9 @@ const defaultSettings = {
     autoReply: true,
     replyDelay: 1500,
     injectToMain: true,
-    injectCount: 12,
+    injectPerThread: 8,
+    summaryEnabled: true,
+    summaryBatch: 10,
     injectDepth: 2,
     extraInstruction: '',
     outputLang: 'ko', // ko | en
@@ -388,15 +390,42 @@ function threadAsText(tid, count) {
     return (count ? list.slice(-count) : list).map(m => lineForPrompt(m, tid)).join('\n');
 }
 
+function threadLabel(tid) {
+    const tc = contactById(tid);
+    if (!tc) return null;
+    return tc.type === 'group' ? `Group chat "${tc.name}" (${[userName(), ...groupMembers(tc).map(m => m.name)].join(', ')})` : `${userName()} ↔ ${tc.name}`;
+}
+
+/** 메인에 넣을 메시지: 요약 안 된 것 + 최근 N개 */
+function recentForMain(tid) {
+    const n = Math.max(1, +settings().injectPerThread || 8);
+    const msgs = threadMessages(tid);
+    return msgs.filter((m, i) => i >= msgs.length - n || !m.s);
+}
+
 function updateInjection(forceEmpty = false) {
     const c = ctx();
     if (typeof c.setExtensionPrompt !== 'function') return;
     const s = settings();
     let value = '';
-    if (!forceEmpty && s.enabled && s.injectToMain) {
-        const lines = allMessages().slice(-(+s.injectCount || 12)).map(m => lineForPrompt(m, m.thread));
-        if (lines.length) {
-            value = `[Phone text messages that happened in the story (most recent last). Everyone involved remembers them:\n${lines.join('\n')}]`;
+    if (!forceEmpty && s.enabled && s.injectToMain && store()) {
+        const st = store();
+        const sections = Object.entries(st.threads)
+            .filter(([tid, t]) => contactById(tid) && ((t.messages || []).length || t.summary))
+            .map(([tid, t]) => {
+                const msgs = t.messages || [];
+                return { tid, t, last: msgs[msgs.length - 1]?.time || '' };
+            })
+            .sort((a, b) => String(a.last).localeCompare(String(b.last)))
+            .map(({ tid, t }) => {
+                const parts = [`## ${threadLabel(tid)}`];
+                if (t.summary) parts.push(`Earlier (summary): ${t.summary}`);
+                const recent = recentForMain(tid);
+                if (recent.length) parts.push(recent.map(m => lineForPrompt(m, tid)).join('\n'));
+                return parts.join('\n');
+            });
+        if (sections.length) {
+            value = `[Phone text messages that happened in the story. Everyone involved remembers them (most recent last in each conversation):\n${sections.join('\n\n')}]`;
         }
     }
     try { c.setExtensionPrompt(INJECT_KEY, value, 1, +s.injectDepth || 2, false, 0); }
@@ -426,7 +455,8 @@ function buildQuietPrompt(tid, task) {
     const now = storyNow();
     const tc = contactById(tid);
     const user = userName();
-    const history = threadAsText(tid, 40) || '(no messages yet)';
+    const sum = store()?.threads?.[tid]?.summary;
+    const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (threadAsText(tid, 40) || '(no messages yet)');
     const lines = [];
     const common = [
         '- This is casual phone texting: short and natural. No narration, no actions, no *asterisks*, no quotation marks, no timestamps.',
@@ -605,11 +635,85 @@ async function runQueue() {
             }
             await persist();
             renderBadge();
+            summaryPending.add(job.tid);
         }
     } finally {
         ourGenerating = false;
         typingThread = null;
         rerender();
+    }
+    runSummaries();
+}
+
+/* ------------------------------------------------------------ summaries */
+
+const summaryPending = new Set();
+let summarizing = false;
+
+async function callRaw(prompt) {
+    const c = ctx();
+    const fn = c.generateRaw;
+    if (typeof fn === 'function') {
+        const src = Function.prototype.toString.call(fn);
+        const objectStyle = /^\s*(async\s+)?function\s*\w*\s*\(\s*\{/.test(src) || /^\s*(async\s*)?\(\s*\{/.test(src);
+        if (objectStyle) return await fn({ prompt, systemPrompt: '' });
+        return await fn(prompt, '', false, false, '');
+    }
+    return await callQuiet(prompt);
+}
+
+/** 최근 N개 밖으로 밀려난 문자가 summaryBatch개 이상 쌓이면 기존 요약에 합쳐서 요약 */
+async function summarizeThread(tid, force = false) {
+    const s = settings();
+    const th = store()?.threads?.[tid];
+    const tc = contactById(tid);
+    if (!th || !tc) return false;
+    const keep = Math.max(1, +s.injectPerThread || 8);
+    const msgs = th.messages;
+    const old = msgs.slice(0, Math.max(0, msgs.length - keep)).filter(m => !m.s);
+    if (!old.length || (!force && old.length < Math.max(2, +s.summaryBatch || 10))) return false;
+
+    const lang = settings().outputLang === 'en' ? 'English' : 'Korean (한국어)';
+    const prompt = [
+        `Below are phone text messages from the conversation: ${threadLabel(tid)}.`,
+        th.summary ? `Existing summary of even earlier messages:\n${th.summary}\n` : '',
+        'New messages to add to the summary:',
+        old.map(m => lineForPrompt(m, tid)).join('\n'),
+        '',
+        `Write ONE updated summary in ${lang} that merges the existing summary (if any) with the new messages.`,
+        'Keep: key facts, promises/plans (with dates/times), decisions, emotional turning points, relationship changes, and anything that could matter later in the story.',
+        'Drop small talk. Plain sentences, no bullet symbols, at most 6 sentences. Output ONLY the summary.',
+    ].filter(Boolean).join('\n');
+
+    let out = '';
+    try {
+        out = String(await callRaw(prompt) || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    } catch (e) {
+        console.warn('[iMessage] summary failed', e);
+        return false;
+    }
+    if (!out) return false;
+    // 생성 도중 대화가 바뀌었으면 버림
+    if (store()?.threads?.[tid] !== th) return false;
+    th.summary = out.slice(0, 1500);
+    old.forEach(m => { m.s = 1; });
+    await persist();
+    return true;
+}
+
+async function runSummaries() {
+    if (!settings().summaryEnabled || summarizing) return;
+    summarizing = true;
+    try {
+        while (summaryPending.size) {
+            if (ourGenerating || queue.length) break;
+            await waitMainIdle();
+            const tid = summaryPending.values().next().value;
+            summaryPending.delete(tid);
+            await summarizeThread(tid);
+        }
+    } finally {
+        summarizing = false;
     }
 }
 
@@ -1302,7 +1406,15 @@ function buildSettings() {
     <label class="checkbox_label"><input type="checkbox" data-k="autoReply"> 내가 문자 보내면 자동 답장</label>
     <label>답장 대기 <input type="number" data-k="replyDelay" class="text_pole" min="300" step="100"> ms</label>
     <label class="checkbox_label"><input type="checkbox" data-k="injectToMain"> 문자 내역을 메인 롤플 프롬프트에 넣기</label>
-    <label>넣을 최근 문자 수 <input type="number" data-k="injectCount" class="text_pole" min="1" max="100"></label>
+    <label>대화방별 최근 문자 수 <input type="number" data-k="injectPerThread" class="text_pole" min="1" max="50"></label>
+    <label class="checkbox_label"><input type="checkbox" data-k="summaryEnabled"> 오래된 문자 자동 요약 (대화방별)</label>
+    <label>밀려난 문자가 <input type="number" data-k="summaryBatch" class="text_pole" min="2" max="50"> 개 쌓이면 요약</label>
+    <small>대화방마다 최근 문자는 그대로, 그보다 오래된 문자는 요약으로 메인 롤플에 들어가요.</small>
+    <div class="flex-container">
+      <div id="ism_sumnow" class="menu_button">지금 요약하기</div>
+      <div id="ism_sumview" class="menu_button">요약 보기 / 수정</div>
+    </div>
+    <div id="ism_sumbox"></div>
     <label>삽입 깊이 <input type="number" data-k="injectDepth" class="text_pole" min="0" max="50"></label>
     <small>추가 지시 (선택)</small>
     <textarea data-k="extraInstruction" class="text_pole" rows="2" placeholder="예: 문자할 땐 마침표 안 찍고 ㅋㅋ 자주 씀"></textarea>
@@ -1343,6 +1455,29 @@ function buildSettings() {
         if (st) { st.threads = {}; st.groups = []; st.processed = []; }
         await persist();
         rerender();
+    });
+
+    // 요약
+    $('#ism_sumnow').on('click', async function () {
+        const st = store();
+        if (!st) return;
+        const $b = $(this).text('요약 중…');
+        let n = 0;
+        for (const tid of Object.keys(st.threads)) { if (await summarizeThread(tid, true)) n++; }
+        $b.text('지금 요약하기');
+        window.toastr?.info?.(n ? `${n}개 대화방 요약 완료` : '요약할 오래된 문자가 없어요.', 'iMessage');
+        if ($('#ism_sumbox').children().length) renderSummaryBox();
+    });
+    $('#ism_sumview').on('click', () => {
+        if ($('#ism_sumbox').children().length) $('#ism_sumbox').empty();
+        else renderSummaryBox();
+    });
+    $('#ism_sumbox').on('input', 'textarea', async function () {
+        const th = store()?.threads?.[this.dataset.tid];
+        if (!th) return;
+        th.summary = this.value.trim();
+        clearTimeout(this._t);
+        this._t = setTimeout(() => persist(), 600);
     });
 
     // NPC
@@ -1392,6 +1527,16 @@ function buildSettings() {
 
     renderNpcSettings();
     updateTimePreview();
+}
+
+function renderSummaryBox() {
+    const st = store();
+    const rows = st ? Object.entries(st.threads).filter(([tid]) => contactById(tid)) : [];
+    $('#ism_sumbox').html(rows.map(([tid, t]) => `
+<div class="ism-sumrow">
+  <b>${esc(contactById(tid).name)}</b> <small>(문자 ${t.messages.length}개 · 요약됨 ${t.messages.filter(m => m.s).length}개)</small>
+  <textarea class="text_pole" rows="3" data-tid="${esc(tid)}" placeholder="아직 요약 없음">${esc(t.summary || '')}</textarea>
+</div>`).join('') || '<small>이 채팅에 문자가 없어요.</small>');
 }
 
 function renderNpcSettings() {
@@ -1498,7 +1643,8 @@ jQuery(async () => {
         closePhone();
         view = 'list';
         currentThread = null;
-        setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); }, 50);
+        summaryPending.clear();
+        setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); $('#ism_sumbox').empty(); }, 50);
     });
     ev.on(T.GENERATION_STARTED, (type, opts, dryRun) => {
         if (dryRun || type === 'quiet') return;
