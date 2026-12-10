@@ -1,0 +1,1521 @@
+/*
+ * iMessage — SillyTavern extension (v2)
+ * - 아이폰 메시지 앱 UI로 {{char}} / 그룹채팅 멤버 / NPC와 문자
+ * - 대화 목록, 새 메시지, 문자 그룹 만들기
+ * - 메인 채팅의 날짜/시간을 문자 시간에 반영
+ * - 메인 채팅에서 "문자를 보냈다" 등이 나오면 알림 배너 + 해당 인물의 문자 생성
+ * - 답장 생성은 generateQuietPrompt 사용 → 캐릭터 카드, 로어북, 메모리, 작가노트, 메인 채팅이 포함됨
+ */
+
+const MODULE = 'iphone_messages';
+const META_KEY = 'iphone_messages';
+const INJECT_KEY = 'iphone_messages_thread';
+
+const DEFAULT_KEYWORDS = [
+    '문자를 보냈', '문자를 보내왔', '문자가 왔', '문자가 도착', '문자 한 통',
+    '메시지를 보냈', '메세지를 보냈', '메시지가 왔', '메세지가 왔', '메시지가 도착',
+    '카톡을 보냈', '카톡이 왔', '톡을 보냈', '톡이 왔',
+    '휴대폰이 울렸', '핸드폰이 울렸', '폰이 울렸', '휴대폰이 진동', '핸드폰이 진동', '알림이 울렸',
+    'sent a text', 'sent you a text', 'texted you', 'sent a message', 'phone buzzed',
+].join(', ');
+
+const defaultSettings = {
+    enabled: true,
+    // 감지
+    autoDetect: true,
+    detectUserMessages: false,
+    keywords: DEFAULT_KEYWORDS,
+    // 답장/기억
+    autoReply: true,
+    replyDelay: 1500,
+    injectToMain: true,
+    injectCount: 12,
+    injectDepth: 2,
+    extraInstruction: '',
+    outputLang: 'ko', // ko | en
+    // 시간
+    timeMode: 'auto', // auto | manual | real
+    manualTime: '',
+    scanDepth: 40,
+    // 표시
+    theme: 'auto', // auto | light | dark
+    fontSize: 17,
+    launcherPos: null,
+    // 알림
+    bannerEnabled: true,
+    bannerDuration: 5,
+    sound: true,
+    // NPC
+    npcs: [], // {id, name, desc, image, scope, scopeName}
+};
+
+/* ---------------------------------------------------------------- utils */
+
+const ctx = () => SillyTavern.getContext();
+
+function settings() {
+    const c = ctx();
+    if (!c.extensionSettings[MODULE]) c.extensionSettings[MODULE] = {};
+    const s = c.extensionSettings[MODULE];
+    for (const [k, v] of Object.entries(defaultSettings)) {
+        if (s[k] === undefined) s[k] = Array.isArray(v) ? [] : v;
+    }
+    return s;
+}
+
+function save() { ctx().saveSettingsDebounced(); }
+
+function esc(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function hash(str) {
+    let h = 0;
+    for (let i = 0; i < str.length; i++) h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+    return String(h);
+}
+
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+function pad(n) { return String(n).padStart(2, '0'); }
+function reEsc(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+function toStamp(d) {
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function fromStamp(s) {
+    if (!s) return null;
+    const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+    if (!m) return null;
+    return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+}
+
+/* -------------------------------------------------------------- contacts */
+
+function userName() { return ctx().name1 || 'User'; }
+
+function thumbUrl(avatar) {
+    if (!avatar || avatar === 'none') return 'img/ai4.png';
+    return `/thumbnail?type=avatar&file=${encodeURIComponent(avatar)}`;
+}
+
+function initialsAvatar(name) {
+    const t = String(name || '?').trim();
+    const init = /[A-Za-z]/.test(t[0]) ? t.split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase() : t.slice(0, 1);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#A5ABB9"/><stop offset="1" stop-color="#858994"/></linearGradient></defs><rect width="100" height="100" fill="url(#g)"/><text x="50" y="50" dy=".36em" text-anchor="middle" font-family="-apple-system,Helvetica,Arial,sans-serif" font-size="42" font-weight="500" fill="#fff">${esc(init)}</text></svg>`;
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
+function currentGroup() {
+    const c = ctx();
+    if (!c.groupId) return null;
+    return (c.groups || []).find(g => String(g.id) === String(c.groupId)) || null;
+}
+
+/** NPC 범위 키: 1:1이면 캐릭터, 그룹챗이면 그룹 */
+function scopeKey() {
+    const c = ctx();
+    if (c.groupId) return 'group:' + c.groupId;
+    const ch = c.characters?.[c.characterId];
+    return ch ? 'char:' + ch.avatar : null;
+}
+
+function scopeLabel() {
+    const c = ctx();
+    if (c.groupId) return currentGroup()?.name || '그룹';
+    return c.characters?.[c.characterId]?.name || '';
+}
+
+function charContacts() {
+    const c = ctx();
+    const list = [];
+    const mk = (idx) => {
+        const ch = c.characters[idx];
+        return { id: 'char:' + ch.avatar, type: 'char', name: ch.name, avatar: thumbUrl(ch.avatar), chId: idx };
+    };
+    if (c.groupId) {
+        const g = currentGroup();
+        for (const av of g?.members || []) {
+            const idx = c.characters.findIndex(ch => ch.avatar === av);
+            if (idx >= 0) list.push(mk(idx));
+        }
+    } else if (c.characterId !== undefined && c.characterId !== null && c.characters?.[c.characterId]) {
+        list.push(mk(Number(c.characterId)));
+    }
+    return list;
+}
+
+function npcContacts() {
+    const key = scopeKey();
+    if (!key) return [];
+    return settings().npcs
+        .filter(n => n.name && (n.scope === 'global' || n.scope === key))
+        .map(n => ({ id: 'npc:' + n.id, type: 'npc', name: n.name, avatar: n.image || initialsAvatar(n.name), desc: n.desc || '' }));
+}
+
+function groupThreads() {
+    const st = store();
+    if (!st) return [];
+    return st.groups.map(g => ({ id: 'grp:' + g.id, type: 'group', name: g.name, members: g.members }));
+}
+
+function peopleContacts() { return [...charContacts(), ...npcContacts()]; }
+
+function contactById(id) {
+    if (!id) return null;
+    if (id === 'user') return { id: 'user', type: 'user', name: userName() };
+    return peopleContacts().find(c => c.id === id) || groupThreads().find(g => g.id === id) || null;
+}
+
+function groupMembers(gc) {
+    return (gc?.members || []).map(contactById).filter(Boolean);
+}
+
+function mainContact() { return charContacts()[0] || null; }
+
+function available() { return !!mainContact(); }
+
+function threadName(id) { return contactById(id)?.name || '알 수 없음'; }
+
+/* ---------------------------------------------------------------- storage */
+
+function store() {
+    const c = ctx();
+    if (!c.chatMetadata) return null;
+    let st = c.chatMetadata[META_KEY];
+    if (!st) st = c.chatMetadata[META_KEY] = { v: 2, threads: {}, groups: [], processed: [] };
+    if (!st.v) {
+        // v1 → v2 마이그레이션 (단일 스레드)
+        const old = st.messages || [];
+        const main = charContacts()[0];
+        st.threads = {};
+        if (old.length && main) {
+            st.threads[main.id] = { messages: old.map(m => ({ ...m, sender: m.from === 'user' ? 'user' : main.id })) };
+        }
+        delete st.messages;
+        st.v = 2;
+    }
+    st.threads ||= {};
+    st.groups ||= [];
+    st.processed ||= [];
+    return st;
+}
+
+function thread(id) {
+    const st = store();
+    if (!st || !id) return null;
+    st.threads[id] ||= { messages: [] };
+    return st.threads[id];
+}
+
+function threadMessages(id) {
+    return store()?.threads?.[id]?.messages || [];
+}
+
+function allMessages() {
+    const st = store();
+    if (!st) return [];
+    const out = [];
+    for (const [tid, t] of Object.entries(st.threads)) {
+        for (const m of t.messages || []) out.push({ ...m, thread: tid });
+    }
+    return out.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+}
+
+async function persist() {
+    try { await ctx().saveMetadata(); } catch (e) { console.warn('[iMessage] saveMetadata failed', e); }
+    updateInjection();
+}
+
+function lastMessageTime() {
+    let best = null;
+    for (const m of allMessages()) {
+        const d = fromStamp(m.time);
+        if (d && (!best || d > best)) best = d;
+    }
+    return best;
+}
+
+/* --------------------------------------------------------- story time */
+
+/* --------------------------------------------------------- story time */
+
+const MONTHS_EN = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+function parseDate(text) {
+    let m = text.match(/(\d{4})\s*[년.\-/]\s*(\d{1,2})\s*[월.\-/]\s*(\d{1,2})\s*일?/);
+    if (m) return { y: +m[1], mo: +m[2], d: +m[3] };
+    m = text.match(/(\d{1,2})\s*월\s*(\d{1,2})\s*일/);
+    if (m) return { y: null, mo: +m[1], d: +m[2] };
+    m = text.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(\d{4}))?/i);
+    if (m) return { y: m[3] ? +m[3] : null, mo: MONTHS_EN.indexOf(m[1].slice(0, 3).toLowerCase()) + 1, d: +m[2] };
+    m = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,?\s*(\d{4}))?/i);
+    if (m) return { y: m[3] ? +m[3] : null, mo: MONTHS_EN.indexOf(m[2].slice(0, 3).toLowerCase()) + 1, d: +m[1] };
+    return null;
+}
+
+function parseTime(text) {
+    let m = text.match(/(오전|오후|새벽|아침|낮|저녁|밤)\s*(\d{1,2})\s*(?:시|:)\s*(?:(\d{1,2})\s*분?)?/);
+    if (m) {
+        let h = +m[2];
+        const min = m[3] ? +m[3] : 0;
+        const ap = m[1];
+        if (['오후', '저녁', '밤', '낮'].includes(ap) && h < 12) {
+            if (!(ap === '낮' && h >= 11)) h += 12;
+            if (ap === '밤' && h === 24) h = 0;
+        }
+        if (['오전', '새벽', '아침'].includes(ap) && h === 12) h = 0;
+        if (h < 24 && min < 60) return { h, min };
+    }
+    m = text.match(/\b(\d{1,2}):(\d{2})\s*(a\.?m\.?|p\.?m\.?)?/i);
+    if (m) {
+        let h = +m[1];
+        const min = +m[2];
+        const ap = m[3]?.toLowerCase().replace(/\./g, '');
+        if (ap === 'pm' && h < 12) h += 12;
+        if (ap === 'am' && h === 12) h = 0;
+        if (h < 24 && min < 60) return { h, min };
+    }
+    m = text.match(/(\d{1,2})\s*시\s*(\d{1,2})\s*분/);
+    if (m && +m[1] < 24 && +m[2] < 60) return { h: +m[1], min: +m[2] };
+    m = text.match(/\b(\d{1,2})\s*(am|pm)\b/i);
+    if (m) {
+        let h = +m[1];
+        if (m[2].toLowerCase() === 'pm' && h < 12) h += 12;
+        if (m[2].toLowerCase() === 'am' && h === 12) h = 0;
+        if (h < 24) return { h, min: 0 };
+    }
+    return null;
+}
+
+/** 메인 채팅에서 가장 최근의 날짜/시간을 찾음 */
+function detectStoryTime() {
+    const chat = ctx().chat || [];
+    const depth = Math.max(1, +settings().scanDepth || 40);
+    let date = null, time = null;
+    for (let i = chat.length - 1; i >= 0 && i >= chat.length - depth; i--) {
+        const mes = chat[i]?.mes;
+        if (!mes || chat[i].is_system) continue;
+        if (!time) time = parseTime(mes);
+        if (!date) date = parseDate(mes);
+        if (!date?.y && date) {
+            // 연도 없는 날짜면 더 이전 메시지에서 연도 찾기 계속
+            const full = parseDate(mes);
+            if (full?.y) date.y = full.y;
+        }
+        if (date && date.y && time) break;
+    }
+    if (!date && !time) return null;
+    const last = lastMessageTime();
+    const ref = last || new Date();
+    const y = date?.y ?? ref.getFullYear();
+    const mo = date ? date.mo - 1 : ref.getMonth();
+    const d = date ? date.d : ref.getDate();
+    const h = time ? time.h : ref.getHours();
+    const mi = time ? time.min : ref.getMinutes();
+    const out = new Date(y, mo, d, h, mi);
+    return isNaN(out) ? null : out;
+}
+
+function storyNow() {
+    const s = settings();
+    if (s.timeMode === 'real') return new Date();
+    if (s.timeMode === 'manual') {
+        const d = fromStamp(s.manualTime);
+        if (d) return d;
+    }
+    return detectStoryTime() || lastMessageTime() || new Date();
+}
+
+/** 새 문자에 붙일 시각: 스토리 시간 기준, 이전 문자보다 과거가 되지 않도록 */
+function nextStamp() {
+    let t = storyNow();
+    const last = lastMessageTime();
+    if (last && t <= last) t = new Date(last.getTime() + 60 * 1000);
+    return toStamp(t);
+}
+
+function displayNow() {
+    const t = storyNow();
+    const last = lastMessageTime();
+    return last && last > t ? last : t;
+}
+
+const WD = ['일', '월', '화', '수', '목', '금', '토'];
+
+function fmtClock(d) {
+    const h = d.getHours();
+    const ap = h < 12 ? '오전' : '오후';
+    const hh = h % 12 === 0 ? 12 : h % 12;
+    return `${ap} ${hh}:${pad(d.getMinutes())}`;
+}
+
+function sameDay(a, b) {
+    return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+}
+
+function fmtSeparator(d, now) {
+    const y = new Date(now); y.setDate(y.getDate() - 1);
+    if (sameDay(d, now)) return `<b>오늘</b> ${fmtClock(d)}`;
+    if (sameDay(d, y)) return `<b>어제</b> ${fmtClock(d)}`;
+    const diff = (now - d) / 86400000;
+    if (diff > 0 && diff < 7) return `<b>${WD[d.getDay()]}요일</b> ${fmtClock(d)}`;
+    const yr = d.getFullYear() !== now.getFullYear() ? `${d.getFullYear()}년 ` : '';
+    return `<b>${yr}${d.getMonth() + 1}월 ${d.getDate()}일 (${WD[d.getDay()]})</b> ${fmtClock(d)}`;
+}
+
+function fmtForPrompt(d) {
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} (${WD[d.getDay()]}) ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/* ------------------------------------------------------- main prompt injection */
+
+function lineForPrompt(m, tid) {
+    const d = fromStamp(m.time);
+    const t = d ? fmtForPrompt(d) : '';
+    const sender = m.sender === 'user' ? userName() : threadName(m.sender);
+    const tc = contactById(tid);
+    if (tc?.type === 'group') return `[${t}] ${sender} (in group chat "${tc.name}"): ${m.text}`;
+    const other = m.sender === 'user' ? threadName(tid) : userName();
+    return `[${t}] ${sender} → ${other}: ${m.text}`;
+}
+
+function threadAsText(tid, count) {
+    const list = threadMessages(tid);
+    return (count ? list.slice(-count) : list).map(m => lineForPrompt(m, tid)).join('\n');
+}
+
+function updateInjection(forceEmpty = false) {
+    const c = ctx();
+    if (typeof c.setExtensionPrompt !== 'function') return;
+    const s = settings();
+    let value = '';
+    if (!forceEmpty && s.enabled && s.injectToMain) {
+        const lines = allMessages().slice(-(+s.injectCount || 12)).map(m => lineForPrompt(m, m.thread));
+        if (lines.length) {
+            value = `[Phone text messages that happened in the story (most recent last). Everyone involved remembers them:\n${lines.join('\n')}]`;
+        }
+    }
+    try { c.setExtensionPrompt(INJECT_KEY, value, 1, +s.injectDepth || 2, false, 0); }
+    catch (e) { console.warn('[iMessage] setExtensionPrompt failed', e); }
+}
+
+/* ------------------------------------------------------------ generation */
+
+let mainGenerating = false;
+let ourGenerating = false;
+const replyTimers = {};
+const queue = [];
+
+function langRules(group) {
+    if (settings().outputLang === 'en') {
+        return [
+            '- Write the text messages in natural, casual ENGLISH (how a native speaker actually texts).',
+            '- After each English message, on the SAME line, add " ||| " and a natural Korean translation of it.',
+            group ? '  Format per line: <Name>: <English message> ||| <한국어 번역>' : '  Format per line: <English message> ||| <한국어 번역>',
+        ];
+    }
+    return ['- Write the text messages in KOREAN (한국어).'];
+}
+
+function buildQuietPrompt(tid, task) {
+    const s = settings();
+    const now = storyNow();
+    const tc = contactById(tid);
+    const user = userName();
+    const history = threadAsText(tid, 40) || '(no messages yet)';
+    const lines = [];
+    const common = [
+        '- This is casual phone texting: short and natural. No narration, no actions, no *asterisks*, no quotation marks, no timestamps.',
+        '- Emoji / slang only if it fits the person.',
+        ...langRules(tc?.type === 'group'),
+        s.extraInstruction ? `- ${s.extraInstruction}` : '',
+    ];
+
+    if (tc?.type === 'group') {
+        const members = groupMembers(tc);
+        const names = members.map(m => m.name);
+        lines.push(
+            `[OOC: Pause the roleplay for a moment. You are now writing messages in a phone group chat named "${tc.name}".`,
+            `Members: ${[user, ...names].join(', ')}. ${user} is the user — never write ${user}'s messages.`,
+            ...members.filter(m => m.type === 'npc').map(m => `- ${m.name} is an NPC in this story.${m.desc ? ' Profile: ' + m.desc : ''}`),
+            `Current in-story date/time: ${fmtForPrompt(now)}. Consider the time of day and the current story situation.`,
+            'Group chat so far (oldest → newest):', history, '',
+            `Task: ${task}`, '',
+            'Rules:',
+            `- Write only messages from: ${names.join(', ')}. Not everyone has to reply; let whoever would naturally respond, respond.`,
+            '- Each message on its own line, starting with the sender name and a colon. Usually 1–5 lines in total.',
+            '- Every member keeps their own personality, voice and texting habits, consistent with their character card / profile, lorebook, memories and the story.',
+            ...common, ']',
+        );
+    } else {
+        const name = tc?.name || '{{char}}';
+        lines.push(
+            `[OOC: Pause the roleplay for a moment. You are now writing phone text messages (iMessage) that ${name} sends to ${user}.`,
+        );
+        if (tc?.type === 'npc') {
+            lines.push(
+                `${name} is an NPC in this story (a different person from the main character). Write as ${name}, not as the main character.`,
+                tc.desc ? `${name}'s profile: ${tc.desc}` : '',
+                `Use whatever the story, lorebook and memories say about ${name} and their relationship with ${user}.`,
+            );
+        }
+        lines.push(
+            `Current in-story date/time: ${fmtForPrompt(now)}. Consider the time of day and the current story situation.`,
+            `Text thread between ${name} and ${user} so far (oldest → newest):`, history, '',
+            `Task: ${task}`, '',
+            'Rules:',
+            `- Write ONLY ${name}'s text message(s). Stay fully in ${name}'s voice, personality and texting habits, consistent with ${tc?.type === 'npc' ? 'their profile' : 'the character card'}, lorebook, memories and everything that happened in the story.`,
+            '- No name prefix. Each separate message bubble on its own line. Usually 1–3 bubbles, at most 5.',
+            ...common, ']',
+        );
+    }
+    return lines.filter(x => x !== '').join('\n');
+}
+
+async function callQuiet(prompt, forceChId) {
+    const c = ctx();
+    const fn = c.generateQuietPrompt;
+    if (typeof fn !== 'function') throw new Error('generateQuietPrompt not available');
+    const src = Function.prototype.toString.call(fn);
+    const objectStyle = /^\s*(async\s+)?function\s*\w*\s*\(\s*\{/.test(src) || /^\s*(async\s*)?\(\s*\{/.test(src);
+    if (objectStyle) {
+        const args = { quietPrompt: prompt, quietToLoud: false, skipWIAN: false };
+        if (forceChId !== undefined && forceChId !== null) args.forceChId = forceChId;
+        return await fn(args);
+    }
+    return await fn(prompt, false, false);
+}
+
+const HANGUL = /[ㄱ-ㆎ가-힣]/;
+const LATIN = /[A-Za-z]/;
+
+function stripLine(x) {
+    x = String(x || '').trim();
+    x = x.replace(/^\[[^\]]*\]\s*/, '');
+    x = x.replace(/\*[^*]+\*/g, '').trim();
+    x = x.replace(/^["“”「『]+|["“”」』]+$/g, '').trim();
+    x = x.replace(/^[-•]\s+/, '');
+    return x.trim();
+}
+
+/**
+ * → [{ text, tr, sender }]
+ * group: "Name: msg" 줄을 멤버 id로 매핑
+ */
+function cleanReply(raw, tid) {
+    let t = String(raw || '');
+    t = t.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<thinking>[\s\S]*?<\/thinking>/gi, '');
+    t = t.replace(/\[OOC[\s\S]*?\]/gi, '');
+    const tc = contactById(tid);
+    const isGroup = tc?.type === 'group';
+    const members = isGroup ? groupMembers(tc) : [tc].filter(Boolean);
+    const en = settings().outputLang === 'en';
+    const out = [];
+    let lastSender = members[0]?.id;
+
+    for (const rawLine of t.split(/\n+/)) {
+        let line = rawLine.trim().replace(/^\[[^\]]*\]\s*/, '');
+        if (!line) continue;
+        let sender = isGroup ? null : tc?.id;
+        // 이름 접두어
+        const pm = line.match(/^\**([^:：\n]{1,40}?)\**\s*[:：]\s*(.*)$/);
+        if (pm) {
+            const nm = pm[1].trim().replace(/^["“]|["”]$/g, '');
+            const hit = members.find(m => m.name.toLowerCase() === nm.toLowerCase())
+                || members.find(m => nm.toLowerCase().includes(m.name.toLowerCase()) || m.name.toLowerCase().includes(nm.toLowerCase()));
+            if (nm.toLowerCase() === userName().toLowerCase()) continue; // 유저 대사는 버림
+            if (hit) { sender = hit.id; line = pm[2]; }
+            else if (/^{{char}}$/i.test(nm)) { line = pm[2]; }
+        }
+        if (isGroup && !sender) sender = lastSender;
+        let text = line, tr = '';
+        if (en) {
+            const parts = line.split(/\s*\|\|\|\s*|\s*\|\|\s*/);
+            text = parts[0];
+            tr = stripLine(parts.slice(1).join(' ')).replace(/^[(（]|[)）]$/g, '').trim();
+        }
+        text = stripLine(text);
+        if (!text) continue;
+        const prev = out[out.length - 1];
+        if (en && !tr && prev && !prev.tr && HANGUL.test(text) && !LATIN.test(text.replace(/[ㅋㅎㅠㅜ]/g, ''))) {
+            prev.tr = text.replace(/^[(（]|[)）]$/g, '').trim();
+            continue;
+        }
+        out.push({ text, tr, sender });
+        lastSender = sender;
+    }
+    return out.slice(0, isGroup ? 8 : 6);
+}
+
+async function waitMainIdle() {
+    let n = 0;
+    while (mainGenerating && n < 600) { await sleep(500); n++; }
+}
+
+function forceChIdFor(tid) {
+    const c = ctx();
+    if (!c.groupId) return undefined;
+    const tc = contactById(tid);
+    if (tc?.type === 'char') return tc.chId;
+    return mainContact()?.chId;
+}
+
+/** tid 스레드에 상대방 문자를 생성해서 추가 */
+function generateTexts(tid, task, { notify = true } = {}) {
+    if (!available() || !contactById(tid)) return;
+    queue.push({ tid, task, notify });
+    if (!ourGenerating) runQueue();
+}
+
+async function runQueue() {
+    ourGenerating = true;
+    try {
+        while (queue.length) {
+            const job = queue.shift();
+            await waitMainIdle();
+            setTyping(job.tid, true);
+            updateInjection(true);
+            let items = [];
+            try {
+                const raw = await callQuiet(buildQuietPrompt(job.tid, job.task), forceChIdFor(job.tid));
+                items = cleanReply(raw, job.tid);
+            } catch (e) {
+                console.error('[iMessage] generation failed', e);
+                window.toastr?.error?.('문자 생성 실패: ' + (e?.message || e), 'iMessage');
+            } finally {
+                updateInjection();
+            }
+            const th = thread(job.tid);
+            if (!th || !items.length) { setTyping(job.tid, false); continue; }
+            for (let i = 0; i < items.length; i++) {
+                if (i > 0) {
+                    setTyping(job.tid, true);
+                    await sleep(Math.min(2200, 500 + items[i].text.length * 35));
+                }
+                const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: nextStamp(), read: isThreadVisible(job.tid) };
+                if (items[i].tr) msg.tr = items[i].tr;
+                th.messages.push(msg);
+                setTyping(job.tid, false);
+                rerender();
+                if (job.notify && !isThreadVisible(job.tid)) showBanner(job.tid, msg);
+            }
+            await persist();
+            renderBadge();
+        }
+    } finally {
+        ourGenerating = false;
+        typingThread = null;
+        rerender();
+    }
+}
+
+function scheduleReply(tid) {
+    const s = settings();
+    if (!s.autoReply) return;
+    clearTimeout(replyTimers[tid]);
+    replyTimers[tid] = setTimeout(() => {
+        const msgs = threadMessages(tid);
+        if (!msgs.length || msgs[msgs.length - 1].sender !== 'user') return;
+        const tc = contactById(tid);
+        const task = tc?.type === 'group'
+            ? `${userName()} just sent message(s) to the group chat (the last line(s) above). Write the members' replies.`
+            : `${userName()} just texted ${tc?.name} (the last message(s) in the thread). Write ${tc?.name}'s reply.`;
+        generateTexts(tid, task);
+    }, Math.max(300, +s.replyDelay || 1500));
+}
+
+async function sendUserText(tid, text) {
+    text = String(text || '').trim();
+    const th = thread(tid);
+    if (!text || !th) return;
+    th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
+    th.messages.push({ id: uid(), sender: 'user', text, time: nextStamp(), read: false });
+    rerender();
+    renderBadge();
+    await persist();
+    scheduleReply(tid);
+}
+
+function initiateTask(tid) {
+    const tc = contactById(tid);
+    if (tc?.type === 'group') return 'Someone in the group starts a conversation (or continues it) on their own initiative, based on the current story situation and time of day. Write those messages.';
+    return `${tc?.name} decides to text ${userName()} on their own initiative, based on the current story situation, time of day and their relationship. Write that text.`;
+}
+
+/* ------------------------------------------------- main chat trigger detection */
+
+let detectTimer = null;
+
+function keywordList() {
+    return String(settings().keywords || '').split(/[,\n]/).map(x => x.trim()).filter(Boolean);
+}
+
+/** 키워드 앞(가까운 곳)에 나온 이름 → 그 사람, 없으면 메시지 작성자, 없으면 메인 캐릭터 */
+function pickSender(text, pos, msg) {
+    const people = peopleContacts();
+    const lower = text.toLowerCase();
+    let best = null, bestDist = Infinity;
+    for (const p of people) {
+        // 전체 이름 + 성 뺀 이름(윤도현 → 도현) + 띄어쓰기 단위
+        const full = p.name.toLowerCase();
+        const variants = new Set([full, ...full.split(/\s+/).filter(w => w.length >= 2)]);
+        if (HANGUL.test(full) && !/\s/.test(full) && full.length === 3) variants.add(full.slice(1));
+        for (const nm of variants) {
+            const i = lower.lastIndexOf(nm, pos);
+            if (i < 0) continue;
+            const dist = pos - i;
+            if (dist <= 120 && dist < bestDist) { best = p; bestDist = dist; }
+        }
+    }
+    if (best) return best;
+    if (!msg.is_user) {
+        const author = people.find(p => p.name === msg.name);
+        if (author) return author;
+    }
+    return mainContact();
+}
+
+function checkMainChat() {
+    const s = settings();
+    if (!s.enabled || !s.autoDetect || !available()) return;
+    const chat = ctx().chat || [];
+    const idx = chat.length - 1;
+    const msg = chat[idx];
+    if (!msg || msg.is_system) return;
+    if (msg.is_user && !s.detectUserMessages) return;
+    const text = String(msg.mes || '');
+    const lower = text.toLowerCase();
+    let hit = null, pos = -1;
+    for (const k of keywordList()) {
+        const i = lower.indexOf(k.toLowerCase());
+        if (i >= 0 && (pos < 0 || i < pos)) { hit = k; pos = i; }
+    }
+    if (!hit) return;
+
+    const st = store();
+    if (!st) return;
+    const key = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}`;
+    if (st.processed.includes(key)) return;
+    st.processed.push(key);
+    if (st.processed.length > 200) st.processed.splice(0, st.processed.length - 200);
+
+    const who = pickSender(text, pos, msg);
+    if (!who) return;
+    const author = msg.is_user ? userName() : (msg.name || who.name);
+    generateTexts(who.id,
+        `In the latest story message (written by ${author}), the narration indicates that ${who.name} sent a text message to ${userName()} ` +
+        `(matched phrase: "${hit}"). Write exactly that text message as it arrives on ${userName()}'s phone. ` +
+        `If the story already states or quotes what the text says, use that content (you may split it into bubbles). ` +
+        `If the narration actually describes ${userName()} texting ${who.name}, write ${who.name}'s reply to it instead.`,
+    );
+}
+
+function scheduleDetect() {
+    clearTimeout(detectTimer);
+    detectTimer = setTimeout(checkMainChat, 900);
+}
+
+/* ------------------------------------------------------------------ UI */
+
+const ICON_MESSAGES = `<svg viewBox="0 0 60 60" class="ism-appicon"><defs><linearGradient id="ismg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#67FF81"/><stop offset="1" stop-color="#01B41F"/></linearGradient></defs><rect width="60" height="60" rx="13.5" fill="url(#ismg)"/><path d="M30 13c-10.5 0-19 6.9-19 15.4 0 4.8 2.7 9.1 7 11.9-.3 2.3-1.4 4.6-3.4 6.4 3.6-.2 6.8-1.6 9.1-3.5 2 .5 4.1.8 6.3.8 10.5 0 19-6.9 19-15.5S40.5 13 30 13z" fill="#fff"/></svg>`;
+const SVG_SIGNAL = `<svg viewBox="0 0 18 12" width="17" height="11"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg>`;
+const SVG_WIFI = `<svg viewBox="0 0 16 12" width="16" height="11"><path d="M8 2.6c2.3 0 4.4.9 6 2.4l1.1-1.1C13.2 2 10.7 1 8 1S2.8 2 .9 3.9L2 5c1.6-1.5 3.7-2.4 6-2.4zm0 3.2c1.4 0 2.7.5 3.7 1.4l1.1-1.1C11.5 4.9 9.8 4.2 8 4.2S4.5 4.9 3.2 6.1l1.1 1.1C5.3 6.3 6.6 5.8 8 5.8zm0 3.2c-.6 0-1.1.2-1.5.6L8 11.1l1.5-1.5c-.4-.4-.9-.6-1.5-.6z"/></svg>`;
+const SVG_BATTERY = `<svg viewBox="0 0 27 13" width="25" height="12"><rect x=".5" y=".5" width="22" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="9" rx="2"/><path d="M24 4.5v4c.8-.3 1.5-1.1 1.5-2s-.7-1.7-1.5-2z" opacity=".4"/></svg>`;
+const SVG_BACK = `<svg viewBox="0 0 12 21" width="12" height="21"><path d="M10.5 1.5 1.5 10.5l9 9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const SVG_SEND = `<svg viewBox="0 0 28 28" width="28" height="28"><circle cx="14" cy="14" r="14" class="ism-send-bg"/><path d="M14 20.5V8.2M8.8 13 14 7.8l5.2 5.2" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const SVG_PLUS = `<svg viewBox="0 0 32 32" width="32" height="32"><circle cx="16" cy="16" r="16" class="ism-plus-bg"/><path d="M16 9.5v13M9.5 16h13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+const SVG_REFRESH = `<svg viewBox="0 0 24 24" width="22" height="22"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const SVG_COMPOSE = `<svg viewBox="0 0 24 24" width="24" height="24"><path d="M19 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M17.6 3.4a2 2 0 0 1 2.9 2.9L12 14.8l-3.8 1 1-3.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
+const SVG_SEARCH = `<svg viewBox="0 0 16 16" width="15" height="15"><circle cx="6.8" cy="6.8" r="5.3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m10.8 10.8 4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`;
+const SVG_CHEV = `<svg viewBox="0 0 7 12" width="7" height="12"><path d="M1 1l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+const SVG_CHECK = `<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="11" class="ism-chk-bg"/><path d="m7 12.5 3.2 3.2L17 9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+let $root, $launcher, $banner;
+let phoneOpen = false;
+let view = 'list'; // list | thread | compose
+let currentThread = null;
+let typingThread = null;
+let composeSel = [];
+let searchQ = '';
+
+function themeClass() {
+    const t = settings().theme;
+    if (t === 'dark') return 'ism-dark';
+    if (t === 'light') return 'ism-light';
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'ism-dark' : 'ism-light';
+}
+
+/** 모바일(작은 화면)은 전체화면, PC는 아이폰 테두리 */
+function noFrame() {
+    return window.innerWidth <= 600 || window.innerHeight <= 600;
+}
+
+function applyLook() {
+    const s = settings();
+    const cls = themeClass();
+    for (const $el of [$root, $banner]) {
+        $el?.removeClass('ism-dark ism-light').addClass(cls);
+    }
+    if ($root) {
+        $root.toggleClass('ism-noframe', noFrame());
+        $root[0].style.setProperty('--ism-fs', `${Math.max(12, Math.min(26, +s.fontSize || 17))}px`);
+    }
+}
+
+function avatarHtml(c, size = 40) {
+    if (!c) return '';
+    if (c.type === 'group') {
+        const ms = groupMembers(c).slice(0, 2);
+        return `<span class="ism-gav" style="--s:${size}px">${ms.map(m => `<img src="${esc(m.avatar)}">`).join('')}</span>`;
+    }
+    return `<img class="ism-av" style="width:${size}px;height:${size}px" src="${esc(c.avatar)}">`;
+}
+
+function buildUI() {
+    $('#ism-root, #ism-launcher, #ism-banner').remove();
+
+    $root = $(`
+<div id="ism-root" aria-hidden="true">
+  <div class="ism-backdrop"></div>
+  <div class="ism-phone">
+    <div class="ism-screen" data-view="list">
+      <div class="ism-statusbar">
+        <span class="ism-clock"></span><span class="ism-island"></span>
+        <span class="ism-sysicons">${SVG_SIGNAL}${SVG_WIFI}${SVG_BATTERY}</span>
+      </div>
+
+      <section class="ism-view ism-v-list">
+        <div class="ism-lhead">
+          <button class="ism-close ism-link">닫기</button>
+          <span class="ism-lhead-title">메시지</span>
+          <button class="ism-compose ism-link" title="새로운 메시지">${SVG_COMPOSE}</button>
+        </div>
+        <div class="ism-lscroll">
+          <h1 class="ism-ltitle">메시지</h1>
+          <label class="ism-search">${SVG_SEARCH}<input type="search" placeholder="검색"></label>
+          <div class="ism-litems"></div>
+        </div>
+      </section>
+
+      <section class="ism-view ism-v-thread">
+        <div class="ism-header">
+          <button class="ism-back ism-link">${SVG_BACK}<span class="ism-back-badge"></span></button>
+          <div class="ism-contact"><span class="ism-hav"></span><div class="ism-name"><span></span>${SVG_CHEV}</div></div>
+          <button class="ism-regen ism-link" title="마지막 답장 다시 받기">${SVG_REFRESH}</button>
+        </div>
+        <div class="ism-thread"></div>
+        <div class="ism-inputbar">
+          <button class="ism-plus" title="상대가 먼저 문자 보내기">${SVG_PLUS}</button>
+          <div class="ism-field">
+            <textarea rows="1" placeholder="iMessage"></textarea>
+            <button class="ism-send" title="보내기">${SVG_SEND}</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="ism-view ism-v-compose">
+        <div class="ism-chead">
+          <button class="ism-ccancel ism-link">취소</button>
+          <b>새로운 메시지</b>
+          <button class="ism-cstart ism-link" disabled>시작</button>
+        </div>
+        <div class="ism-cto"><span class="ism-cto-label">받는 사람:</span><span class="ism-chips"></span></div>
+        <input class="ism-cgname" type="text" placeholder="그룹 이름 (2명 이상 선택 시)">
+        <div class="ism-clist"></div>
+      </section>
+
+      <div class="ism-homebar"></div>
+    </div>
+  </div>
+</div>`);
+    $('body').append($root);
+
+    $launcher = $(`<div id="ism-launcher" title="iMessage">${ICON_MESSAGES}<span class="ism-badge"></span></div>`);
+    $('body').append($launcher);
+    $banner = $('<div id="ism-banner"></div>');
+    $('body').append($banner);
+
+    bindUI();
+    applyLauncher();
+    rerender();
+}
+
+function setView(v) {
+    view = v;
+    $root.find('.ism-screen').attr('data-view', v);
+    rerender();
+    if (v === 'thread') setTimeout(() => scrollBottom(false), 20);
+}
+
+function openThread(tid) {
+    currentThread = tid;
+    markRead(tid);
+    setView('thread');
+}
+
+function markRead(tid) {
+    const th = store()?.threads?.[tid];
+    if (!th) return;
+    let changed = false;
+    th.messages.forEach(m => { if (m.sender !== 'user' && !m.read) { m.read = true; changed = true; } });
+    if (changed) { persist(); renderBadge(); }
+}
+
+function bindUI() {
+    $root.on('click', '.ism-backdrop, .ism-close, .ism-homebar', closePhone);
+    $root.on('click', '.ism-back', () => setView('list'));
+    $root.on('click', '.ism-regen', regenerateLast);
+    $root.on('click', '.ism-plus', () => currentThread && generateTexts(currentThread, initiateTask(currentThread), { notify: false }));
+    $root.on('click', '.ism-compose', () => { composeSel = []; $root.find('.ism-cgname').val(''); setView('compose'); });
+    $root.on('click', '.ism-ccancel', () => setView('list'));
+    $root.on('click', '.ism-lrow', function () { openThread($(this).data('id')); });
+    $root.on('input', '.ism-search input', function () { searchQ = this.value.trim().toLowerCase(); renderList(); });
+
+    // compose
+    $root.on('click', '.ism-crow', function () {
+        const id = $(this).data('id');
+        composeSel = composeSel.includes(id) ? composeSel.filter(x => x !== id) : [...composeSel, id];
+        renderCompose();
+    });
+    $root.on('click', '.ism-cstart', startCompose);
+
+    // input
+    const $ta = $root.find('textarea');
+    const resize = () => {
+        $ta[0].style.height = 'auto';
+        $ta[0].style.height = Math.min(110, $ta[0].scrollHeight) + 'px';
+        $root.find('.ism-field').toggleClass('has-text', !!$ta.val().trim());
+    };
+    const send = () => { const v = $ta.val(); $ta.val(''); resize(); if (currentThread) sendUserText(currentThread, v); };
+    $ta.on('input', resize);
+    $ta.on('keydown', (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
+    });
+    $root.on('click', '.ism-send', () => { send(); $ta.trigger('focus'); });
+
+    // 길게 누르기 / 우클릭: 메시지 삭제, 대화 삭제
+    let pressTimer = null;
+    const longPress = (sel, fn) => {
+        $root.on('contextmenu', sel, function (e) { e.preventDefault(); fn($(this)); });
+        $root.on('touchstart', sel, function () { const $t = $(this); pressTimer = setTimeout(() => fn($t), 600); });
+        $root.on('touchend touchmove touchcancel', sel, () => clearTimeout(pressTimer));
+    };
+    longPress('.ism-bubble', ($b) => deleteMessage($b.closest('.ism-row').data('id')));
+    longPress('.ism-lrow', ($r) => deleteThread($r.data('id')));
+
+    // 런처: 탭 = 열기, 드래그 = 이동
+    let drag = null;
+    $launcher.on('pointerdown', (e) => {
+        drag = { x: e.clientX, y: e.clientY, moved: false, rect: $launcher[0].getBoundingClientRect() };
+        try { $launcher[0].setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    });
+    $launcher.on('pointermove', (e) => {
+        if (!drag) return;
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+        drag.moved = true;
+        const sz = 52;
+        $launcher.css({
+            left: Math.min(window.innerWidth - sz - 4, Math.max(4, drag.rect.left + dx)),
+            top: Math.min(window.innerHeight - sz - 4, Math.max(4, drag.rect.top + dy)),
+            right: 'auto', bottom: 'auto',
+        });
+    });
+    $launcher.on('pointerup pointercancel', () => {
+        if (!drag) return;
+        if (drag.moved) {
+            const r = $launcher[0].getBoundingClientRect();
+            settings().launcherPos = { left: r.left / window.innerWidth, top: r.top / window.innerHeight };
+            save();
+        } else {
+            openPhone();
+        }
+        drag = null;
+    });
+
+    $banner.on('click', () => { const tid = $banner.data('tid'); hideBanner(); openPhone(tid); });
+    window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', applyLook);
+}
+
+function applyLauncher() {
+    if (!$launcher) return;
+    const s = settings();
+    const sz = 52;
+    $launcher.toggle(!!(s.enabled && available()));
+    if (s.launcherPos) {
+        $launcher.css({
+            left: Math.min(window.innerWidth - sz - 4, s.launcherPos.left * window.innerWidth),
+            top: Math.min(window.innerHeight - sz - 4, s.launcherPos.top * window.innerHeight),
+            right: 'auto', bottom: 'auto',
+        });
+    }
+}
+
+function deleteMessage(id) {
+    if (!id || !currentThread) return;
+    if (!confirm('이 메시지를 삭제할까요?')) return;
+    const th = thread(currentThread);
+    th.messages = th.messages.filter(m => m.id !== id);
+    rerender();
+    persist();
+}
+
+function deleteThread(tid) {
+    const tc = contactById(tid);
+    if (!tc) return;
+    const isGroup = tc.type === 'group';
+    if (!confirm(isGroup ? `그룹 "${tc.name}"을(를) 삭제할까요?` : `${tc.name}와(과)의 대화를 모두 삭제할까요?`)) return;
+    const st = store();
+    delete st.threads[tid];
+    if (isGroup) st.groups = st.groups.filter(g => 'grp:' + g.id !== tid);
+    rerender();
+    persist();
+}
+
+async function regenerateLast() {
+    if (ourGenerating || !currentThread) return;
+    const th = thread(currentThread);
+    let removed = 0;
+    while (th.messages.length && th.messages[th.messages.length - 1].sender !== 'user') { th.messages.pop(); removed++; }
+    if (!removed) return;
+    rerender();
+    await persist();
+    const last = th.messages[th.messages.length - 1];
+    const tc = contactById(currentThread);
+    const task = last?.sender === 'user'
+        ? (tc?.type === 'group'
+            ? `${userName()} just sent message(s) to the group chat. Write the members' replies. Make it different from before.`
+            : `${userName()} just texted ${tc?.name}. Write ${tc?.name}'s reply. Make it different from before.`)
+        : initiateTask(currentThread);
+    generateTexts(currentThread, task, { notify: false });
+}
+
+function startCompose() {
+    if (!composeSel.length) return;
+    if (composeSel.length === 1) { openThread(composeSel[0]); return; }
+    const st = store();
+    const names = composeSel.map(threadName);
+    const name = String($root.find('.ism-cgname').val() || '').trim() || names.join(', ');
+    // 같은 멤버 그룹이 이미 있으면 재사용
+    const key = [...composeSel].sort().join('|');
+    let g = st.groups.find(x => [...x.members].sort().join('|') === key && x.name === name);
+    if (!g) { g = { id: uid(), name, members: [...composeSel] }; st.groups.push(g); persist(); }
+    openThread('grp:' + g.id);
+}
+
+function isThreadVisible(tid) {
+    return phoneOpen && view === 'thread' && currentThread === tid && document.visibilityState !== 'hidden';
+}
+
+function openPhone(tid) {
+    if (!available()) { window.toastr?.info?.('캐릭터 채팅(1:1 또는 그룹)을 연 뒤 사용할 수 있어요.', 'iMessage'); return; }
+    phoneOpen = true;
+    applyLook();
+    $root.addClass('open').attr('aria-hidden', 'false');
+    $('body').addClass('ism-lock');
+    hideBanner();
+    if (tid && contactById(tid)) openThread(tid);
+    else if (view === 'thread' && currentThread && contactById(currentThread)) openThread(currentThread);
+    else setView('list');
+}
+
+function closePhone() {
+    phoneOpen = false;
+    $root?.removeClass('open').attr('aria-hidden', 'true');
+    $('body').removeClass('ism-lock');
+}
+
+function scrollBottom(smooth = true) {
+    const el = $root?.find('.ism-thread')[0];
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+}
+
+function setTyping(tid, on) {
+    typingThread = on ? tid : (typingThread === tid ? null : typingThread);
+    if (!$root) return;
+    $root.find('.ism-typing-row').remove();
+    if (on && view === 'thread' && currentThread === tid) {
+        $root.find('.ism-thread').append(`<div class="ism-row them ism-typing-row"><div class="ism-bubble tail ism-typing"><i></i><i></i><i></i></div></div>`);
+        scrollBottom();
+    }
+    if (view === 'list') renderList();
+}
+
+/* ---------------------------------------------------------------- render */
+
+function rerender() {
+    if (!$root) return;
+    applyLook();
+    applyLauncher();
+    const d = displayNow();
+    $root.find('.ism-clock').text(`${d.getHours() % 12 || 12}:${pad(d.getMinutes())}`);
+    if (view === 'list') renderList();
+    else if (view === 'thread') renderThread();
+    else if (view === 'compose') renderCompose();
+    renderBadge();
+}
+
+function previewTime(d, now) {
+    if (!d) return '';
+    if (sameDay(d, now)) return fmtClock(d);
+    const y = new Date(now); y.setDate(y.getDate() - 1);
+    if (sameDay(d, y)) return '어제';
+    const diff = (now - d) / 86400000;
+    if (diff > 0 && diff < 7) return `${WD[d.getDay()]}요일`;
+    return `${String(d.getFullYear()).slice(2)}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+}
+
+function renderList() {
+    const $l = $root.find('.ism-litems');
+    if (!available()) { $l.html('<div class="ism-empty">캐릭터 채팅을 열어주세요.</div>'); return; }
+    const now = displayNow();
+    const st = store();
+    const entries = [...peopleContacts(), ...groupThreads()].map(c => {
+        const msgs = st?.threads?.[c.id]?.messages || [];
+        const last = msgs[msgs.length - 1];
+        return { c, last, unread: msgs.filter(m => m.sender !== 'user' && !m.read).length };
+    }).filter(e => !searchQ || e.c.name.toLowerCase().includes(searchQ) || (e.last?.text || '').toLowerCase().includes(searchQ));
+
+    entries.sort((a, b) => {
+        if (a.last && b.last) return String(b.last.time).localeCompare(String(a.last.time));
+        if (a.last) return -1;
+        if (b.last) return 1;
+        return 0;
+    });
+
+    $l.html(entries.map(({ c, last, unread }) => {
+        let preview = '';
+        if (typingThread === c.id) preview = '<i>입력 중…</i>';
+        else if (last) {
+            const who = c.type === 'group' && last.sender !== 'user' ? `${esc(threadName(last.sender))}: ` : '';
+            preview = who + esc(last.text);
+        } else preview = `<span class="ism-dim">${c.type === 'npc' ? 'NPC · ' : ''}새로운 메시지</span>`;
+        return `
+<div class="ism-lrow" data-id="${esc(c.id)}">
+  <span class="ism-dot${unread ? ' on' : ''}"></span>
+  ${avatarHtml(c, 44)}
+  <div class="ism-lbody">
+    <div class="ism-ltop"><b>${esc(c.name)}</b><span>${esc(previewTime(last ? fromStamp(last.time) : null, now))} ${SVG_CHEV}</span></div>
+    <div class="ism-lprev">${preview}</div>
+  </div>
+</div>`;
+    }).join('') || '<div class="ism-empty">결과 없음</div>');
+}
+
+function renderCompose() {
+    const people = peopleContacts();
+    $root.find('.ism-chips').html(composeSel.map(id => `<span class="ism-chip">${esc(threadName(id))}</span>`).join(''));
+    $root.find('.ism-cgname').toggle(composeSel.length > 1);
+    $root.find('.ism-cstart').prop('disabled', !composeSel.length).text(composeSel.length > 1 ? '그룹 만들기' : '시작');
+    $root.find('.ism-clist').html(
+        people.map(p => `
+<div class="ism-crow${composeSel.includes(p.id) ? ' sel' : ''}" data-id="${esc(p.id)}">
+  ${avatarHtml(p, 36)}
+  <div class="ism-cname"><b>${esc(p.name)}</b><span>${p.type === 'npc' ? 'NPC' : '캐릭터'}</span></div>
+  <span class="ism-chk">${SVG_CHECK}</span>
+</div>`).join('') +
+        (npcContacts().length ? '' : '<div class="ism-hint">NPC는 확장 탭 → iMessage → NPC에서 추가할 수 있어요.</div>'),
+    );
+}
+
+function renderThread() {
+    const tid = currentThread;
+    const tc = contactById(tid);
+    const $t = $root.find('.ism-thread');
+    if (!tc) { $t.html('<div class="ism-empty">대화를 찾을 수 없어요.</div>'); return; }
+    const isGroup = tc.type === 'group';
+    const s = settings();
+
+    $root.find('.ism-hav').html(avatarHtml(tc, 50));
+    $root.find('.ism-name span').text(isGroup ? `${tc.name} · ${groupMembers(tc).length + 1}명` : tc.name);
+
+    const msgs = threadMessages(tid);
+    const now = displayNow();
+    let html = `<div class="ism-thread-top">${avatarHtml(tc, 76)}<div>${esc(tc.name)}</div><span>${isGroup ? groupMembers(tc).map(m => esc(m.name)).join(', ') : 'iMessage'}</span></div>`;
+    let prevTime = null;
+
+    let lastUserIdx = -1;
+    msgs.forEach((m, i) => { if (m.sender === 'user') lastUserIdx = i; });
+    const repliedAfter = lastUserIdx >= 0 && msgs.slice(lastUserIdx + 1).some(m => m.sender !== 'user');
+
+    msgs.forEach((m, i) => {
+        const d = fromStamp(m.time) || now;
+        const sepBefore = !prevTime || (d - prevTime) > 60 * 60 * 1000 || !sameDay(d, prevTime);
+        if (sepBefore) html += `<div class="ism-sep">${fmtSeparator(d, now)}</div>`;
+        const next = msgs[i + 1];
+        const nextD = next ? fromStamp(next.time) : null;
+        const breaksAfter = !next || next.sender !== m.sender || (nextD && (nextD - d) > 60 * 60 * 1000);
+        const prev = msgs[i - 1];
+        const startsRun = sepBefore || !prev || prev.sender !== m.sender;
+        const side = m.sender === 'user' ? 'me' : 'them';
+        const isEmojiOnly = /^(\p{Extended_Pictographic}|️|‍|\s){1,6}$/u.test(m.text) && m.text.trim().length <= 12;
+        const sender = side === 'them' ? contactById(m.sender) : null;
+
+        if (isGroup && side === 'them' && startsRun) html += `<div class="ism-sender">${esc(sender?.name || '?')}</div>`;
+        html += `<div class="ism-row ${side}${breaksAfter ? ' gap' : ''}${isGroup ? ' grp' : ''}" data-id="${esc(m.id)}" title="${esc(fmtClock(d))}">`;
+        if (isGroup && side === 'them') html += `<span class="ism-mini">${breaksAfter && sender ? `<img src="${esc(sender.avatar)}">` : ''}</span>`;
+        html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${esc(m.text).replace(/\n/g, '<br>')}` +
+            (m.tr && !isEmojiOnly ? `<div class="ism-tr">${esc(m.tr)}</div>` : '') + `</div></div>`;
+        if (i === lastUserIdx && !isGroup) {
+            const nextOther = msgs.slice(lastUserIdx + 1).find(x => x.sender !== 'user');
+            const rt = nextOther ? fromStamp(nextOther.time) : null;
+            html += `<div class="ism-receipt">${repliedAfter ? `<b>읽음</b> ${rt ? fmtClock(rt) : ''}` : '전송됨'}</div>`;
+        } else if (i === lastUserIdx && isGroup && !repliedAfter) {
+            html += '<div class="ism-receipt">전송됨</div>';
+        }
+        prevTime = d;
+    });
+    $t.html(html);
+    if (typingThread === tid) setTyping(tid, true);
+    scrollBottom(false);
+}
+
+function renderBadge() {
+    const st = store();
+    let n = 0, nOther = 0;
+    if (st && available()) {
+        const valid = new Set([...peopleContacts(), ...groupThreads()].map(c => c.id));
+        for (const [tid, t] of Object.entries(st.threads)) {
+            if (!valid.has(tid)) continue;
+            const u = (t.messages || []).filter(m => m.sender !== 'user' && !m.read).length;
+            n += u;
+            if (tid !== currentThread) nOther += u;
+        }
+    }
+    $launcher?.find('.ism-badge').text(n > 99 ? '99+' : n).toggle(n > 0);
+    $root?.find('.ism-back-badge').text(nOther || '').toggle(nOther > 0);
+    $('#ism_wand .ism-wand-badge').text(n || '').toggle(n > 0);
+}
+
+/* -------------------------------------------------------------- banner */
+
+let bannerTimer = null;
+
+function showBanner(tid, msg) {
+    const s = settings();
+    if (!$banner || !s.bannerEnabled) { if (s.sound) playChime(); return; }
+    applyLook();
+    const tc = contactById(tid);
+    const sender = contactById(msg.sender) || tc;
+    const isGroup = tc?.type === 'group';
+    $banner.data('tid', tid).html(`
+      <div class="ism-bn-avatar"><img src="${esc(sender?.avatar || '')}">${ICON_MESSAGES}</div>
+      <div class="ism-bn-body">
+        <div class="ism-bn-top"><b>${esc(isGroup ? tc.name : sender?.name)}</b><span>지금</span></div>
+        <div class="ism-bn-text">${isGroup ? `<b>${esc(sender?.name)}:</b> ` : ''}${esc(msg.text)}</div>
+        ${msg.tr ? `<div class="ism-bn-tr">${esc(msg.tr)}</div>` : ''}
+      </div>`);
+    $banner.removeClass('show');
+    void $banner[0].offsetWidth;
+    $banner.addClass('show');
+    if (s.sound) playChime();
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(hideBanner, Math.max(2, +s.bannerDuration || 5) * 1000);
+}
+
+function hideBanner() { $banner?.removeClass('show'); }
+
+let audioCtx = null;
+function playChime() {
+    try {
+        audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+        const t0 = audioCtx.currentTime;
+        [[1318.5, 0], [1046.5, 0.12], [1568, 0.24]].forEach(([f, dt]) => {
+            const o = audioCtx.createOscillator();
+            const g = audioCtx.createGain();
+            o.type = 'sine';
+            o.frequency.value = f;
+            g.gain.setValueAtTime(0.0001, t0 + dt);
+            g.gain.exponentialRampToValueAtTime(0.12, t0 + dt + 0.015);
+            g.gain.exponentialRampToValueAtTime(0.0001, t0 + dt + 0.32);
+            o.connect(g).connect(audioCtx.destination);
+            o.start(t0 + dt);
+            o.stop(t0 + dt + 0.35);
+        });
+    } catch { /* ignore */ }
+}
+
+/* ------------------------------------------------------------ settings */
+
+function buildSettings() {
+    const html = `
+<div id="ism-settings" class="inline-drawer">
+  <div class="inline-drawer-toggle inline-drawer-header">
+    <b>iMessage</b>
+    <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+  </div>
+  <div class="inline-drawer-content">
+    <label class="checkbox_label"><input type="checkbox" data-k="enabled"> 사용</label>
+    <div class="flex-container">
+      <div id="ism_open" class="menu_button">메시지 열기</div>
+      <div id="ism_test" class="menu_button">알림 테스트</div>
+    </div>
+    <small>마법봉(입력창 왼쪽) 메뉴 → iMessage 로도 열 수 있어요.</small>
+
+    <div class="ism-sec">출력 언어</div>
+    <select data-k="outputLang" class="text_pole">
+      <option value="ko">한출 — 한국어로 문자</option>
+      <option value="en">영출 — 영어 문자 + 아래에 작게 한국어 번역</option>
+    </select>
+
+    <div class="ism-sec">화면</div>
+    <label>테마
+      <select data-k="theme" class="text_pole">
+        <option value="auto">시스템 따라가기</option>
+        <option value="light">라이트</option>
+        <option value="dark">다크</option>
+      </select></label>
+    <label>글자 크기 <input type="number" data-k="fontSize" class="text_pole" min="12" max="26"> px</label>
+
+    <div class="ism-sec">알림</div>
+    <label class="checkbox_label"><input type="checkbox" data-k="bannerEnabled"> 알림 배너</label>
+    <label>배너 표시 시간 <input type="number" data-k="bannerDuration" class="text_pole" min="2" max="30"> 초</label>
+    <label class="checkbox_label"><input type="checkbox" data-k="sound"> 알림음</label>
+
+    <div class="ism-sec">NPC</div>
+    <small>NPC를 추가하면 메시지 앱에서 대화할 수 있어요. 프사는 눌러서 바꿀 수 있어요.</small>
+    <div id="ism_npcs"></div>
+    <div id="ism_addnpc" class="menu_button"><i class="fa-solid fa-user-plus"></i> NPC 추가</div>
+    <input type="file" id="ism_npcfile" accept="image/*" hidden>
+
+    <div class="ism-sec">메인 채팅 감지</div>
+    <label class="checkbox_label"><input type="checkbox" data-k="autoDetect"> 메인 채팅에서 문자 묘사가 나오면 알림 + 문자 생성</label>
+    <label class="checkbox_label"><input type="checkbox" data-k="detectUserMessages"> 내(유저) 메시지도 감지</label>
+    <small>감지 키워드 (쉼표로 구분). 키워드 바로 앞에 나온 이름(캐릭터/NPC)이 보낸 사람이 돼요.</small>
+    <textarea data-k="keywords" class="text_pole" rows="3"></textarea>
+
+    <div class="ism-sec">시간</div>
+    <select data-k="timeMode" class="text_pole">
+      <option value="auto">메인 채팅에서 자동 감지</option>
+      <option value="manual">직접 지정</option>
+      <option value="real">실제 현재 시간</option>
+    </select>
+    <input type="datetime-local" data-k="manualTime" class="text_pole" id="ism_manualTime">
+    <small id="ism_timePreview"></small>
+    <label>감지할 최근 메시지 수 <input type="number" data-k="scanDepth" class="text_pole" min="1" max="500"></label>
+
+    <div class="ism-sec">답장 / 기억</div>
+    <label class="checkbox_label"><input type="checkbox" data-k="autoReply"> 내가 문자 보내면 자동 답장</label>
+    <label>답장 대기 <input type="number" data-k="replyDelay" class="text_pole" min="300" step="100"> ms</label>
+    <label class="checkbox_label"><input type="checkbox" data-k="injectToMain"> 문자 내역을 메인 롤플 프롬프트에 넣기</label>
+    <label>넣을 최근 문자 수 <input type="number" data-k="injectCount" class="text_pole" min="1" max="100"></label>
+    <label>삽입 깊이 <input type="number" data-k="injectDepth" class="text_pole" min="0" max="50"></label>
+    <small>추가 지시 (선택)</small>
+    <textarea data-k="extraInstruction" class="text_pole" rows="2" placeholder="예: 문자할 땐 마침표 안 찍고 ㅋㅋ 자주 씀"></textarea>
+
+    <div class="ism-sec"></div>
+    <div id="ism_clear" class="menu_button redWarningBG">이 채팅의 문자 전부 삭제</div>
+  </div>
+</div>`;
+    $('#extensions_settings2').append(html);
+    const s = settings();
+    const $s = $('#ism-settings');
+
+    $s.find('[data-k]').each(function () {
+        const k = this.dataset.k;
+        if (this.type === 'checkbox') this.checked = !!s[k];
+        else $(this).val(s[k] ?? '');
+    });
+    $s.on('input change', '[data-k]', function () {
+        const k = this.dataset.k;
+        if (this.type === 'checkbox') s[k] = this.checked;
+        else if (this.type === 'number') s[k] = Number(this.value);
+        else s[k] = this.value;
+        save();
+        rerender();
+        updateInjection();
+        updateTimePreview();
+    });
+
+    $('#ism_open').on('click', () => openPhone());
+    $('#ism_test').on('click', () => {
+        const c = mainContact();
+        if (!c) return window.toastr?.info?.('캐릭터 채팅을 먼저 열어주세요.', 'iMessage');
+        showBanner(c.id, { sender: c.id, text: '테스트 알림이에요 👋' });
+    });
+    $('#ism_clear').on('click', async () => {
+        if (!confirm('현재 채팅의 문자 내역(그룹 포함)을 전부 지울까요?')) return;
+        const st = store();
+        if (st) { st.threads = {}; st.groups = []; st.processed = []; }
+        await persist();
+        rerender();
+    });
+
+    // NPC
+    $('#ism_addnpc').on('click', () => {
+        const key = scopeKey();
+        s.npcs.push({ id: uid(), name: '', desc: '', image: '', scope: key || 'global', scopeName: scopeLabel() });
+        save();
+        renderNpcSettings();
+        $('#ism_npcs .ism-npc:last-child .ism-npc-name').trigger('focus');
+    });
+    let imgTarget = null;
+    $('#ism_npcs').on('click', '.ism-npc-img', function () { imgTarget = $(this).closest('.ism-npc').data('id'); $('#ism_npcfile').val('').trigger('click'); });
+    $('#ism_npcfile').on('change', async function () {
+        const f = this.files?.[0];
+        if (!f || !imgTarget) return;
+        try {
+            const url = await readImage(f);
+            const n = s.npcs.find(x => x.id === imgTarget);
+            if (n) { n.image = url; save(); renderNpcSettings(); rerender(); }
+        } catch (e) { window.toastr?.error?.('이미지를 읽을 수 없어요.', 'iMessage'); }
+    });
+    $('#ism_npcs').on('input change', '.ism-npc [data-f]', function () {
+        const n = s.npcs.find(x => x.id === $(this).closest('.ism-npc').data('id'));
+        if (!n) return;
+        const f = this.dataset.f;
+        if (f === 'scope') {
+            if (this.value === 'here') { n.scope = scopeKey() || 'global'; n.scopeName = scopeLabel(); }
+            else if (this.value === 'global') n.scope = 'global';
+        } else n[f] = this.value;
+        if (f === 'name' && !n.image) $(this).closest('.ism-npc').find('.ism-npc-img img').attr('src', initialsAvatar(n.name));
+        save();
+        rerender();
+    });
+    $('#ism_npcs').on('click', '.ism-npc-del', function () {
+        const id = $(this).closest('.ism-npc').data('id');
+        const n = s.npcs.find(x => x.id === id);
+        if (!confirm(`NPC "${n?.name || '이름 없음'}"을(를) 삭제할까요?`)) return;
+        s.npcs = s.npcs.filter(x => x.id !== id);
+        save();
+        renderNpcSettings();
+        rerender();
+    });
+    $('#ism_npcs').on('click', '.ism-npc-imgdel', function () {
+        const n = s.npcs.find(x => x.id === $(this).closest('.ism-npc').data('id'));
+        if (n) { n.image = ''; save(); renderNpcSettings(); rerender(); }
+    });
+
+    renderNpcSettings();
+    updateTimePreview();
+}
+
+function renderNpcSettings() {
+    const s = settings();
+    const key = scopeKey();
+    const here = scopeLabel();
+    // 현재 채팅에서 보이는 NPC 먼저
+    const list = [...s.npcs].sort((a, b) => {
+        const va = a.scope === 'global' || a.scope === key ? 0 : 1;
+        const vb = b.scope === 'global' || b.scope === key ? 0 : 1;
+        return va - vb;
+    });
+    $('#ism_npcs').html(list.map(n => {
+        const visible = n.scope === 'global' || n.scope === key;
+        const scopeOpts = [
+            `<option value="global"${n.scope === 'global' ? ' selected' : ''}>모든 캐릭터</option>`,
+            key ? `<option value="here"${n.scope === key ? ' selected' : ''}>이 채팅 캐릭터 전용 (${esc(here)})</option>` : '',
+            n.scope !== 'global' && n.scope !== key ? `<option value="keep" selected>${esc(n.scopeName || '다른 캐릭터')} 전용</option>` : '',
+        ].join('');
+        return `
+<div class="ism-npc${visible ? '' : ' dim'}" data-id="${esc(n.id)}">
+  <div class="ism-npc-img" title="이미지 변경"><img src="${esc(n.image || initialsAvatar(n.name))}"><i class="fa-solid fa-camera"></i></div>
+  <div class="ism-npc-fields">
+    <div class="ism-npc-row">
+      <input class="text_pole ism-npc-name" data-f="name" placeholder="이름" value="${esc(n.name)}">
+      <div class="menu_button menu_button_icon ism-npc-imgdel" title="이미지 지우기"><i class="fa-solid fa-image"></i></div>
+      <div class="menu_button menu_button_icon ism-npc-del redWarningBG" title="삭제"><i class="fa-solid fa-trash"></i></div>
+    </div>
+    <select class="text_pole" data-f="scope">${scopeOpts}</select>
+    <textarea class="text_pole" data-f="desc" rows="2" placeholder="성격 / 관계 / 말투 (예: {{user}}의 직장 동료, 장난 많고 반말)">${esc(n.desc)}</textarea>
+  </div>
+</div>`;
+    }).join('') || '<small>아직 NPC가 없어요.</small>');
+}
+
+function readImage(file) {
+    return new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onload = () => {
+            const img = new Image();
+            img.onload = () => {
+                const S = 256;
+                const cv = document.createElement('canvas');
+                cv.width = cv.height = S;
+                const g = cv.getContext('2d');
+                const m = Math.min(img.width, img.height);
+                g.drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, S, S);
+                resolve(cv.toDataURL('image/jpeg', 0.86));
+            };
+            img.onerror = reject;
+            img.src = fr.result;
+        };
+        fr.onerror = reject;
+        fr.readAsDataURL(file);
+    });
+}
+
+function updateTimePreview() {
+    const s = settings();
+    $('#ism_manualTime').toggle(s.timeMode === 'manual');
+    const d = storyNow();
+    const detected = s.timeMode === 'auto' ? detectStoryTime() : null;
+    $('#ism_timePreview').text(
+        `현재 기준 시간: ${fmtForPrompt(d)}` + (s.timeMode === 'auto' && !detected ? ' (채팅에서 못 찾음 → 마지막 문자/실제 시간 사용)' : ''),
+    );
+}
+
+/* ------------------------------------------------------- wand menu item */
+
+function addWandItem() {
+    const make = () => {
+        const $menu = $('#extensionsMenu');
+        if (!$menu.length) return false;
+        if ($('#ism_wand').length) return true;
+        const $item = $(`
+<div id="ism_wand" class="list-group-item flex-container flexGap5 interactable" tabindex="0" title="iMessage 열기">
+  <div class="fa-solid fa-comment-sms extensionsMenuExtensionButton"></div>
+  <span>iMessage</span><span class="ism-wand-badge"></span>
+</div>`);
+        $item.on('click', () => { $('#extensionsMenu').hide(); openPhone(); });
+        $menu.append($item);
+        renderBadge();
+        return true;
+    };
+    if (!make()) {
+        let n = 0;
+        const iv = setInterval(() => { if (make() || ++n > 40) clearInterval(iv); }, 500);
+    }
+}
+
+/* ---------------------------------------------------------------- init */
+
+jQuery(async () => {
+    settings();
+    buildSettings();
+    buildUI();
+    addWandItem();
+
+    const c = ctx();
+    const ev = c.eventSource;
+    const T = c.eventTypes || c.event_types;
+
+    ev.on(T.CHAT_CHANGED, () => {
+        closePhone();
+        view = 'list';
+        currentThread = null;
+        setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); }, 50);
+    });
+    ev.on(T.GENERATION_STARTED, (type, opts, dryRun) => {
+        if (dryRun || type === 'quiet') return;
+        mainGenerating = true;
+    });
+    ev.on(T.GENERATION_ENDED, () => { mainGenerating = false; scheduleDetect(); rerender(); });
+    if (T.GENERATION_STOPPED) ev.on(T.GENERATION_STOPPED, () => { mainGenerating = false; });
+    ev.on(T.MESSAGE_RECEIVED, scheduleDetect);
+    ev.on(T.MESSAGE_SENT, () => { if (settings().detectUserMessages) scheduleDetect(); });
+    if (T.GROUP_UPDATED) ev.on(T.GROUP_UPDATED, () => rerender());
+
+    document.addEventListener('visibilitychange', () => {
+        if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
+    });
+    $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) closePhone(); });
+    $(window).on('resize', () => { applyLauncher(); applyLook(); });
+
+    updateInjection();
+    console.log('[iMessage] loaded');
+});
