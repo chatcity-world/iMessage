@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.9.9';
+const ISM_VERSION = '3.0.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -876,14 +876,22 @@ async function runQueue() {
             if (job.fixedLines && !items.length) items = job.fixedLines.map(f => ({ sender: f.sender, text: f.text, tr: '', src: hash(normText(f.text)) }));
             const th = thread(job.tid);
             if (!th || !items.length) { setTyping(job.tid, false); continue; }
-            let burstTime = null, burstSender = null; // 한 번에 보낸 말풍선은 같은 시각
+            // 시간: 실제 사람처럼 흐르게. 같은 사람이 연달아 치면 몇 초, 다른 사람이 받아치면 10~40초 정도 흐름
+            // (초 단위로 쌓다가 분이 넘어가면 시간이 바뀜 → 같은 분에 몰리기도, 1~2분씩 벌어지기도 함)
+            let baseMs = null, accSec = 0, burstSender = null;
             for (let i = 0; i < items.length; i++) {
                 const isUser = items[i].sender === 'user';
-                // 단톡 티키타카는 같은 분 안에서 오가므로 상대가 바뀌어도 시간은 그대로(내 문자 ↔ 상대 전환 때만 새로)
-                const isGrp = contactById(job.tid)?.type === 'group';
-                const switchKind = burstSender === null || (isGrp ? ((burstSender === 'user') !== isUser) : items[i].sender !== burstSender);
-                if (switchKind) burstTime = nextStamp(job.tid, items[i].sender);
+                if (baseMs === null) {
+                    baseMs = fromStamp(nextStamp(job.tid, items[i].sender)).getTime();
+                    accSec = Math.floor(Math.random() * 20);
+                } else {
+                    const len = items[i].text.length;
+                    accSec += items[i].sender === burstSender
+                        ? 3 + len * 0.25 + Math.random() * 6
+                        : 10 + len * 0.3 + Math.random() * 35;
+                }
                 burstSender = items[i].sender;
+                const burstTime = toStamp(new Date(baseMs + accSec * 1000));
                 if (i > 0 && !isUser) {
                     setTyping(job.tid, true);
                     await sleep(Math.min(2200, 500 + items[i].text.length * 35));
