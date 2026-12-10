@@ -515,7 +515,9 @@ function buildQuietPrompt(tid, task) {
             '- Each message on its own line, starting with the sender name and a colon. How much each member writes depends on their personality: talkative members fire off several short lines, terse members write one or none. Never a fixed count.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now (everyone asleep, busy, etc.), output ONLY [NO_REPLY].'] : []),
             '- Every member keeps their own personality, voice and texting habits, consistent with their character card / profile, lorebook, memories and the story.',
-            ...common, ']',
+            ...common,
+            '- OUTPUT FORMAT: think silently. Output NOTHING except the messages wrapped in <sms> and </sms> (or a single tag like [NO_REPLY] if told you may). No planning, no notes, no explanation, no code fences.',
+            ']',
         );
     } else {
         const name = tc?.name || '{{char}}';
@@ -543,7 +545,9 @@ function buildQuietPrompt(tid, task) {
                 `  [SEEN] = ${name} DID open and read the message but deliberately isn't replying (upset, ignoring, sulking, playing hard to get). Only when they are awake and have the phone.`,
                 '  Otherwise write the reply.',
             ] : []),
-            ...common, ']',
+            ...common,
+            '- OUTPUT FORMAT: think silently. Output NOTHING except the messages wrapped in <sms> and </sms> (or a single tag like [NO_REPLY] if told you may). No planning, no notes, no explanation, no code fences.',
+            ']',
         );
     }
     return lines.filter(x => x !== '').join('\n');
@@ -579,9 +583,32 @@ function stripLine(x) {
  * → [{ text, tr, sender }]
  * group: "Name: msg" 줄을 멤버 id로 매핑
  */
-function cleanReply(raw, tid) {
+/** 모델이 생각/계획을 같이 뱉었을 때 실제 문자 부분만 꺼냄 */
+function extractBody(raw) {
     let t = String(raw || '');
-    t = t.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<thinking>[\s\S]*?<\/thinking>/gi, '');
+    // 닫힌/안 닫힌 생각 블록 제거
+    t = t.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+    if (/<\/(think|thinking|reasoning)>/i.test(t)) t = t.split(/<\/(?:think|thinking|reasoning)>/i).pop();
+    const tagged = [...t.matchAll(/<sms>([\s\S]*?)<\/sms>/gi)];
+    if (tagged.length) return tagged[tagged.length - 1][1];
+    if (/<sms>/i.test(t)) return t.split(/<sms>/i).pop();
+    // 코드펜스: 펜스 안 내용, 아니면 마지막 펜스 뒤
+    const fenced = [...t.matchAll(/```[a-z]*\s*\n([\s\S]*?)```/gi)];
+    if (fenced.length) return fenced[fenced.length - 1][1];
+    if (t.includes('```')) return t.split('```').pop();
+    return t;
+}
+
+/** 메타 설명(계획·해설)처럼 보이는 줄 */
+function looksLikeMeta(line) {
+    if (/^(okay|ok,|alright|wait|hmm|let'?s|let me|i('| wi)ll|i need|the user|the story|in the (last|latest)|maybe |actually,|note:|thinking|draft|plan)/i.test(line) && line.length > 40) return true;
+    if (/\b(the user|the narration|the story|roleplay|bubbles?|texts? from|the character|{{char}}|{{user}})\b/i.test(line) && line.length > 40) return true;
+    return false;
+}
+
+function cleanReply(raw, tid) {
+    let t = extractBody(raw);
+    t = t.replace(/<\/?sms>/gi, '');
     t = t.replace(/\[OOC[\s\S]*?\]/gi, '');
     const tc = contactById(tid);
     const isGroup = tc?.type === 'group';
@@ -592,7 +619,8 @@ function cleanReply(raw, tid) {
 
     for (const rawLine of t.split(/\n+/)) {
         let line = rawLine.trim().replace(/^\[[^\]]*\]\s*/, '');
-        if (!line) continue;
+        if (!line || /^`{3}/.test(line) || /^[`'"~\-–—*_.\s]+$/.test(line)) continue;
+        if (looksLikeMeta(line)) continue;
         let sender = isGroup ? null : tc?.id;
         // 이름 접두어
         const pm = line.match(/^\**([^:：\n]{1,40}?)\**\s*[:：]\s*(.*)$/);
@@ -606,6 +634,8 @@ function cleanReply(raw, tid) {
         }
         if (isGroup && !sender) sender = lastSender;
         let text = line.split(/\s*\|\|\|\s*/)[0], tr = '';
+        if (en && !/\|\|/.test(line) && !(HANGUL.test(line) && !LATIN.test(line.replace(/[ㅋㅎㅠㅜ]/g, ''))) && line.length > 60) continue;
+        if (!en && !HANGUL.test(line) && line.length > 60) continue;
         if (en) {
             text = line;
             const parts = line.split(/\s*\|\|\|\s*|\s*\|\|\s*/);
@@ -744,12 +774,16 @@ async function summarizeThread(tid, force = false) {
         '',
         `Write ONE updated summary in ${lang} that merges the existing summary (if any) with the new messages.`,
         'Keep: key facts, promises/plans (with dates/times), decisions, emotional turning points, relationship changes, and anything that could matter later in the story.',
-        'Drop small talk. Plain sentences, no bullet symbols, at most 6 sentences. Output ONLY the summary.',
+        'Drop small talk. Plain sentences, no bullet symbols, at most 6 sentences. Output ONLY the summary wrapped in <summary> and </summary>, nothing else.',
     ].filter(Boolean).join('\n');
 
     let out = '';
     try {
-        out = String(await callRaw(prompt) || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        let r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        const tg = [...r.matchAll(/<summary>([\s\S]*?)<\/summary>/gi)];
+        if (tg.length) r = tg[tg.length - 1][1];
+        else if (/<summary>/i.test(r)) r = r.split(/<summary>/i).pop();
+        out = r.replace(/<\/?summary>/gi, '').trim();
     } catch (e) {
         console.warn('[iMessage] summary failed', e);
         return false;
