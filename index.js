@@ -508,7 +508,7 @@ function buildQuietPrompt(tid, task) {
             `Task: ${task}`, '',
             'Rules:',
             `- Write only messages from: ${names.join(', ')}. Not everyone has to reply; let whoever would naturally respond, respond.`,
-            '- Each message on its own line, starting with the sender name and a colon. Usually 1–5 lines in total.',
+            '- Each message on its own line, starting with the sender name and a colon. The number of lines should vary naturally with the situation (often short), never a fixed count.',
             '- Every member keeps their own personality, voice and texting habits, consistent with their character card / profile, lorebook, memories and the story.',
             ...common, ']',
         );
@@ -530,7 +530,8 @@ function buildQuietPrompt(tid, task) {
             `Task: ${task}`, '',
             'Rules:',
             `- Write ONLY ${name}'s text message(s). Stay fully in ${name}'s voice, personality and texting habits, consistent with ${tc?.type === 'npc' ? 'their profile' : 'the character card'}, lorebook, memories and everything that happened in the story.`,
-            '- No name prefix. Each separate message bubble on its own line. Usually 1–3 bubbles, at most 5.',
+            '- No name prefix. Each separate message bubble on its own line.',
+            `- Send as many bubbles as ${name} would naturally send right now: very often just ONE, sometimes several in a row. Split only where a real person would hit send. Do not default to a fixed number — let it depend on ${name}'s personality, mood and the situation.`,
             ...common, ']',
         );
     }
