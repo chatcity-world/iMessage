@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.9.2';
+const ISM_VERSION = '2.9.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -856,6 +856,8 @@ async function runQueue() {
             } finally {
                 updateInjection();
             }
+            // 이야기에서 가져온 문장은 생성이 실패해도 원문 그대로 넣음
+            if (job.fixedLines && !items.length) items = job.fixedLines.map(f => ({ sender: f.sender, text: f.text, tr: '', src: hash(normText(f.text)) }));
             const th = thread(job.tid);
             if (!th || !items.length) { setTyping(job.tid, false); continue; }
             let burstTime = null, burstSender = null; // 한 번에 보낸 말풍선은 같은 시각
@@ -1220,7 +1222,7 @@ async function checkMainChat(atIndex) {
 
     const st = store();
     if (!st) return;
-    const key = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}${msg.is_user ? ':u2' : ''}`;
+    const key = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}${msg.is_user ? ':u3' : ''}`;
     if (st.processed.includes(key)) return;
     st.processed.push(key);
     if (st.processed.length > 200) st.processed.splice(0, st.processed.length - 200);
