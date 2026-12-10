@@ -910,7 +910,7 @@ function buildUI() {
         <div class="ism-header">
           <button class="ism-back ism-link">${SVG_BACK}<span class="ism-back-badge"></span></button>
           <div class="ism-contact"><span class="ism-hav"></span><div class="ism-name"><span></span>${SVG_CHEV}</div></div>
-          <button class="ism-regen ism-link" title="마지막 답장 다시 받기">${SVG_REFRESH}</button>
+          <span class="ism-hright"></span>
         </div>
         <div class="ism-thread"></div>
         <div class="ism-inputbar">
@@ -978,7 +978,16 @@ function markRead(tid) {
 function bindUI() {
     $root.on('click', '.ism-backdrop, .ism-close, .ism-homebar', closePhone);
     $root.on('click', '.ism-back', () => setView('list'));
-    $root.on('click', '.ism-regen', regenerateLast);
+    // 말풍선 길게 누르기 메뉴
+    $root.on('click', '.ism-sheet [data-a]', function () {
+        const a = this.dataset.a;
+        const id = $root.find('.ism-sheet').data('id');
+        closeSheet();
+        if (a === 'regen') regenerateLast();
+        else if (a === 'copy') { const m = threadMessages(currentThread).find(x => x.id === id); if (m) navigator.clipboard?.writeText(m.text).catch(() => {}); }
+        else if (a === 'del') deleteMessage(id, true);
+    });
+    $root.on('click', '.ism-sheet', function (e) { if (e.target === this) closeSheet(); });
     $root.on('click', '.ism-plus', () => currentThread && generateTexts(currentThread, initiateTask(currentThread), { notify: false }));
     $root.on('click', '.ism-compose', () => { composeSel = []; $root.find('.ism-cgname').val(''); setView('compose'); });
     $root.on('click', '.ism-ccancel', () => setView('list'));
@@ -1014,7 +1023,7 @@ function bindUI() {
         $root.on('touchstart', sel, function () { const $t = $(this); pressTimer = setTimeout(() => fn($t), 600); });
         $root.on('touchend touchmove touchcancel', sel, () => clearTimeout(pressTimer));
     };
-    longPress('.ism-bubble', ($b) => deleteMessage($b.closest('.ism-row').data('id')));
+    longPress('.ism-bubble', ($b) => openSheet($b.closest('.ism-row').data('id')));
     longPress('.ism-lrow', ($r) => deleteThread($r.data('id')));
 
     // 런처: 탭 = 열기, 드래그 = 이동
@@ -1075,9 +1084,39 @@ function applyLauncher() {
     }
 }
 
-function deleteMessage(id) {
+function openSheet(id) {
     if (!id || !currentThread) return;
-    if (!confirm('이 메시지를 삭제할까요?')) return;
+    const msgs = threadMessages(currentThread);
+    const idx = msgs.findIndex(m => m.id === id);
+    const m = msgs[idx];
+    if (!m) return;
+    // 상대 메시지 중 마지막 묶음이면 "답장 다시 받기" 가능
+    let lastRun = m.sender !== 'user';
+    for (let i = idx + 1; i < msgs.length && lastRun; i++) if (msgs[i].sender === 'user') lastRun = false;
+    $root.find('.ism-sheet').remove();
+    $root.find('.ism-screen').append(`
+<div class="ism-sheet" data-id="${esc(id)}">
+  <div class="ism-sheet-box">
+    <div class="ism-sheet-preview">${esc(m.text)}</div>
+    ${lastRun && !ourGenerating ? '<button data-a="regen">답장 다시 받기</button>' : ''}
+    <button data-a="copy">복사</button>
+    <button data-a="del" class="danger">삭제</button>
+  </div>
+  <button class="ism-sheet-cancel" data-a="cancel">취소</button>
+</div>`);
+    requestAnimationFrame(() => $root.find('.ism-sheet').addClass('show'));
+}
+
+function closeSheet() {
+    const $s = $root?.find('.ism-sheet');
+    if (!$s?.length) return;
+    $s.removeClass('show');
+    setTimeout(() => $s.remove(), 220);
+}
+
+function deleteMessage(id, confirmed = false) {
+    if (!id || !currentThread) return;
+    if (!confirmed && !confirm('이 메시지를 삭제할까요?')) return;
     const th = thread(currentThread);
     th.messages = th.messages.filter(m => m.id !== id);
     rerender();
@@ -1146,6 +1185,9 @@ function openPhone(tid) {
     updateViewport();
     cleanForeignStyles();
     applyLook();
+    // 다른 테마가 <html>에 붙인 하단 탭바 등보다 위에 오도록 맨 뒤로 다시 붙이고, 탭바는 잠시 숨김
+    document.documentElement.appendChild($root[0]);
+    hideForeignBars(true);
     $root.addClass('open').attr('aria-hidden', 'false');
     $('body').addClass('ism-lock');
     hideBanner();
@@ -1154,8 +1196,19 @@ function openPhone(tid) {
     else setView('list');
 }
 
+const FOREIGN_BARS = '#slk-mobile-footer';
+function hideForeignBars(hide) {
+    document.querySelectorAll(FOREIGN_BARS).forEach(el => {
+        if (hide) el.style.setProperty('visibility', 'hidden', 'important');
+        else el.style.removeProperty('visibility');
+    });
+    document.documentElement.classList.toggle('ism-open', !!hide);
+}
+
 function closePhone() {
     phoneOpen = false;
+    closeSheet();
+    hideForeignBars(false);
     $root?.removeClass('open').attr('aria-hidden', 'true');
     $('body').removeClass('ism-lock');
 }
