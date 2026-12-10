@@ -392,7 +392,7 @@ body.ism-lock { overflow: hidden; }
     flex: 0 0 auto;
     color: var(--ism-sub);
     display: flex;
-    margin-bottom: 1px;
+    margin-bottom: 4px;
 }
 
 #ism-root .ism-plus-bg { fill: var(--ism-plus); }
@@ -402,9 +402,9 @@ body.ism-lock { overflow: hidden; }
     flex: 1 1 auto;
     display: flex;
     align-items: flex-end;
-    min-height: 34px;
+    min-height: 40px;
     border: 1px solid var(--ism-field-border);
-    border-radius: 18px;
+    border-radius: 20px;
     padding: 0 3px 0 13px;
     box-sizing: border-box;
 }
@@ -433,7 +433,7 @@ body.ism-lock { overflow: hidden; }
 #ism-root .ism-send {
     display: none;
     flex: 0 0 auto;
-    margin: 0 0 2px 4px;
+    margin: 0 0 5px 4px;
 }
 
 #ism-root .ism-field.has-text .ism-send { display: flex; }
@@ -968,44 +968,67 @@ body.ism-lock { overflow: hidden; }
 
 #ism-settings .ism-npc {
     display: flex;
-    gap: 10px;
-    align-items: flex-start;
-    padding: 8px;
-    margin-bottom: 8px;
-    border-radius: 10px;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    margin-bottom: 10px;
+    border-radius: 12px;
     border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, .3));
 }
 
 #ism-settings .ism-npc.dim { opacity: .55; }
+
+#ism-settings .ism-npc-top { display: flex; align-items: center; gap: 12px; }
+#ism-settings .ism-npc-top input { flex: 1; min-width: 0; margin: 0; }
 
 #ism-settings .ism-npc-img {
     position: relative;
     flex: 0 0 auto;
     width: 56px;
     height: 56px;
+    border-radius: 50%;
+    overflow: hidden;
     cursor: pointer;
 }
 
-#ism-settings .ism-npc-img img {
-    width: 56px;
-    height: 56px;
-    border-radius: 50%;
-    object-fit: cover;
-}
+#ism-settings .ism-npc-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
-#ism-settings .ism-npc-img i {
+#ism-settings .ism-npc-cam {
     position: absolute;
-    right: -2px;
-    bottom: -2px;
-    padding: 4px;
-    border-radius: 50%;
+    left: 0; right: 0; bottom: 0;
+    padding: 2px 0 3px;
     font-size: 10px;
-    background: var(--SmartThemeBlurTintColor, #333);
+    text-align: center;
+    color: #fff;
+    background: rgba(0, 0, 0, .45);
 }
 
-#ism-settings .ism-npc-fields { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-#ism-settings .ism-npc-row { display: flex; gap: 4px; align-items: center; }
-#ism-settings .ism-npc-row input { flex: 1; }
+#ism-settings .ism-npc textarea,
+#ism-settings .ism-npc select { width: 100%; margin: 0; box-sizing: border-box; }
+
+#ism-settings .ism-npc-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+#ism-settings .ism-npc-btn,
+#ism-settings .ism-npc-add {
+    appearance: none;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(128, 128, 128, .35));
+    background: transparent;
+    color: inherit;
+    border-radius: 8px;
+    padding: 7px 12px;
+    font-size: 14px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+#ism-settings .ism-npc-btn.danger { color: #FF3B30; border-color: rgba(255, 59, 48, .4); }
+
+#ism-settings .ism-npc-add {
+    display: block;
+    width: 100%;
+    padding: 10px;
+    font-weight: 600;
+}
 
 #ism-settings .ism-sumrow { margin: 6px 0; }
 #ism-settings .ism-sumrow textarea { width: 100%; margin-top: 3px; }
@@ -1148,8 +1171,12 @@ body.ism-lock { overflow: hidden; }
 }
 
 #ism-root .ism-field textarea {
-    padding: 6px 0 !important;
-    min-height: 32px !important;
+    padding: 9px 0 !important;
+    min-height: 40px !important;
+    caret-color: var(--ism-blue) !important;
+    -webkit-user-select: text !important;
+    user-select: text !important;
+    pointer-events: auto !important;
     max-height: 110px !important;
     font-size: max(16px, var(--ism-fs, 17px)) !important;
     line-height: 1.2 !important;
