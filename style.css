@@ -1162,3 +1162,6 @@ body.ism-lock { overflow: hidden; }
 /* ---------- 키보드 올라왔을 때: 아래 여백 제거 ---------- */
 
 #ism-root.ism-noframe.ism-kb .ism-inputbar { padding-bottom: 6px; }
+
+#ism-settings .ism-sec:first-of-type { }
+#ism-settings label { margin: 4px 0; }
