@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.8.8';
+const ISM_VERSION = '2.8.9';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -587,6 +587,7 @@ function buildQuietPrompt(tid, task) {
             ...(members.some(m => m.type === 'char') ? [`- The main character(s) (${members.filter(m => m.type === 'char').map(m => m.name).join(', ')}) take part like anyone else in a real group chat and usually reply — skip them only if the current story situation truly keeps them off their phone (asleep, in the middle of a game, etc.). Do not leave them out just because they are the main character.`] : []),
             `- Each message on its own line, starting with the sender name and a colon. The name MUST be written exactly as one of: ${names.join(' / ')} — even if the story spells it differently (e.g. in Korean like "앤드류" → "${names[0]}"). Never put two people's messages on one line, and never continue one person's line with another person's words.`,
             '- How much each member writes depends on their personality: talkative members fire off several short lines, terse members write one or none. Never a fixed count.',
+            '- Make it feel like a REAL group chat, not a round-robin: do NOT go through members one by one in list order. People interrupt, reply to each other (not only to the user), tease, react to what someone else just said, send a follow-up after someone else, double-text, ask each other questions. The same person can appear several times, scattered through the conversation. Short rapid-fire lines are normal.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now (everyone asleep, busy, etc.), output ONLY [NO_REPLY].'] : []),
             '- Every member keeps their own personality, voice and texting habits, consistent with their character card / profile, lorebook, memories and the story.',
             ...common,
@@ -780,7 +781,7 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
         out.push({ text, tr, sender });
         lastSender = sender;
     }
-    return out.slice(0, isGroup ? 8 : 6);
+    return out.slice(0, isGroup ? 14 : 6);
 }
 
 async function waitMainIdle() {
@@ -855,7 +856,11 @@ async function runQueue() {
             let burstTime = null, burstSender = null; // 한 번에 보낸 말풍선은 같은 시각
             for (let i = 0; i < items.length; i++) {
                 const isUser = items[i].sender === 'user';
-                if (items[i].sender !== burstSender) { burstTime = nextStamp(job.tid, items[i].sender); burstSender = items[i].sender; }
+                // 단톡 티키타카는 같은 분 안에서 오가므로 상대가 바뀌어도 시간은 그대로(내 문자 ↔ 상대 전환 때만 새로)
+                const isGrp = contactById(job.tid)?.type === 'group';
+                const switchKind = burstSender === null || (isGrp ? ((burstSender === 'user') !== isUser) : items[i].sender !== burstSender);
+                if (switchKind) burstTime = nextStamp(job.tid, items[i].sender);
+                burstSender = items[i].sender;
                 if (i > 0 && !isUser) {
                     setTyping(job.tid, true);
                     await sleep(Math.min(2200, 500 + items[i].text.length * 35));
