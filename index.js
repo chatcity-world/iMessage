@@ -1186,6 +1186,10 @@ function bindUI() {
     $root.on('click', '.ism-ccancel', () => setView('list'));
     $root.on('click', '.ism-lrow', function () { openThread($(this).data('id')); });
     $root.on('input', '.ism-search input', function () { searchQ = this.value.trim().toLowerCase(); renderList(); });
+    // 대화방 스크롤하면 헤더(프사·이름) 작게
+    $root.find('.ism-thread').on('scroll', function () {
+        $root.find('.ism-header').toggleClass('compact', this.scrollTop > 40);
+    });
 
     // compose
     $root.on('click', '.ism-crow', function () {
