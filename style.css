@@ -1299,3 +1299,10 @@ body.ism-lock { overflow: hidden; }
 }
 
 @keyframes ism-spin { to { transform: rotate(360deg); } }
+
+/* ---------- 알림 배너: 프사 위 정렬, 긴 문자는 잘라서 ---------- */
+
+#ism-banner { align-items: flex-start !important; }
+#ism-banner .ism-bn-avatar { margin-top: 2px; }
+#ism-banner .ism-bn-text { -webkit-line-clamp: 2 !important; }
+#ism-banner .ism-bn-tr { -webkit-line-clamp: 1 !important; }
