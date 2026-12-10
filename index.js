@@ -1795,7 +1795,6 @@ function renderNpcSettings() {
     <div class="ism-npc-img" title="사진 변경"><img src="${esc(n.image || initialsAvatar(n.name))}"><span class="ism-npc-cam">사진</span></div>
     <input class="text_pole ism-npc-name" data-f="name" placeholder="이름" value="${esc(n.name)}">
   </div>
-  <textarea class="text_pole" data-f="desc" rows="3" placeholder="성격 / 관계 / 말투 (예: {{user}}의 직장 동료, 장난 많고 반말)">${esc(n.desc)}</textarea>
   <select class="text_pole" data-f="scope">${scopeOpts}</select>
   <div class="ism-npc-actions">
     ${n.image ? '<button type="button" class="ism-npc-btn ism-npc-imgdel">사진 지우기</button>' : ''}
