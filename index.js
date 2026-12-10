@@ -537,7 +537,10 @@ function buildQuietPrompt(tid, task) {
             '- No name prefix. Each separate message bubble on its own line.',
             `- Texting style must come from ${name}'s personality: a talkative/excitable/clingy person fires off several short bubbles in a row (3–5, chopping sentences mid-thought); a reserved, terse or cool person sends ONE message, maybe just a word or two. Also match their punctuation, emoji use, spelling and slang. Never fall into a fixed number of bubbles.`,
             ...(job_allowsNoReply(tid) ? [
-                `- ${name} does NOT always reply. If, given the story situation, time and what ${name} is doing (asleep, at practice/working out, in class/at work, busy, driving, phone away, upset and ignoring, etc.), they realistically would not reply right now, output ONLY [NO_REPLY] (hasn't seen it) or [SEEN] (read it but isn't replying). Otherwise write the reply.`,
+                `- ${name} does NOT always reply. If, given the story situation, time and what ${name} is doing, they realistically would not reply right now, output ONLY one tag:`,
+                `  [NO_REPLY] = ${name} has NOT looked at the phone (asleep, at practice/working out, in class/at work, driving, phone away/dead, busy). Use this whenever they physically can't see it.`,
+                `  [SEEN] = ${name} DID open and read the message but deliberately isn't replying (upset, ignoring, sulking, playing hard to get). Only when they are awake and have the phone.`,
+                '  Otherwise write the reply.',
             ] : []),
             ...common, ']',
         );
@@ -658,7 +661,9 @@ async function runQueue() {
                 if (job.allowNoReply && nr && !items.length && th0) {
                     // 답장 안 함: 메인 스토리가 진행되면 다시 시도
                     th0.pending = true;
-                    if (nr[1].toUpperCase() === 'SEEN') th0.seenAt = nextStamp(job.tid, '__seen');
+                    const lastUser = [...th0.messages].reverse().find(m => m.sender === 'user');
+                    if (nr[1].toUpperCase() === 'SEEN' && lastUser) { th0.seenAt = nextStamp(job.tid, '__seen'); th0.seenId = lastUser.id; }
+                    else { delete th0.seenAt; delete th0.seenId; }
                     await persist();
                 } else if (th0) {
                     delete th0.pending;
@@ -788,6 +793,7 @@ async function sendUserText(tid, text) {
     if (!text || !th) return;
     th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
     th.messages.push({ id: uid(), sender: 'user', text, time: nextStamp(tid, 'user'), read: false });
+    delete th.seenAt; delete th.seenId;
     rerender();
     renderBadge();
     await persist();
@@ -1427,8 +1433,9 @@ function renderThread() {
         if (i === lastUserIdx) {
             const nextOther = msgs.slice(lastUserIdx + 1).find(x => x.sender !== 'user');
             const rt = nextOther ? fromStamp(nextOther.time) : null;
-            const seen = store()?.threads?.[tid]?.seenAt ? fromStamp(store().threads[tid].seenAt) : null;
-            const readAt = rt || (seen && seen >= d ? seen : null);
+            const tth = store()?.threads?.[tid];
+            const seen = tth?.seenAt && tth.seenId === m.id ? fromStamp(tth.seenAt) : null;
+            const readAt = rt || seen;
             if (!isGroup) html += `<div class="ism-receipt">${repliedAfter || readAt ? `<b>읽음</b> ${readAt ? fmtClock(readAt) : ''}` : `전송됨 ${fmtClock(d)}`}</div>`;
             else html += `<div class="ism-msgtime me">${fmtClock(d)}</div>`;
         } else if (!sameMinuteNext) {
