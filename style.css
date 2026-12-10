@@ -1256,3 +1256,46 @@ body.ism-lock { overflow: hidden; }
 #ism-root .ism-gav.n4 img:nth-child(4) { right: 0; bottom: 0; left: auto; top: auto; }
 #ism-root .ism-header .ism-gav { --s: 50px; }
 #ism-root .ism-header.compact .ism-gav { --s: 30px !important; width: 30px !important; height: 30px !important; }
+
+
+/* ---------- 입력창 커서 (iOS에서 네이티브 커서가 안 보일 때 대비) ---------- */
+
+@keyframes ism-caret-blink {
+    0%, 49% { --ism-caret-ink: #0A84FF; }
+    50%, 100% { --ism-caret-ink: transparent; }
+}
+
+#ism-root#ism-root .ism-field textarea:focus:placeholder-shown {
+    caret-color: transparent !important;
+    background-image: linear-gradient(var(--ism-caret-ink, #0A84FF), var(--ism-caret-ink, #0A84FF)) !important;
+    background-repeat: no-repeat !important;
+    background-position: left 0 top 50% !important;
+    background-size: 2px 20px !important;
+    animation: ism-caret-blink 1s step-end infinite;
+}
+
+#ism-root#ism-root .ism-field textarea:focus:not(:placeholder-shown) {
+    caret-color: #0A84FF !important;
+}
+
+/* ---------- 번역 중 표시 ---------- */
+
+#ism-root .ism-row.translating .ism-bubble { opacity: .6; }
+
+#ism-root .ism-translating {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
+}
+
+#ism-root .ism-spin {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1.5px solid var(--ism-sub);
+    border-top-color: transparent;
+    animation: ism-spin .8s linear infinite;
+}
+
+@keyframes ism-spin { to { transform: rotate(360deg); } }

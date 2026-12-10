@@ -856,7 +856,16 @@ async function sendUserText(tid, text) {
     // 영출: 내가 한국어로 쓴 문자는 영어로 바꾸고 원문은 아래에 작게
     if (settings().outputLang === 'en' && HANGUL.test(text) && !apiPaused()) {
         pendingTranslations++;
-        try { await translateUserMessage(tid, msg); } finally { pendingTranslations--; }
+        msg.translating = true;
+        rerender();
+        try { await translateUserMessage(tid, msg); } finally {
+            pendingTranslations--;
+            const m = threadMessages(tid).find(x => x.id === msg.id);
+            if (m) delete m.translating;
+            delete msg.translating;
+            rerender();
+            persist();
+        }
     }
     scheduleReply(tid);
 }
@@ -1269,7 +1278,16 @@ function bindUI() {
     };
     const send = () => { const v = $ta.val(); $ta.val(''); resize(); if (currentThread) sendUserText(currentThread, v); };
     $ta.on('input', resize);
-    $ta.on('focus', () => { $root.addClass('ism-kb'); setTimeout(updateViewport, 300); setTimeout(() => scrollBottom(false), 350); });
+    $ta.on('focus', () => {
+        $root.addClass('ism-kb');
+        setTimeout(updateViewport, 300);
+        setTimeout(() => {
+            scrollBottom(false);
+            // iOS: 레이아웃이 바뀐 뒤 커서가 안 보이는 문제 → 선택 위치를 다시 잡아 커서를 새로 그리게 함
+            const el = $ta[0], n = el.value.length;
+            try { el.setSelectionRange(n, n); } catch { /* ignore */ }
+        }, 350);
+    });
     $ta.on('blur', () => { $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
     $ta.on('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
@@ -1611,13 +1629,15 @@ function renderThread() {
         const sender = side === 'them' ? contactById(m.sender) : null;
 
         if (isGroup && side === 'them' && startsRun) html += `<div class="ism-sender"><img src="${esc(sender?.avatar || '')}"><span>${esc(sender?.name || '?')}</span></div>`;
-        html += `<div class="ism-row ${side}${breaksAfter ? ' gap' : ''}${isGroup ? ' grp' : ''}" data-id="${esc(m.id)}" title="${esc(fmtClock(d))}">`;
+        html += `<div class="ism-row ${side}${breaksAfter ? ' gap' : ''}${isGroup ? ' grp' : ''}${m.translating ? ' translating' : ''}" data-id="${esc(m.id)}" title="${esc(fmtClock(d))}">`;
         if (isGroup && side === 'them') html += '<span class="ism-mini"></span>';
         html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${esc(m.text).replace(/\n/g, '<br>')}` +
             (m.tr && !isEmojiOnly ? `<div class="ism-tr">${esc(m.tr)}</div>` : '') + `</div></div>`;
         // 시간 표시: 같은 사람이 같은 분에 보낸 묶음의 마지막 말풍선 아래 한 번
         const sameMinuteNext = next && next.sender === m.sender && next.time === m.time;
-        if (i === lastUserIdx) {
+        if (m.translating) {
+            html += '<div class="ism-msgtime me ism-translating"><i class="ism-spin"></i>번역 중…</div>';
+        } else if (i === lastUserIdx) {
             const nextOther = msgs.slice(lastUserIdx + 1).find(x => x.sender !== 'user');
             const rt = nextOther ? fromStamp(nextOther.time) : null;
             const tth = store()?.threads?.[tid];
