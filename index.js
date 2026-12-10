@@ -818,7 +818,9 @@ function scheduleReply(tid) {
     const s = settings();
     if (!s.autoReply) return;
     clearTimeout(replyTimers[tid]);
-    replyTimers[tid] = setTimeout(() => {
+    replyTimers[tid] = setTimeout(async () => {
+        let w = 0;
+        while (pendingTranslations > 0 && w++ < 60) await sleep(500);
         const msgs = threadMessages(tid);
         if (!msgs.length || msgs[msgs.length - 1].sender !== 'user') return;
         const tc = contactById(tid);
@@ -834,12 +836,47 @@ async function sendUserText(tid, text) {
     const th = thread(tid);
     if (!text || !th) return;
     th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
-    th.messages.push({ id: uid(), sender: 'user', text, time: nextStamp(tid, 'user'), read: false });
+    const msg = { id: uid(), sender: 'user', text, time: nextStamp(tid, 'user'), read: false };
+    th.messages.push(msg);
     delete th.seenAt; delete th.seenId;
     rerender();
     renderBadge();
     await persist();
+    // 영출: 내가 한국어로 쓴 문자는 영어로 바꾸고 원문은 아래에 작게
+    if (settings().outputLang === 'en' && HANGUL.test(text)) {
+        pendingTranslations++;
+        try { await translateUserMessage(tid, msg); } finally { pendingTranslations--; }
+    }
     scheduleReply(tid);
+}
+
+let pendingTranslations = 0;
+
+async function translateUserMessage(tid, msg) {
+    let n = 0;
+    while ((ourGenerating || mainGenerating) && n++ < 120) await sleep(500);
+    const tc = contactById(tid);
+    const to = tc?.type === 'group' ? `the group chat "${tc.name}"` : (tc?.name || 'a friend');
+    const prompt = [
+        `Translate this text message that ${userName()} is sending to ${to} into natural, casual English — exactly how a native speaker would text it.`,
+        'Keep the tone, slang, emoji, punctuation style and length. Do not add or explain anything.',
+        `Message: ${msg.text}`,
+        'Output ONLY the English text wrapped in <en> and </en>.',
+    ].join('\n');
+    try {
+        let r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        const tg = [...r.matchAll(/<en>([\s\S]*?)<\/en>/gi)].pop();
+        r = (tg ? tg[1] : r.split(/<en>/i).pop()).replace(/<\/?en>/gi, '').trim().replace(/^["“]|["”]$/g, '');
+        if (!r || HANGUL.test(r)) return;
+        const m = threadMessages(tid).find(x => x.id === msg.id);
+        if (!m) return;
+        m.tr = m.text;
+        m.text = r;
+        rerender();
+        await persist();
+    } catch (e) {
+        console.warn('[iMessage] translate failed', e);
+    }
 }
 
 function initiateTask(tid) {
