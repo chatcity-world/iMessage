@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.9.8';
+const ISM_VERSION = '2.9.9';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2100,9 +2100,9 @@ function showBanner(tid, msg) {
     $banner.data('tid', tid).html(`
       <div class="ism-bn-avatar"><img src="${esc(sender?.avatar || '')}">${ICON_MESSAGES}</div>
       <div class="ism-bn-body">
-        <div class="ism-bn-top"><b>${esc(isGroup ? tc.name : sender?.name)}</b><span>지금</span></div>
-        <div class="ism-bn-text">${isGroup ? `<b>${esc(sender?.name)}:</b> ` : ''}${esc(msg.text)}</div>
-        ${msg.tr ? `<div class="ism-bn-tr">${esc(msg.tr)}</div>` : ''}
+        <div class="ism-bn-top"><b>${esc(sender?.name)}</b><span>지금</span></div>
+        ${isGroup ? `<div class="ism-bn-sub">${esc(tc.name)}</div>` : ''}
+        <div class="ism-bn-text">${esc(msg.text)}</div>
       </div>`);
     $banner.removeClass('show');
     void $banner[0].offsetWidth;
