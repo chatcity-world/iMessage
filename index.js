@@ -707,6 +707,7 @@ async function runQueue() {
                 }
             } catch (e) {
                 console.error('[iMessage] generation failed', e);
+                noteApiError(e);
                 window.toastr?.error?.('문자 생성 실패: ' + (e?.message || e), 'iMessage');
             } finally {
                 updateInjection();
@@ -742,6 +743,16 @@ async function runQueue() {
 
 const summaryPending = new Set();
 let summarizing = false;
+
+/* API 오류(할당량 초과 등)가 나면 백그라운드 생성(NPC 감지·요약·번역)을 잠시 멈춤 */
+let apiPausedUntil = 0;
+function apiPaused() { return Date.now() < apiPausedUntil; }
+function noteApiError(e) {
+    const msg = String(e?.message || e || '');
+    const long = /quota|exceeded|billing|insufficient|payment|limit/i.test(msg);
+    apiPausedUntil = Date.now() + (long ? 60 : 5) * 60 * 1000;
+    console.warn(`[iMessage] API error — background generation paused for ${long ? 60 : 5} min`, msg);
+}
 
 async function callRaw(prompt) {
     const c = ctx();
@@ -786,7 +797,7 @@ async function summarizeThread(tid, force = false) {
         else if (/<summary>/i.test(r)) r = r.split(/<summary>/i).pop();
         out = r.replace(/<\/?summary>/gi, '').trim();
     } catch (e) {
-        console.warn('[iMessage] summary failed', e);
+        noteApiError(e);
         return false;
     }
     if (!out) return false;
@@ -799,7 +810,7 @@ async function summarizeThread(tid, force = false) {
 }
 
 async function runSummaries() {
-    if (!settings().summaryEnabled || summarizing) return;
+    if (!settings().summaryEnabled || summarizing || apiPaused()) return;
     summarizing = true;
     try {
         while (summaryPending.size) {
@@ -843,7 +854,7 @@ async function sendUserText(tid, text) {
     renderBadge();
     await persist();
     // 영출: 내가 한국어로 쓴 문자는 영어로 바꾸고 원문은 아래에 작게
-    if (settings().outputLang === 'en' && HANGUL.test(text)) {
+    if (settings().outputLang === 'en' && HANGUL.test(text) && !apiPaused()) {
         pendingTranslations++;
         try { await translateUserMessage(tid, msg); } finally { pendingTranslations--; }
     }
@@ -875,7 +886,7 @@ async function translateUserMessage(tid, msg) {
         rerender();
         await persist();
     } catch (e) {
-        console.warn('[iMessage] translate failed', e);
+        noteApiError(e);
     }
 }
 
@@ -890,6 +901,7 @@ let retryTimer = null;
 function retryPending() {
     clearTimeout(retryTimer);
     retryTimer = setTimeout(() => {
+        if (apiPaused()) return;
         const st = store();
         if (!st) return;
         for (const [tid, t] of Object.entries(st.threads)) {
@@ -994,7 +1006,7 @@ function npcKnown(name) {
 
 /** 메인 채팅에 등장하는 이름 있는 인물을 NPC로 자동 등록 */
 async function scanNpcs({ force = false } = {}) {
-    if (npcScanning || !available()) return;
+    if (npcScanning || !available() || apiPaused()) return;
     const st = store();
     const chat = ctx().chat || [];
     if (!st || !chat.length) return;
@@ -1020,10 +1032,8 @@ async function scanNpcs({ force = false } = {}) {
             'Output ONLY a JSON array inside <npcs></npcs>, e.g. <npcs>[{"name":"Mia","desc":"..."}]</npcs>. If none, output <npcs>[]</npcs>.',
         ].join('\n');
         let raw = '';
-        try { raw = String(await callRaw(prompt) || ''); } catch (e) { console.warn('[iMessage] npc scan (raw) failed, retry with quiet', e); }
-        if (!/<npcs>|\[/.test(raw)) {
-            try { raw = String(await callQuiet(`[OOC: ${prompt}]`) || ''); } catch (e) { console.warn('[iMessage] npc scan failed', e); return; }
-        }
+        try { raw = String(await callRaw(prompt) || ''); } catch (e) { noteApiError(e); return; }
+        if (!raw.trim()) { noteApiError('empty response'); return; }
         if (store() !== st) return; // 채팅이 바뀜
         st.npcScanAt = chat.length;
         raw = raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
@@ -1930,6 +1940,7 @@ jQuery(async () => {
 
     ev.on(T.CHAT_CHANGED, () => {
         closePhone();
+        mainGenerating = false;
         view = 'list';
         currentThread = null;
         summaryPending.clear();
@@ -1939,6 +1950,9 @@ jQuery(async () => {
     ev.on(T.GENERATION_STARTED, (type, opts, dryRun) => {
         if (dryRun || type === 'quiet') return;
         mainGenerating = true;
+        // 메인 생성이 오류로 끝나 종료 이벤트가 안 오는 경우 대비
+        clearTimeout(window.__ismGenGuard);
+        window.__ismGenGuard = setTimeout(() => { mainGenerating = false; }, 180000);
     });
     ev.on(T.GENERATION_ENDED, () => { mainGenerating = false; scheduleDetect(); retryPending(); rerender(); setTimeout(() => scanNpcs(), 4000); });
     if (T.GENERATION_STOPPED) ev.on(T.GENERATION_STOPPED, () => { mainGenerating = false; });
