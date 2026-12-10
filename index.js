@@ -65,7 +65,6 @@ const FIXED_SETTINGS = {
     summaryBatch: 10,
     extraInstruction: '',
     timeMode: 'auto',
-    scanDepth: 40,
     theme: 'auto',
     bannerEnabled: true,
     bannerDuration: 5,
@@ -1483,6 +1482,7 @@ function buildSettings() {
         <option value="en">영출 (영어 + 한국어 번역)</option>
       </select></label>
     <label>글자 크기 <input type="number" data-k="fontSize" class="text_pole" min="12" max="26"> px</label>
+    <label>감지할 최근 메시지 수 <input type="number" data-k="scanDepth" class="text_pole" min="1" max="500"></label>
 
     <div class="ism-sec">NPC</div>
     <div id="ism_npcs"></div>
