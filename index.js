@@ -1116,6 +1116,7 @@ function isThreadVisible(tid) {
 }
 
 function openPhone(tid) {
+    if (!$root || !document.body.contains($root[0])) buildUI();
     if (!available()) { window.toastr?.info?.('캐릭터 채팅(1:1 또는 그룹)을 연 뒤 사용할 수 있어요.', 'iMessage'); return; }
     phoneOpen = true;
     applyLook();
@@ -1630,6 +1631,13 @@ function addWandItem() {
 /* ---------------------------------------------------------------- init */
 
 jQuery(async () => {
+    // 같은 확장이 두 번 설치된 경우(zip + GitHub 등) 서로 UI를 지우는 문제 방지
+    if (window.__ismLoaded) {
+        console.warn('[iMessage] already loaded from another folder — skipping duplicate');
+        setTimeout(() => window.toastr?.warning?.('iMessage 확장이 두 번 설치돼 있어요. 확장 관리에서 하나를 삭제해 주세요.', 'iMessage', { timeOut: 10000 }), 1500);
+        return;
+    }
+    window.__ismLoaded = true;
     settings();
     buildSettings();
     buildUI();
