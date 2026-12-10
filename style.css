@@ -1094,3 +1094,71 @@ body.ism-lock { overflow: hidden; }
     background: var(--ism-bg);
     font-weight: 600;
 }
+
+/* ---------- 말풍선 아래 시간 ---------- */
+
+#ism-root .ism-msgtime {
+    font-size: 11px;
+    line-height: 14px;
+    color: var(--ism-sub);
+    margin: 3px 4px 8px;
+}
+
+#ism-root .ism-msgtime.them { text-align: left; }
+#ism-root .ism-msgtime.them.grp { margin-left: 40px; }
+#ism-root .ism-msgtime.me { text-align: right; }
+#ism-root .ism-row.gap { margin-bottom: 2px; }
+#ism-root .ism-receipt { margin: 3px 4px 8px 0; }
+
+/* ---------- 가로 스크롤 / 스크롤바 ---------- */
+
+#ism-root .ism-thread,
+#ism-root .ism-lscroll,
+#ism-root .ism-clist {
+    overflow-x: hidden !important;
+    touch-action: pan-y;
+    scrollbar-width: none;
+}
+
+#ism-root .ism-thread::-webkit-scrollbar,
+#ism-root .ism-lscroll::-webkit-scrollbar,
+#ism-root .ism-clist::-webkit-scrollbar { display: none !important; width: 0 !important; height: 0 !important; }
+
+/* ---------- 입력창: 다른 테마의 textarea/input 스타일 무력화 ---------- */
+
+#ism-root textarea,
+#ism-root input,
+#ism-root textarea:focus,
+#ism-root input:focus,
+#ism-root textarea:focus-visible,
+#ism-root input:focus-visible {
+    -webkit-appearance: none !important;
+    appearance: none !important;
+    border: 0 !important;
+    outline: none !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    border-radius: 0 !important;
+    margin: 0 !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+    color: var(--ism-text) !important;
+    font-family: var(--ism-font) !important;
+}
+
+#ism-root .ism-field textarea {
+    padding: 6px 0 !important;
+    min-height: 32px !important;
+    max-height: 110px !important;
+    font-size: max(16px, var(--ism-fs, 17px)) !important;
+    line-height: 1.2 !important;
+    resize: none !important;
+}
+
+#ism-root .ism-search input { padding: 0 !important; font-size: 17px !important; }
+#ism-root .ism-cgname { padding: 10px 16px !important; font-size: 16px !important; border-bottom: .5px solid var(--ism-line) !important; }
+
+/* ---------- 키보드 올라왔을 때: 아래 여백 제거 ---------- */
+
+#ism-root.ism-noframe.ism-kb .ism-inputbar { padding-bottom: 6px; }

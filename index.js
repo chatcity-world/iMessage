@@ -333,10 +333,19 @@ function storyNow() {
 }
 
 /** 새 문자에 붙일 시각: 스토리 시간 기준, 이전 문자보다 과거가 되지 않도록 */
-function nextStamp() {
+/**
+ * 새 문자 시각: 스토리 시간 기준, 과거로 가지 않게.
+ * 스토리 시간이 안 흘렀으면 같은 사람이 이어 보낸 건 같은 분, 상대가 바뀌면 +1분.
+ */
+function nextStamp(tid, sender) {
     let t = storyNow();
     const last = lastMessageTime();
-    if (last && t <= last) t = new Date(last.getTime() + 60 * 1000);
+    if (last && t <= last) {
+        const msgs = tid ? threadMessages(tid) : [];
+        const prev = msgs[msgs.length - 1];
+        const sameRun = prev && prev.sender === sender && fromStamp(prev.time)?.getTime() === last.getTime();
+        t = sameRun ? last : new Date(last.getTime() + 60 * 1000);
+    }
     return toStamp(t);
 }
 
@@ -626,7 +635,7 @@ async function runQueue() {
                     setTyping(job.tid, true);
                     await sleep(Math.min(2200, 500 + items[i].text.length * 35));
                 }
-                const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: nextStamp(), read: isThreadVisible(job.tid) };
+                const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: nextStamp(job.tid, items[i].sender), read: isThreadVisible(job.tid) };
                 if (items[i].tr) msg.tr = items[i].tr;
                 th.messages.push(msg);
                 setTyping(job.tid, false);
@@ -737,7 +746,7 @@ async function sendUserText(tid, text) {
     const th = thread(tid);
     if (!text || !th) return;
     th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
-    th.messages.push({ id: uid(), sender: 'user', text, time: nextStamp(), read: false });
+    th.messages.push({ id: uid(), sender: 'user', text, time: nextStamp(tid, 'user'), read: false });
     rerender();
     renderBadge();
     await persist();
@@ -1068,6 +1077,7 @@ function updateViewport() {
     const top = Math.round(v?.offsetTop || 0);
     $root[0].style.setProperty('--ism-vh', `${h}px`);
     $root[0].style.setProperty('--ism-vt', `${top}px`);
+    $root.toggleClass('ism-kb', !!v && window.innerHeight - v.height > 150);
 }
 
 function applyLauncher() {
@@ -1332,7 +1342,7 @@ function renderThread() {
         if (sepBefore) html += `<div class="ism-sep">${fmtSeparator(d, now)}</div>`;
         const next = msgs[i + 1];
         const nextD = next ? fromStamp(next.time) : null;
-        const breaksAfter = !next || next.sender !== m.sender || (nextD && (nextD - d) > 60 * 60 * 1000);
+        const breaksAfter = !next || next.sender !== m.sender || next.time !== m.time || (nextD && (nextD - d) > 60 * 60 * 1000);
         const prev = msgs[i - 1];
         const startsRun = sepBefore || !prev || prev.sender !== m.sender;
         const side = m.sender === 'user' ? 'me' : 'them';
@@ -1344,12 +1354,15 @@ function renderThread() {
         if (isGroup && side === 'them') html += `<span class="ism-mini">${breaksAfter && sender ? `<img src="${esc(sender.avatar)}">` : ''}</span>`;
         html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${esc(m.text).replace(/\n/g, '<br>')}` +
             (m.tr && !isEmojiOnly ? `<div class="ism-tr">${esc(m.tr)}</div>` : '') + `</div></div>`;
-        if (i === lastUserIdx && !isGroup) {
+        // 시간 표시: 같은 사람이 같은 분에 보낸 묶음의 마지막 말풍선 아래 한 번
+        const sameMinuteNext = next && next.sender === m.sender && next.time === m.time;
+        if (i === lastUserIdx) {
             const nextOther = msgs.slice(lastUserIdx + 1).find(x => x.sender !== 'user');
             const rt = nextOther ? fromStamp(nextOther.time) : null;
-            html += `<div class="ism-receipt">${repliedAfter ? `<b>읽음</b> ${rt ? fmtClock(rt) : ''}` : '전송됨'}</div>`;
-        } else if (i === lastUserIdx && isGroup && !repliedAfter) {
-            html += '<div class="ism-receipt">전송됨</div>';
+            if (!isGroup) html += `<div class="ism-receipt">${repliedAfter ? `<b>읽음</b> ${rt ? fmtClock(rt) : ''}` : `전송됨 ${fmtClock(d)}`}</div>`;
+            else html += `<div class="ism-msgtime me">${fmtClock(d)}</div>`;
+        } else if (!sameMinuteNext) {
+            html += `<div class="ism-msgtime ${side}${isGroup && side === 'them' ? ' grp' : ''}">${fmtClock(d)}</div>`;
         }
         prevTime = d;
     });
