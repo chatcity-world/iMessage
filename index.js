@@ -604,8 +604,9 @@ function cleanReply(raw, tid) {
             else if (/^{{char}}$/i.test(nm)) { line = pm[2]; }
         }
         if (isGroup && !sender) sender = lastSender;
-        let text = line, tr = '';
+        let text = line.split(/\s*\|\|\|\s*/)[0], tr = '';
         if (en) {
+            text = line;
             const parts = line.split(/\s*\|\|\|\s*|\s*\|\|\s*/);
             text = parts[0];
             tr = stripLine(parts.slice(1).join(' ')).replace(/^[(（]|[)）]$/g, '').trim();
@@ -676,12 +677,13 @@ async function runQueue() {
             }
             const th = thread(job.tid);
             if (!th || !items.length) { setTyping(job.tid, false); continue; }
+            const burstTime = nextStamp(job.tid, items[0].sender); // 한 번에 보낸 말풍선은 같은 시각
             for (let i = 0; i < items.length; i++) {
                 if (i > 0) {
                     setTyping(job.tid, true);
                     await sleep(Math.min(2200, 500 + items[i].text.length * 35));
                 }
-                const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: nextStamp(job.tid, items[i].sender), read: isThreadVisible(job.tid) };
+                const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: burstTime, read: isThreadVisible(job.tid) };
                 if (items[i].tr) msg.tr = items[i].tr;
                 th.messages.push(msg);
                 setTyping(job.tid, false);
@@ -1086,6 +1088,8 @@ function bindUI() {
     };
     const send = () => { const v = $ta.val(); $ta.val(''); resize(); if (currentThread) sendUserText(currentThread, v); };
     $ta.on('input', resize);
+    $ta.on('focus', () => { $root.addClass('ism-kb'); setTimeout(updateViewport, 300); setTimeout(() => scrollBottom(false), 350); });
+    $ta.on('blur', () => { $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
     $ta.on('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
     });
@@ -1143,7 +1147,8 @@ function updateViewport() {
     const top = Math.round(v?.offsetTop || 0);
     $root[0].style.setProperty('--ism-vh', `${h}px`);
     $root[0].style.setProperty('--ism-vt', `${top}px`);
-    $root.toggleClass('ism-kb', !!v && window.innerHeight - v.height > 150);
+    const focused = document.activeElement && $root[0].contains(document.activeElement) && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName);
+    $root.toggleClass('ism-kb', focused || (!!v && window.innerHeight - v.height > 150));
 }
 
 function applyLauncher() {
@@ -1533,7 +1538,7 @@ function buildSettings() {
 
     <div class="ism-sec">NPC</div>
     <div id="ism_npcs"></div>
-    <div id="ism_addnpc" class="menu_button"><i class="fa-solid fa-user-plus"></i> NPC 추가</div>
+    <button type="button" id="ism_addnpc" class="ism-npc-add">+ NPC 추가</button>
     <input type="file" id="ism_npcfile" accept="image/*" hidden>
   </div>
 </div>`;
@@ -1666,21 +1671,21 @@ function renderNpcSettings() {
     $('#ism_npcs').html(list.map(n => {
         const visible = n.scope === 'global' || n.scope === key;
         const scopeOpts = [
-            `<option value="global"${n.scope === 'global' ? ' selected' : ''}>모든 캐릭터</option>`,
-            key ? `<option value="here"${n.scope === key ? ' selected' : ''}>이 채팅 캐릭터 전용 (${esc(here)})</option>` : '',
+            `<option value="global"${n.scope === 'global' ? ' selected' : ''}>모든 캐릭터에서 사용</option>`,
+            key ? `<option value="here"${n.scope === key ? ' selected' : ''}>${esc(here)} 전용</option>` : '',
             n.scope !== 'global' && n.scope !== key ? `<option value="keep" selected>${esc(n.scopeName || '다른 캐릭터')} 전용</option>` : '',
         ].join('');
         return `
 <div class="ism-npc${visible ? '' : ' dim'}" data-id="${esc(n.id)}">
-  <div class="ism-npc-img" title="이미지 변경"><img src="${esc(n.image || initialsAvatar(n.name))}"><i class="fa-solid fa-camera"></i></div>
-  <div class="ism-npc-fields">
-    <div class="ism-npc-row">
-      <input class="text_pole ism-npc-name" data-f="name" placeholder="이름" value="${esc(n.name)}">
-      <div class="menu_button menu_button_icon ism-npc-imgdel" title="이미지 지우기"><i class="fa-solid fa-image"></i></div>
-      <div class="menu_button menu_button_icon ism-npc-del redWarningBG" title="삭제"><i class="fa-solid fa-trash"></i></div>
-    </div>
-    <select class="text_pole" data-f="scope">${scopeOpts}</select>
-    <textarea class="text_pole" data-f="desc" rows="2" placeholder="성격 / 관계 / 말투 (예: {{user}}의 직장 동료, 장난 많고 반말)">${esc(n.desc)}</textarea>
+  <div class="ism-npc-top">
+    <div class="ism-npc-img" title="사진 변경"><img src="${esc(n.image || initialsAvatar(n.name))}"><span class="ism-npc-cam">사진</span></div>
+    <input class="text_pole ism-npc-name" data-f="name" placeholder="이름" value="${esc(n.name)}">
+  </div>
+  <textarea class="text_pole" data-f="desc" rows="3" placeholder="성격 / 관계 / 말투 (예: {{user}}의 직장 동료, 장난 많고 반말)">${esc(n.desc)}</textarea>
+  <select class="text_pole" data-f="scope">${scopeOpts}</select>
+  <div class="ism-npc-actions">
+    ${n.image ? '<button type="button" class="ism-npc-btn ism-npc-imgdel">사진 지우기</button>' : ''}
+    <button type="button" class="ism-npc-btn danger ism-npc-del">NPC 삭제</button>
   </div>
 </div>`;
     }).join('') || '<small>아직 NPC가 없어요.</small>');
