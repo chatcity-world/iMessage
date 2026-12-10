@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.9.4';
+const ISM_VERSION = '2.9.5';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -864,11 +864,13 @@ async function runQueue() {
                 }
             } catch (e) {
                 console.error('[iMessage] generation failed', e);
+                dlog('gen error', String(e?.message || e).slice(0, 120));
                 noteApiError(e);
                 window.toastr?.error?.('문자 생성 실패: ' + (e?.message || e), 'iMessage');
             } finally {
                 updateInjection();
             }
+            dlog('job', threadName(job.tid), job.fixedLines ? 'fixed' : 'gen', 'items:', items.length);
             // 이야기에서 가져온 문장은 생성이 실패해도 원문 그대로 넣음
             if (job.fixedLines && !items.length) items = job.fixedLines.map(f => ({ sender: f.sender, text: f.text, tr: '', src: hash(normText(f.text)) }));
             const th = thread(job.tid);
@@ -1231,12 +1233,13 @@ async function checkMainChat(atIndex) {
     if (!hit && extractNamedLines(text, peopleContacts()).length >= 2) { hit = '(group lines)'; pos = 0; }
     // 내 메시지에서 백틱(`…`)으로 감싼 줄 = 내가 보낸 문자 (이 채팅의 표기 방식)
     if (!hit && msg.is_user && backtickLines(text).length) { hit = '(backtick)'; pos = text.indexOf('`'); }
-    if (!hit) return;
+    if (!hit) { return; }
+    dlog(`#${idx}`, msg.is_user ? 'user' : (msg.name || 'char'), 'hit:', hit);
 
     const st = store();
     if (!st) return;
     const key = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}${msg.is_user ? ':u3' : ''}`;
-    if (st.processed.includes(key)) return;
+    if (st.processed.includes(key)) { dlog(`#${idx}`, 'already processed'); return; }
     st.processed.push(key);
     if (st.processed.length > 200) st.processed.splice(0, st.processed.length - 200);
 
@@ -1251,8 +1254,9 @@ async function checkMainChat(atIndex) {
         let lines = extractNamedLines(text, groupMembers(g));
         // 내 메시지에서 단톡에 보낸 문장(따옴표 안)은 내 문자로
         if (!lines.length && msg.is_user) {
-            lines = extractQuotes(text).map(q => ({ sender: 'user', text: q }));
+            lines = (backtickLines(text).length ? backtickLines(text) : extractQuotes(text)).map(q => ({ sender: 'user', text: q }));
         }
+        dlog(`#${idx}`, 'group', g.name, 'lines:', lines.map(l => `${l.sender === 'user' ? 'me' : threadName(l.sender)}: ${l.text.slice(0, 30)}`));
         if (lines.length) {
             generateTexts(gtid,
                 `The latest story message shows these messages in the group chat "${g.name}" on ${userName()}'s phone. ` +
@@ -1271,6 +1275,7 @@ async function checkMainChat(atIndex) {
     }
 
     const who = pickSender(text, pos, msg);
+    dlog(`#${idx}`, '1:1 ->', who?.name || '(none)');
     if (!who) return;
     // 내 메시지에 문자 내용이 따옴표/백틱으로 있으면 그대로 내 말풍선으로 넣고, 상대 답장은 따로 생성
     if (msg.is_user) {
@@ -1386,6 +1391,15 @@ async function scanNpcs({ force = false } = {}) {
     }
 }
 
+/* 감지 기록 (목록 화면의 '메시지' 제목을 빠르게 5번 탭하면 보임) */
+const dbg = [];
+function dlog(...a) {
+    const line = `${new Date().toTimeString().slice(0, 8)} ` + a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ');
+    dbg.push(line);
+    if (dbg.length > 80) dbg.shift();
+    console.log('[iMessage]', line);
+}
+
 let detectChain = Promise.resolve();
 function scheduleDetect() {
     clearTimeout(detectTimer);
@@ -1393,12 +1407,14 @@ function scheduleDetect() {
         // 메인이 아직 생성(스트리밍) 중이면 중간 글자로 처리하지 않음 → 생성 끝날 때 다시 불림
         if (mainBusy()) return;
         const chat = ctx().chat || [];
+        const st = store();
+        if (!st) return;
         const last = chat.length - 1;
-        // 바로 앞이 내 메시지면 그것부터 (순서: 내 문자 → 답장)
-        const idxs = [];
-        if (last >= 1 && chat[last - 1]?.is_user && !chat[last]?.is_user) idxs.push(last - 1);
-        idxs.push(last);
-        for (const i of idxs) detectChain = detectChain.then(() => checkMainChat(i)).catch(e => console.warn('[iMessage] detect failed', e));
+        if (st.detectFrom === undefined || st.detectFrom > chat.length) st.detectFrom = Math.max(0, last - 1);
+        // 확장이 켜진 뒤 새로 생긴 메시지를 순서대로 전부 확인 (처리한 건 기록으로 건너뜀)
+        const from = Math.max(st.detectFrom, last - 8);
+        dlog('scan', { from, last });
+        for (let i = from; i <= last; i++) detectChain = detectChain.then(() => checkMainChat(i)).catch(e => dlog('detect error', String(e?.message || e)));
     }, 900);
 }
 
@@ -1582,6 +1598,14 @@ function bindUI() {
     $root.on('click', '.ism-ccancel', () => setView('list'));
     $root.on('click', '.ism-lrow', function () { openThread($(this).data('id')); });
     $root.on('input', '.ism-search input', function () { searchQ = this.value.trim().toLowerCase(); renderList(); });
+    let taps = 0, tapT = 0;
+    $root.on('click', '.ism-ltitle', () => {
+        const now = Date.now();
+        taps = now - tapT < 600 ? taps + 1 : 1; tapT = now;
+        if (taps >= 5) { taps = 0; showDebug(); }
+    });
+    $root.on('click', '.ism-dbg-close', () => $root.find('.ism-dbg').remove());
+    $root.on('click', '.ism-dbg-copy', () => { navigator.clipboard?.writeText(dbg.join('\n')).then(() => window.toastr?.info?.('복사됨', 'iMessage')).catch(() => {}); });
     // 대화방 스크롤하면 헤더(프사·이름) 작게
     $root.find('.ism-thread').on('scroll', function () {
         $root.find('.ism-header').toggleClass('compact', this.scrollTop > 40);
@@ -1711,6 +1735,15 @@ function openSheet(id) {
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
 </div>`);
     requestAnimationFrame(() => $root.find('.ism-sheet').addClass('show'));
+}
+
+function showDebug() {
+    $root.find('.ism-dbg').remove();
+    $root.find('.ism-screen').append(`
+<div class="ism-dbg">
+  <div class="ism-dbg-head"><b>감지 기록 v${ISM_VERSION}</b><span><button class="ism-dbg-copy ism-link">복사</button> <button class="ism-dbg-close ism-link">닫기</button></span></div>
+  <pre>${esc(dbg.join('\n') || '(기록 없음)')}</pre>
+</div>`);
 }
 
 function closeSheet() {
@@ -2339,6 +2372,7 @@ jQuery(async () => {
         view = 'list';
         currentThread = null;
         summaryPending.clear();
+        setTimeout(() => { const st = store(); const n = (ctx().chat || []).length; if (st && st.detectFrom === undefined) st.detectFrom = n; }, 30);
         setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); $('#ism_sumbox').empty(); }, 50);
         setTimeout(() => scanNpcs(), 3000); // 처음 여는 채팅이면 바로 인물 수집
     });

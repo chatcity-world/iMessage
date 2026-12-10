@@ -1306,3 +1306,8 @@ body.ism-lock { overflow: hidden; }
 #ism-banner .ism-bn-avatar { margin-top: 2px; }
 #ism-banner .ism-bn-text { -webkit-line-clamp: 2 !important; }
 #ism-banner .ism-bn-tr { -webkit-line-clamp: 1 !important; }
+
+/* ---------- 감지 기록 ---------- */
+#ism-root .ism-dbg { position: absolute; inset: 0; z-index: 20; background: var(--ism-bg); display: flex; flex-direction: column; padding: calc(env(safe-area-inset-top, 0px) + 10px) 12px 12px; }
+#ism-root .ism-dbg-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 4px 10px; color: var(--ism-text); }
+#ism-root .ism-dbg pre { flex: 1; overflow: auto; margin: 0; font: 11px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; color: var(--ism-text); background: var(--ism-plus); border-radius: 10px; padding: 10px; }
