@@ -730,7 +730,15 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
             const nm = pm[1].trim().replace(/^["“]|["”]$/g, '');
             const hit = members.find(m => m.name.toLowerCase() === nm.toLowerCase())
                 || members.find(m => nameMatches(m.name, nm));
-            if (nm.toLowerCase() === userName().toLowerCase()) continue; // 유저 대사는 버림
+            if (nameMatches(userName(), nm)) {
+                // 내 대사: 허용된 경우(메인 채팅에서 내가 보낸 문자)만 내 말풍선으로
+                if (allowUser) {
+                    const parts = String(pm[2]).split(/\s*\|\|\|\s*/);
+                    const ut = stripLine(parts[0]), utr = en ? stripLine(parts.slice(1).join(' ')) : '';
+                    if (ut) out.push({ text: ut, tr: utr, sender: 'user' });
+                }
+                continue;
+            }
             if (hit) { sender = hit.id; line = pm[2]; }
             else if (/^{{char}}$/i.test(nm)) { line = pm[2]; }
             else if (isGroup && nm.length <= 20 && !/\s{2,}/.test(nm)) {
@@ -1063,6 +1071,15 @@ function keywordList() {
     return String(settings().keywords || '').split(/[,\n]/).map(x => x.trim()).filter(Boolean);
 }
 
+/** 따옴표 안 문장들 */
+function extractQuotes(text) {
+    const out = [];
+    const re = /["“]([^"”\n]{1,400})["”]/g;
+    let m;
+    while ((m = re.exec(String(text || '')))) { const q = m[1].trim(); if (q) out.push(q); }
+    return out;
+}
+
 /** 본문에서 "이름: 내용" 줄 뽑기 → [{ sender, text }] (sender: 연락처 id 또는 'user') */
 function extractNamedLines(text, members) {
     const out = [];
@@ -1137,11 +1154,11 @@ function pickSender(text, pos, msg) {
     return mainContact();
 }
 
-async function checkMainChat() {
+async function checkMainChat(atIndex) {
     const s = settings();
     if (!s.enabled || !s.autoDetect || !available()) return;
     const chat = ctx().chat || [];
-    const idx = chat.length - 1;
+    const idx = Number.isInteger(atIndex) ? atIndex : chat.length - 1;
     const msg = chat[idx];
     if (!msg || msg.is_system) return;
     if (msg.is_user && !s.detectUserMessages) return;
@@ -1169,7 +1186,11 @@ async function checkMainChat() {
     if (gtid) {
         const g = contactById(gtid);
         // 본문에 "이름: 내용" 줄이 있으면 보낸 사람을 코드로 확정하고, 모델은 문장만 다듬게 함
-        const lines = extractNamedLines(text, groupMembers(g));
+        let lines = extractNamedLines(text, groupMembers(g));
+        // 내 메시지에서 단톡에 보낸 문장(따옴표 안)은 내 문자로
+        if (!lines.length && msg.is_user) {
+            lines = extractQuotes(text).map(q => ({ sender: 'user', text: q }));
+        }
         if (lines.length) {
             generateTexts(gtid,
                 `The latest story message shows these messages in the group chat "${g.name}" on ${userName()}'s phone. ` +
@@ -1290,9 +1311,18 @@ async function scanNpcs({ force = false } = {}) {
     }
 }
 
+let detectChain = Promise.resolve();
 function scheduleDetect() {
     clearTimeout(detectTimer);
-    detectTimer = setTimeout(checkMainChat, 900);
+    detectTimer = setTimeout(() => {
+        const chat = ctx().chat || [];
+        const last = chat.length - 1;
+        // 바로 앞이 내 메시지면 그것부터 (순서: 내 문자 → 답장)
+        const idxs = [];
+        if (last >= 1 && chat[last - 1]?.is_user && !chat[last]?.is_user) idxs.push(last - 1);
+        idxs.push(last);
+        for (const i of idxs) detectChain = detectChain.then(() => checkMainChat(i)).catch(e => console.warn('[iMessage] detect failed', e));
+    }, 900);
 }
 
 /* ------------------------------------------------------------------ UI */
