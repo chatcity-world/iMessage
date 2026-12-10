@@ -507,12 +507,15 @@ function buildQuietPrompt(tid, task) {
         lines.push(
             `[OOC: Pause the roleplay for a moment. You are now writing messages in a phone group chat named "${tc.name}".`,
             `Members: ${[user, ...names].join(', ')}. ${user} is the user — never write ${user}'s messages.`,
-            ...members.filter(m => m.type === 'npc').map(m => `- ${m.name} is an NPC in this story.${m.desc ? ' Profile: ' + m.desc : ''}`),
+            ...members.map(m => m.type === 'char'
+                ? `- ${m.name}: MAIN CHARACTER of this roleplay. Their personality, voice and history come from the character card and the story — they are a full, active member of this group chat.`
+                : `- ${m.name}: NPC in this story.${m.desc ? ' Profile: ' + m.desc : ''}`),
             `Current in-story date/time: ${fmtForPrompt(now)}. Consider the time of day and the current story situation.`,
             'Group chat so far (oldest → newest):', history, '',
             `Task: ${task}`, '',
             'Rules:',
-            `- Write only messages from: ${names.join(', ')}. Not everyone has to reply; let whoever would naturally respond, respond.`,
+            `- Write only messages from: ${names.join(', ')}. Not everyone has to reply every time; let whoever would naturally respond, respond.`,
+            ...(members.some(m => m.type === 'char') ? [`- The main character(s) (${members.filter(m => m.type === 'char').map(m => m.name).join(', ')}) take part like anyone else in a real group chat and usually reply — skip them only if the current story situation truly keeps them off their phone (asleep, in the middle of a game, etc.). Do not leave them out just because they are the main character.`] : []),
             '- Each message on its own line, starting with the sender name and a colon. How much each member writes depends on their personality: talkative members fire off several short lines, terse members write one or none. Never a fixed count.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now (everyone asleep, busy, etc.), output ONLY [NO_REPLY].'] : []),
             '- Every member keeps their own personality, voice and texting habits, consistent with their character card / profile, lorebook, memories and the story.',
