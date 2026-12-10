@@ -855,7 +855,8 @@ function themeClass() {
 
 /** 모바일(작은 화면)은 전체화면, PC는 아이폰 테두리 */
 function noFrame() {
-    return window.innerWidth <= 600 || window.innerHeight <= 600;
+    const phoneLike = window.matchMedia?.('(pointer: coarse)').matches && Math.min(screen.width, screen.height) <= 600;
+    return phoneLike || window.innerWidth <= 600 || window.innerHeight <= 600;
 }
 
 function applyLook() {
@@ -883,7 +884,7 @@ function buildUI() {
     $('#ism-root, #ism-launcher, #ism-banner').remove();
 
     $root = $(`
-<div id="ism-root" aria-hidden="true">
+<div id="ism-root" class="slk-no-theme" data-slk-no-theme aria-hidden="true">
   <div class="ism-backdrop"></div>
   <div class="ism-phone">
     <div class="ism-screen" data-view="list">
@@ -936,12 +937,17 @@ function buildUI() {
     </div>
   </div>
 </div>`);
-    $('body').append($root);
+    // body 밖(<html> 바로 아래)에 붙임: 테마(슬랙 테마 등)가 body 하위 고정 창을 팝업으로 착각해
+    // 크기·위치를 바꾸거나 스타일을 덮어쓰는 걸 피하기 위함
+    const host = document.documentElement;
+    $(host).append($root);
 
-    $launcher = $(`<div id="ism-launcher" title="iMessage">${ICON_MESSAGES}<span class="ism-badge"></span></div>`);
-    $('body').append($launcher);
-    $banner = $('<div id="ism-banner"></div>');
-    $('body').append($banner);
+    $launcher = $(`<div id="ism-launcher" class="slk-no-theme" data-slk-no-theme title="iMessage">${ICON_MESSAGES}<span class="ism-badge"></span></div>`);
+    $(host).append($launcher);
+    $banner = $('<div id="ism-banner" class="slk-no-theme" data-slk-no-theme></div>');
+    $(host).append($banner);
+
+    updateViewport();
 
     bindUI();
     applyLauncher();
@@ -1045,6 +1051,16 @@ function bindUI() {
     window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', applyLook);
 }
 
+/** iOS: 실제 보이는 화면 높이(주소창·키보드 제외)를 CSS 변수로 */
+function updateViewport() {
+    if (!$root) return;
+    const v = window.visualViewport;
+    const h = Math.round(v?.height || window.innerHeight);
+    const top = Math.round(v?.offsetTop || 0);
+    $root[0].style.setProperty('--ism-vh', `${h}px`);
+    $root[0].style.setProperty('--ism-vt', `${top}px`);
+}
+
 function applyLauncher() {
     if (!$launcher) return;
     const s = settings();
@@ -1115,10 +1131,20 @@ function isThreadVisible(tid) {
     return phoneOpen && view === 'thread' && currentThread === tid && document.visibilityState !== 'hidden';
 }
 
+function cleanForeignStyles() {
+    // 다른 테마/확장이 강제로 넣은 inline 스타일·클래스 제거
+    $root?.find('.ism-phone, .ism-screen').addBack().each(function () {
+        this.classList.remove('slk-modal', 'slk-modal-backdrop', 'slk-foreign-overlay', 'slk-foreign-window', 'slk-foreign-fit', 'slk-foreign-toast');
+        if (this.classList.contains('ism-phone') || this.classList.contains('ism-screen')) this.removeAttribute('style');
+    });
+}
+
 function openPhone(tid) {
-    if (!$root || !document.body.contains($root[0])) buildUI();
+    if (!$root || !document.documentElement.contains($root[0])) buildUI();
     if (!available()) { window.toastr?.info?.('캐릭터 채팅(1:1 또는 그룹)을 연 뒤 사용할 수 있어요.', 'iMessage'); return; }
     phoneOpen = true;
+    updateViewport();
+    cleanForeignStyles();
     applyLook();
     $root.addClass('open').attr('aria-hidden', 'false');
     $('body').addClass('ism-lock');
@@ -1668,7 +1694,9 @@ jQuery(async () => {
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
     });
     $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) closePhone(); });
-    $(window).on('resize', () => { applyLauncher(); applyLook(); });
+    $(window).on('resize', () => { applyLauncher(); applyLook(); updateViewport(); });
+    window.visualViewport?.addEventListener('resize', updateViewport);
+    window.visualViewport?.addEventListener('scroll', updateViewport);
 
     updateInjection();
     console.log('[iMessage] loaded');
