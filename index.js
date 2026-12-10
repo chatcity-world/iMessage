@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.9.5';
+const ISM_VERSION = '2.9.6';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1628,21 +1628,39 @@ function bindUI() {
     };
     const send = () => { const v = $ta.val(); $ta.val(''); resize(); if (currentThread) sendUserText(currentThread, v); };
     $ta.on('input', resize);
+    const refreshCaret = () => {
+        // iOS: 키보드가 올라오며 화면이 움직인 뒤 커서가 안 그려지는 버그 → 값을 살짝 바꿔 커서를 새로 그리게 함
+        const el = $ta[0];
+        if (document.activeElement !== el) return;
+        const v = el.value, n = v.length;
+        el.value = v + '\u200b';
+        el.value = v;
+        try { el.setSelectionRange(n, n); } catch { /* ignore */ }
+    };
     $ta.on('focus', () => {
         $root.addClass('ism-kb');
         setTimeout(updateViewport, 300);
-        setTimeout(() => {
-            scrollBottom(false);
-            // iOS: 레이아웃이 바뀐 뒤 커서가 안 보이는 문제 → 선택 위치를 다시 잡아 커서를 새로 그리게 함
-            const el = $ta[0], n = el.value.length;
-            try { el.setSelectionRange(n, n); } catch { /* ignore */ }
-        }, 350);
+        setTimeout(() => { scrollBottom(false); refreshCaret(); }, 350);
+        setTimeout(refreshCaret, 700);
     });
+    window.visualViewport?.addEventListener('resize', () => setTimeout(refreshCaret, 120));
     $ta.on('blur', () => { $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
     $ta.on('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
     });
-    $root.on('click', '.ism-send', () => { send(); $ta.trigger('focus'); });
+    // 보내기: 손가락이 닿는 순간 바로 전송 (키보드가 먼저 내려가면서 버튼 위치가 바뀌어 탭이 빗나가는 것 방지)
+    // preventDefault로 입력창 포커스(키보드)도 유지
+    let sentAt = 0;
+    const fastSend = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (Date.now() - sentAt < 400) return;
+        sentAt = Date.now();
+        send();
+    };
+    $root.on('touchstart', '.ism-send', fastSend);
+    $root.on('mousedown', '.ism-send', fastSend);
+    $root.on('click', '.ism-send', (e) => { e.preventDefault(); });
 
     // 길게 누르기 / 우클릭: 메시지 삭제, 대화 삭제
     let pressTimer = null;
