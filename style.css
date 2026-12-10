@@ -41,6 +41,10 @@
 #ism-root {
     position: fixed;
     inset: 0;
+    margin: 0;
+    font-size: 16px;
+    line-height: normal;
+    text-align: left;
     z-index: 30000;
     display: flex;
     align-items: center;
@@ -65,7 +69,7 @@
     width: 393px;
     height: 852px;
     max-height: calc(100vh - 32px);
-    max-height: calc(100dvh - 32px);
+    max-height: calc(var(--ism-vh, 100dvh) - 32px);
     border-radius: 58px;
     padding: 12px;
     background: #1b1b1d;
@@ -454,10 +458,18 @@ body.ism-lock { overflow: hidden; }
 
 /* ---------- no frame: full screen ---------- */
 
+#ism-root.ism-noframe {
+    align-items: flex-start;
+    justify-content: flex-start;
+}
+
 #ism-root.ism-noframe .ism-phone {
-    width: 100vw;
+    position: fixed;
+    left: 0;
+    top: var(--ism-vt, 0px);
+    width: 100%;
     height: 100vh;
-    height: 100dvh;
+    height: var(--ism-vh, 100dvh);
     max-height: none;
     border-radius: 0;
     padding: 0;
