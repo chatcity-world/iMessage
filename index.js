@@ -1576,7 +1576,7 @@ function renderThread() {
     const s = settings();
 
     $root.find('.ism-hav').html(avatarHtml(tc, 50));
-    $root.find('.ism-name span').text(isGroup ? `${tc.name} · ${groupMembers(tc).length + 1}명` : tc.name);
+    $root.find('.ism-name span').text(isGroup ? `${tc.name} (${groupMembers(tc).length + 1})` : tc.name);
 
     const msgs = threadMessages(tid);
     const now = displayNow();
