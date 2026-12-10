@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.9.6';
+const ISM_VERSION = '2.9.7';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1410,9 +1410,10 @@ function scheduleDetect() {
         const st = store();
         if (!st) return;
         const last = chat.length - 1;
-        if (st.detectFrom === undefined || st.detectFrom > chat.length) st.detectFrom = Math.max(0, last - 1);
-        // 확장이 켜진 뒤 새로 생긴 메시지를 순서대로 전부 확인 (처리한 건 기록으로 건너뜀)
-        const from = Math.max(st.detectFrom, last - 8);
+        if (st.detectFrom === undefined) st.detectFrom = Math.max(0, last - 1);
+        // 채팅을 연 뒤 새로 생긴 메시지 + 항상 마지막 2개(다시 생성·스와이프 포함)를 순서대로 확인
+        // (이미 처리한 건 기록으로 건너뜀)
+        const from = Math.max(0, last - 8, Math.min(st.detectFrom, last - 1));
         dlog('scan', { from, last });
         for (let i = from; i <= last; i++) detectChain = detectChain.then(() => checkMainChat(i)).catch(e => dlog('detect error', String(e?.message || e)));
     }, 900);
@@ -2390,7 +2391,7 @@ jQuery(async () => {
         view = 'list';
         currentThread = null;
         summaryPending.clear();
-        setTimeout(() => { const st = store(); const n = (ctx().chat || []).length; if (st && st.detectFrom === undefined) st.detectFrom = n; }, 30);
+        setTimeout(() => { const st = store(); const n = (ctx().chat || []).length; if (st) st.detectFrom = Math.max(0, n - 2); }, 30);
         setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); $('#ism_sumbox').empty(); }, 50);
         setTimeout(() => scanNpcs(), 3000); // 처음 여는 채팅이면 바로 인물 수집
     });
