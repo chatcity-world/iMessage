@@ -656,6 +656,8 @@ function stripLine(x) {
  * → [{ text, tr, sender }]
  * group: "Name: msg" 줄을 멤버 id로 매핑
  */
+function normText(t) { return String(t || '').toLowerCase().replace(/[^a-z0-9\uAC00-\uD7A3]/g, ''); }
+
 /** "1: 문장" 형식 답을 정해진 보낸 사람 순서에 맞춤. 실패하면 원문 그대로 */
 function parseNumbered(raw, fixed) {
     const body = extractBody(raw).replace(/<\/?sms>/gi, '');
@@ -673,7 +675,7 @@ function parseNumbered(raw, fixed) {
         if (en) tr = stripLine(parts.slice(1).join(' '));
         if (text) got[n] = { text, tr };
     }
-    return fixed.map((f, i) => ({ sender: f.sender, text: got[i + 1]?.text || f.text, tr: got[i + 1]?.tr || '' }));
+    return fixed.map((f, i) => ({ sender: f.sender, text: got[i + 1]?.text || f.text, tr: got[i + 1]?.tr || '', src: hash(normText(f.text)) }));
 }
 
 /** 모델이 생각/계획을 같이 뱉었을 때 실제 문자 부분만 꺼냄 */
@@ -857,7 +859,10 @@ async function runQueue() {
                     setTyping(job.tid, true);
                     await sleep(Math.min(2200, 500 + items[i].text.length * 35));
                 }
+                // 같은 장면을 다시 처리해도 중복으로 안 들어가게
+                if (items[i].src && th.messages.some(m => m.src === items[i].src || normText(m.text) === normText(items[i].text))) continue;
                 const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: burstTime, read: isUser ? false : isThreadVisible(job.tid) };
+                if (items[i].src) msg.src = items[i].src;
                 if (items[i].tr) msg.tr = items[i].tr;
                 th.messages.push(msg);
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
@@ -1173,7 +1178,7 @@ async function checkMainChat(atIndex) {
 
     const st = store();
     if (!st) return;
-    const key = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}`;
+    const key = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}${msg.is_user ? ':u2' : ''}`;
     if (st.processed.includes(key)) return;
     st.processed.push(key);
     if (st.processed.length > 200) st.processed.splice(0, st.processed.length - 200);
