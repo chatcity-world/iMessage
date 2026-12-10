@@ -807,8 +807,8 @@ body.ism-lock { overflow: hidden; }
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: 6px;
-    font-size: 15px;
+    gap: 5px;
+    font-size: 13px;
     color: var(--ism-sub);
 }
 
@@ -1192,3 +1192,20 @@ body.ism-lock { overflow: hidden; }
 
 #ism-settings .ism-sec:first-of-type { }
 #ism-settings label { margin: 4px 0; }
+
+#ism-root .ism-ltop span svg { width: 6px; height: 10px; }
+
+/* ---------- 대화방 헤더: 스크롤 시 작게 ---------- */
+
+#ism-root .ism-header,
+#ism-root .ism-header .ism-av,
+#ism-root .ism-header .ism-gav,
+#ism-root .ism-header .ism-name { transition: all .2s ease; }
+
+#ism-root .ism-header.compact { padding-bottom: 5px; }
+#ism-root .ism-header.compact .ism-contact { gap: 1px; }
+#ism-root .ism-header.compact .ism-av { width: 26px !important; height: 26px !important; }
+#ism-root .ism-header.compact .ism-gav { --s: 26px !important; width: 26px !important; height: 26px !important; }
+#ism-root .ism-header.compact .ism-name { font-size: 10.5px; }
+#ism-root .ism-header.compact .ism-back { top: 8px; }
+#ism-root.ism-noframe .ism-header.compact .ism-back { top: calc(env(safe-area-inset-top, 0px) + 10px); }
