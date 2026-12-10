@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.8.9';
+const ISM_VERSION = '2.9.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -53,6 +53,7 @@ const defaultSettings = {
     npcs: [], // {id, name, desc, image, scope, scopeName, auto}
     npcIgnored: [],
     aliases: {},
+    charNames: {},
 };
 
 const FIXED_SETTINGS = {
@@ -162,7 +163,8 @@ function charContacts() {
     const list = [];
     const mk = (idx) => {
         const ch = c.characters[idx];
-        return { id: 'char:' + ch.avatar, type: 'char', name: ch.name, avatar: thumbUrl(ch.avatar), chId: idx };
+        const custom = settings().charNames?.[ch.avatar];
+        return { id: 'char:' + ch.avatar, type: 'char', name: custom || ch.name, origName: ch.name, avatar: thumbUrl(ch.avatar), chId: idx };
     };
     if (c.groupId) {
         const g = currentGroup();
@@ -194,7 +196,10 @@ function groupThreads() {
 function aliasesOf(name) {
     const n = String(name || '').trim();
     if (!n) return [];
-    const al = settings().aliases?.[n.toLowerCase()] || [];
+    const al = [...(settings().aliases?.[n.toLowerCase()] || [])];
+    // 이름을 바꾼 캐릭터는 원래 카드 이름도 같은 사람으로
+    const ch = (ctx().characters || []).find(x => settings().charNames?.[x.avatar] === n);
+    if (ch?.name) al.push(ch.name, ch.name.split(/\s+/)[0]);
     const first = n.split(/\s+/)[0];
     return [...new Set([n, first, ...al].map(x => String(x).trim()).filter(x => x.length >= 2))];
 }
@@ -1978,10 +1983,25 @@ function showBanner(tid, msg) {
 function hideBanner() { $banner?.removeClass('show'); }
 
 let audioCtx = null;
+/** iOS: 사용자 터치 때 오디오를 미리 깨워 둬야 나중에 알림음이 남 */
+function unlockAudio() {
+    try {
+        audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state !== 'running') audioCtx.resume();
+        // 무음 1프레임 재생으로 잠금 해제
+        const b = audioCtx.createBuffer(1, 1, 22050);
+        const src = audioCtx.createBufferSource();
+        src.buffer = b; src.connect(audioCtx.destination); src.start(0);
+    } catch { /* ignore */ }
+}
+['touchend', 'pointerdown', 'keydown', 'click'].forEach(ev => document.addEventListener(ev, unlockAudio, { passive: true }));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') unlockAudio(); });
+
 function playChime() {
     try {
         audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
-        const t0 = audioCtx.currentTime;
+        if (audioCtx.state !== 'running') audioCtx.resume();
+        const t0 = audioCtx.currentTime + 0.02;
         [[1318.5, 0], [1046.5, 0.12], [1568, 0.24]].forEach(([f, dt]) => {
             const o = audioCtx.createOscillator();
             const g = audioCtx.createGain();
@@ -2015,6 +2035,8 @@ function buildSettings() {
     <label>글자 크기 <input type="number" data-k="fontSize" class="text_pole" min="12" max="26"> px</label>
     <label>감지할 최근 메시지 수 <input type="number" data-k="scanDepth" class="text_pole" min="1" max="500"></label>
 
+    <div class="ism-sec">캐릭터 이름</div>
+    <div id="ism_chars"></div>
     <div class="ism-sec">NPC</div>
     <div id="ism_npcs"></div>
     <button type="button" id="ism_addnpc" class="ism-npc-add">+ NPC 추가</button>
@@ -2098,6 +2120,15 @@ function buildSettings() {
             if (n) { n.image = url; save(); renderNpcSettings(); rerender(); }
         } catch (e) { window.toastr?.error?.('이미지를 읽을 수 없어요.', 'iMessage'); }
     });
+    $('#ism_chars').on('input change', '.ism-char-name', function () {
+        const av = $(this).closest('.ism-npc').data('av');
+        s.charNames ||= {};
+        const v = this.value.trim();
+        if (v) s.charNames[av] = v; else delete s.charNames[av];
+        save();
+        rerender();
+        updateInjection();
+    });
     $('#ism_npcs').on('input change', '.ism-npc [data-f]', function () {
         const n = s.npcs.find(x => x.id === $(this).closest('.ism-npc').data('id'));
         if (!n) return;
@@ -2140,7 +2171,19 @@ function renderSummaryBox() {
 </div>`).join('') || '<small>이 채팅에 문자가 없어요.</small>');
 }
 
+function renderCharSettings() {
+    const list = charContacts();
+    $('#ism_chars').html(list.map(c => `
+<div class="ism-npc" data-av="${esc(c.id.slice(5))}">
+  <div class="ism-npc-top">
+    <div class="ism-npc-img" style="cursor:default"><img src="${esc(c.avatar)}"></div>
+    <input class="text_pole ism-char-name" placeholder="${esc(c.origName)}" value="${esc(settings().charNames?.[c.id.slice(5)] || '')}">
+  </div>
+</div>`).join('') || '<small>캐릭터 채팅을 열면 이름을 바꿀 수 있어요.</small>');
+}
+
 function renderNpcSettings() {
+    renderCharSettings();
     const s = settings();
     const key = scopeKey();
     const here = scopeLabel();
