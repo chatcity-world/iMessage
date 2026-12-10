@@ -1333,3 +1333,11 @@ body.ism-lock { overflow: hidden; }
     white-space: nowrap;
 }
 #ism-banner .ism-bn-tr { display: none !important; }
+
+/* 단톡: 이름과 첫 말풍선 사이 좁게 */
+#ism-root .ism-sender { margin-bottom: -6px !important; }
+#ism-root .ism-sender + .ism-row { margin-top: 0 !important; }
+
+/* 영출 번역 11px */
+#ism-root .ism-tr,
+#ism-root .ism-row.me .ism-tr { font-size: 11px !important; line-height: 15px !important; }
