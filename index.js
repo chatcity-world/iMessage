@@ -48,7 +48,8 @@ const defaultSettings = {
     bannerDuration: 5,
     sound: true,
     // NPC
-    npcs: [], // {id, name, desc, image, scope, scopeName}
+    npcs: [], // {id, name, desc, image, scope, scopeName, auto}
+    npcIgnored: [],
 };
 
 const FIXED_SETTINGS = {
@@ -899,7 +900,7 @@ function pickSender(text, pos, msg) {
     return mainContact();
 }
 
-function checkMainChat() {
+async function checkMainChat() {
     const s = settings();
     if (!s.enabled || !s.autoDetect || !available()) return;
     const chat = ctx().chat || [];
@@ -923,6 +924,8 @@ function checkMainChat() {
     st.processed.push(key);
     if (st.processed.length > 200) st.processed.splice(0, st.processed.length - 200);
 
+    // 문자 보낸 사람이 아직 연락처에 없을 수 있으니 NPC부터 확인
+    await scanNpcs({ force: true });
     const who = pickSender(text, pos, msg);
     if (!who) return;
     const author = msg.is_user ? userName() : (msg.name || who.name);
@@ -934,6 +937,74 @@ function checkMainChat() {
         `IMPORTANT: this is ${userName()}'s phone. If the text in the story was sent to someone OTHER than ${userName()} (e.g. to another character), or was exchanged between other characters, ${userName()} cannot see it: output ONLY [NOT_FOR_USER].`,
         { allowSkip: true },
     );
+}
+
+/* ------------------------------------------------------ NPC 자동 감지 */
+
+let npcScanning = false;
+const NPC_SCAN_EVERY = 8; // 메인 메시지 8개마다
+
+function npcKnown(name) {
+    const n = String(name || '').trim().toLowerCase();
+    if (!n) return true;
+    const s = settings();
+    const key = scopeKey();
+    const names = [userName(), ...charContacts().map(c => c.name), ...npcContacts().map(c => c.name)].map(x => x.toLowerCase());
+    if (names.some(x => x === n || x.split(/\s+/)[0] === n || n.split(/\s+/)[0] === x)) return true;
+    const ig = s.npcIgnored || [];
+    return ig.includes(`${key}|${n}`) || ig.includes(`global|${n}`);
+}
+
+/** 메인 채팅에 등장하는 이름 있는 인물을 NPC로 자동 등록 */
+async function scanNpcs({ force = false } = {}) {
+    if (npcScanning || !available()) return;
+    const st = store();
+    const chat = ctx().chat || [];
+    if (!st || !chat.length) return;
+    if (st.npcScanAt === chat.length) return;
+    if (!force && chat.length - (st.npcScanAt || 0) < NPC_SCAN_EVERY) return;
+    npcScanning = true;
+    try {
+        await waitMainIdle();
+        let n = 0;
+        while ((ourGenerating || queue.length || summarizing) && n++ < 240) await sleep(500);
+        const recent = chat.slice(-20).filter(m => !m.is_system && m.mes)
+            .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).slice(0, 1500)}`).join('\n\n');
+        const known = [userName(), ...charContacts().map(c => c.name), ...npcContacts().map(c => c.name)];
+        const prompt = [
+            'Story excerpt:', recent, '',
+            `Already known (do NOT list): ${known.join(', ')}.`,
+            `List the other NAMED individual people in this excerpt whom ${userName()} personally knows and could plausibly exchange text messages with (friends, roommates, classmates, coworkers, family, teammates, exes, etc.).`,
+            'Exclude: unnamed people, celebrities, historical figures, animals, groups, organizations, places, and anyone only mentioned in passing with no relationship to the user.',
+            `For each, give the name exactly as written in the story and a one-sentence profile in Korean (relationship to ${userName()}, personality, how they talk).`,
+            'Output ONLY a JSON array inside <npcs></npcs>, e.g. <npcs>[{"name":"Mia","desc":"..."}]</npcs>. If none, output <npcs>[]</npcs>.',
+        ].join('\n');
+        let raw = '';
+        try { raw = String(await callRaw(prompt) || ''); } catch (e) { console.warn('[iMessage] npc scan failed', e); return; }
+        if (store() !== st) return; // 채팅이 바뀜
+        st.npcScanAt = chat.length;
+        raw = raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        const m = [...raw.matchAll(/<npcs>([\s\S]*?)<\/npcs>/gi)].pop()?.[1] ?? raw.match(/\[[\s\S]*\]/)?.[0] ?? '[]';
+        let list = [];
+        try { list = JSON.parse(m.trim().replace(/^```(json)?|```$/g, '')); } catch { list = []; }
+        const s = settings();
+        const added = [];
+        for (const item of Array.isArray(list) ? list : []) {
+            const name = String(item?.name || '').trim().slice(0, 40);
+            if (!name || npcKnown(name)) continue;
+            s.npcs.push({ id: uid(), name, desc: String(item?.desc || '').trim().slice(0, 300), image: '', scope: scopeKey() || 'global', scopeName: scopeLabel(), auto: true });
+            added.push(name);
+        }
+        await persist();
+        if (added.length) {
+            save();
+            renderNpcSettings();
+            rerender();
+            window.toastr?.info?.(`연락처에 추가: ${added.join(', ')}`, 'iMessage');
+        }
+    } finally {
+        npcScanning = false;
+    }
 }
 
 function scheduleDetect() {
@@ -1676,6 +1747,8 @@ function buildSettings() {
         const n = s.npcs.find(x => x.id === id);
         if (!confirm(`NPC "${n?.name || '이름 없음'}"을(를) 삭제할까요?`)) return;
         s.npcs = s.npcs.filter(x => x.id !== id);
+        // 지운 NPC는 자동 감지로 다시 추가하지 않음
+        if (n?.name) { s.npcIgnored ||= []; s.npcIgnored.push(`${n.scope}|${n.name.trim().toLowerCase()}`); }
         save();
         renderNpcSettings();
         rerender();
@@ -1817,7 +1890,7 @@ jQuery(async () => {
         if (dryRun || type === 'quiet') return;
         mainGenerating = true;
     });
-    ev.on(T.GENERATION_ENDED, () => { mainGenerating = false; scheduleDetect(); retryPending(); rerender(); });
+    ev.on(T.GENERATION_ENDED, () => { mainGenerating = false; scheduleDetect(); retryPending(); rerender(); setTimeout(() => scanNpcs(), 4000); });
     if (T.GENERATION_STOPPED) ev.on(T.GENERATION_STOPPED, () => { mainGenerating = false; });
     ev.on(T.MESSAGE_RECEIVED, scheduleDetect);
     ev.on(T.MESSAGE_SENT, () => { if (settings().detectUserMessages) scheduleDetect(); });
