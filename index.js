@@ -51,6 +51,7 @@ const defaultSettings = {
     // NPC
     npcs: [], // {id, name, desc, image, scope, scopeName, auto}
     npcIgnored: [],
+    aliases: {},
 };
 
 const FIXED_SETTINGS = {
@@ -186,6 +187,56 @@ function groupThreads() {
     const st = store();
     if (!st) return [];
     return st.groups.map(g => ({ id: 'grp:' + g.id, type: 'group', name: g.name, members: g.members }));
+}
+
+/** 이야기에서 쓰는 다른 표기(예: Andrew Jones → 앤드류) */
+function aliasesOf(name) {
+    const n = String(name || '').trim();
+    if (!n) return [];
+    const al = settings().aliases?.[n.toLowerCase()] || [];
+    const first = n.split(/\s+/)[0];
+    return [...new Set([n, first, ...al].map(x => String(x).trim()).filter(x => x.length >= 2))];
+}
+
+/** 발음 키: 한글 표기와 영문 이름을 대충 맞춰보기 위한 자음 뼈대 (앤드류 ≈ Andrew, 클로드 ≈ Claude, 미아 ≈ Mia) */
+const CHO = ['k', 'k', 'n', 'd', 'd', 'r', 'm', 'b', 'b', 's', 's', '', 'j', 'j', 'j', 'k', 'd', 'b', ''];
+const JONG = ['', 'k', 'k', 'k', 'n', 'n', 'n', 'd', 'r', 'k', 'm', 'b', 's', 'd', 'b', 'r', 'r', 'm', 'b', 's', 's', 's', 'n', 'd', 'j', 'k', 'd', 'b', ''];
+function phoneticKey(str) {
+    let out = '';
+    const t = String(str || '').toLowerCase();
+    if (HANGUL.test(t)) {
+        for (const ch of t) {
+            const code = ch.charCodeAt(0) - 0xAC00;
+            if (code < 0 || code > 11171) continue;
+            out += CHO[Math.floor(code / 588)] + JONG[code % 28];
+        }
+    } else {
+        out = t.replace(/[^a-z]/g, '')
+            .replace(/ch|tch/g, 'j').replace(/sh/g, 's').replace(/th/g, 'd').replace(/ph/g, 'b').replace(/ck/g, 'k')
+            .replace(/x/g, 'ks').replace(/[cqg]/g, 'k').replace(/t/g, 'd').replace(/[pfv]/g, 'b').replace(/l/g, 'r').replace(/z/g, 'j')
+            .replace(/[aeiouwyh]/g, '');
+    }
+    return out.replace(/(.)\1+/g, '$1');
+}
+
+function nameMatches(contactName, candidate) {
+    const c = String(candidate || '').trim().toLowerCase();
+    if (!c) return false;
+    const direct = aliasesOf(contactName).some(a => {
+        const al = a.toLowerCase();
+        return al === c || c.includes(al) || (al.length >= 3 && al.includes(c) && c.length >= 2);
+    });
+    if (direct) return true;
+    // 한글 ↔ 영문 표기 차이
+    if (HANGUL.test(c) !== HANGUL.test(contactName)) {
+        const kc = phoneticKey(c);
+        if (!kc) return false;
+        return aliasesOf(contactName).some(a => {
+            const ka = phoneticKey(a);
+            return ka && (ka === kc || (kc.length >= 2 && ka.startsWith(kc)) || (ka.length >= 2 && kc.startsWith(ka) && ka.length >= kc.length - 1));
+        });
+    }
+    return false;
 }
 
 function peopleContacts() { return [...charContacts(), ...npcContacts()]; }
@@ -517,7 +568,8 @@ function buildQuietPrompt(tid, task) {
             'Rules:',
             `- Write only messages from: ${names.join(', ')}. Not everyone has to reply every time; let whoever would naturally respond, respond.`,
             ...(members.some(m => m.type === 'char') ? [`- The main character(s) (${members.filter(m => m.type === 'char').map(m => m.name).join(', ')}) take part like anyone else in a real group chat and usually reply — skip them only if the current story situation truly keeps them off their phone (asleep, in the middle of a game, etc.). Do not leave them out just because they are the main character.`] : []),
-            '- Each message on its own line, starting with the sender name and a colon. How much each member writes depends on their personality: talkative members fire off several short lines, terse members write one or none. Never a fixed count.',
+            `- Each message on its own line, starting with the sender name and a colon. The name MUST be written exactly as one of: ${names.join(' / ')} — even if the story spells it differently (e.g. in Korean like "앤드류" → "${names[0]}"). Never put two people's messages on one line, and never continue one person's line with another person's words.`,
+            '- How much each member writes depends on their personality: talkative members fire off several short lines, terse members write one or none. Never a fixed count.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now (everyone asleep, busy, etc.), output ONLY [NO_REPLY].'] : []),
             '- Every member keeps their own personality, voice and texting habits, consistent with their character card / profile, lorebook, memories and the story.',
             ...common,
@@ -641,10 +693,25 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
         if (pm) {
             const nm = pm[1].trim().replace(/^["“]|["”]$/g, '');
             const hit = members.find(m => m.name.toLowerCase() === nm.toLowerCase())
-                || members.find(m => nm.toLowerCase().includes(m.name.toLowerCase()) || m.name.toLowerCase().includes(nm.toLowerCase()));
+                || members.find(m => nameMatches(m.name, nm));
             if (nm.toLowerCase() === userName().toLowerCase()) continue; // 유저 대사는 버림
             if (hit) { sender = hit.id; line = pm[2]; }
             else if (/^{{char}}$/i.test(nm)) { line = pm[2]; }
+            else if (isGroup && nm.length <= 20 && !/\s{2,}/.test(nm)) {
+                // 모르는 이름(예: 한글 표기) → 이번 답에서 아직 말 안 한 멤버가 한 명뿐이면 그 사람, 아니면 메인 캐릭터 우선
+                const spoken = new Set(out.map(o => o.sender));
+                const unspoken = members.filter(mm => !spoken.has(mm.id));
+                const guess = unspoken.length === 1 ? unspoken[0] : null;
+                if (guess) {
+                    sender = guess.id;
+                    line = pm[2];
+                    // 다음부터 바로 알아보도록 별칭으로 기억
+                    const ss = settings(); ss.aliases ||= {};
+                    const key = guess.name.toLowerCase();
+                    ss.aliases[key] = [...new Set([...(ss.aliases[key] || []), nm])].slice(0, 8);
+                    save();
+                }
+            }
         }
         if (isGroup && !sender) sender = lastSender;
         let text = line.split(/\s*\|\|\|\s*/)[0], tr = '';
@@ -960,7 +1027,7 @@ function detectGroupThread(text) {
     const people = peopleContacts();
     const groupish = /단체\s*(채팅|톡|방|대화)|단톡|그룹\s*(채팅|톡|방)|group\s*chat/i.test(text);
     const speakers = people.filter(p => {
-        const names = [p.name, p.name.split(/\s+/)[0]].filter(n => n.length >= 2);
+        const names = aliasesOf(p.name);
         return names.some(n => new RegExp(`(^|\\n|[\\s"“'(])${reEsc(n)}\\s*[:：]`, 'i').test(text));
     });
     if (!groupish && speakers.length < 2) return null;
@@ -994,7 +1061,7 @@ function pickSender(text, pos, msg) {
     for (const p of people) {
         // 전체 이름 + 성 뺀 이름(윤도현 → 도현) + 띄어쓰기 단위
         const full = p.name.toLowerCase();
-        const variants = new Set([full, ...full.split(/\s+/).filter(w => w.length >= 2)]);
+        const variants = new Set([full, ...full.split(/\s+/).filter(w => w.length >= 2), ...aliasesOf(p.name).map(a => a.toLowerCase())]);
         if (HANGUL.test(full) && !/\s/.test(full) && full.length === 3) variants.add(full.slice(1));
         for (const nm of variants) {
             const i = lower.lastIndexOf(nm, pos);
@@ -1105,6 +1172,7 @@ async function scanNpcs({ force = false } = {}) {
             `For each, give the name exactly as written in the story and a one-sentence profile in Korean (relationship to ${userName()}, personality, how they talk).`,
             noProfile.length ? `Also include these existing contacts if they appear (they need a profile): ${noProfile.join(', ')}.` : '',
             'Output ONLY a JSON array inside <npcs></npcs>, e.g. <npcs>[{"name":"Mia","desc":"..."}]</npcs>. If none, output <npcs>[]</npcs>.',
+            `Then, for EVERY person (already known ones too: ${known.filter(x => x !== userName()).join(', ')}, and the new ones), list other spellings the story uses for them (e.g. Korean transliteration, nickname, first name) as a JSON object inside <aliases></aliases>, e.g. <aliases>{"Andrew Jones":["앤드류","Andy"],"Mia":["미아"]}</aliases>.`,
         ].join('\n');
         let raw = '';
         try { raw = String(await callRaw(prompt) || ''); } catch (e) { noteApiError(e); return; }
@@ -1112,7 +1180,22 @@ async function scanNpcs({ force = false } = {}) {
         if (store() !== st) return; // 채팅이 바뀜
         st.npcScanAt = chat.length;
         raw = raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
-        const m = [...raw.matchAll(/<npcs>([\s\S]*?)<\/npcs>/gi)].pop()?.[1] ?? raw.match(/\[[\s\S]*\]/)?.[0] ?? '[]';
+        // 다른 표기(별칭) 저장
+        try {
+            const am = [...raw.matchAll(/<aliases>([\s\S]*?)<\/aliases>/gi)].pop()?.[1];
+            if (am) {
+                const obj = JSON.parse(am.trim().replace(/^```(json)?|```$/g, ''));
+                const ss = settings();
+                ss.aliases ||= {};
+                for (const [k, v] of Object.entries(obj || {})) {
+                    if (!Array.isArray(v)) continue;
+                    const key = String(k).trim().toLowerCase();
+                    ss.aliases[key] = [...new Set([...(ss.aliases[key] || []), ...v.map(x => String(x).trim()).filter(Boolean)])].slice(0, 8);
+                }
+                save();
+            }
+        } catch { /* ignore */ }
+        const m = [...raw.matchAll(/<npcs>([\s\S]*?)<\/npcs>/gi)].pop()?.[1] ?? raw.replace(/<aliases>[\s\S]*?<\/aliases>/gi, '').match(/\[[\s\S]*\]/)?.[0] ?? '[]';
         let list = [];
         try { list = JSON.parse(m.trim().replace(/^```(json)?|```$/g, '')); } catch { list = []; }
         const s = settings();
