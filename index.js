@@ -537,7 +537,23 @@ function langRules(group) {
 let currentJobNoReply = false;
 function job_allowsNoReply() { return currentJobNoReply; }
 
+let currentJobFixed = false;
+
 function buildQuietPrompt(tid, task) {
+    if (currentJobFixed) {
+        const en = settings().outputLang === 'en';
+        return [
+            '[OOC: Pause the roleplay for a moment. Format some phone text messages from the story.',
+            `Task: ${task}`,
+            '',
+            'Rules:',
+            en ? '- Write each message in natural, casual ENGLISH, then on the SAME line add " ||| " and a natural Korean translation. Format: <number>: <English> ||| <한국어>'
+                : '- Write each message in KOREAN (한국어). Format: <number>: <message>',
+            '- Keep every number, in order. No names, no narration, no extra lines.',
+            '- OUTPUT FORMAT: output NOTHING except the numbered lines wrapped in <sms> and </sms>.',
+            ']',
+        ].join('\n');
+    }
     const s = settings();
     const now = storyNow();
     const tc = contactById(tid);
@@ -640,6 +656,26 @@ function stripLine(x) {
  * → [{ text, tr, sender }]
  * group: "Name: msg" 줄을 멤버 id로 매핑
  */
+/** "1: 문장" 형식 답을 정해진 보낸 사람 순서에 맞춤. 실패하면 원문 그대로 */
+function parseNumbered(raw, fixed) {
+    const body = extractBody(raw).replace(/<\/?sms>/gi, '');
+    const en = settings().outputLang === 'en';
+    const got = {};
+    for (const line of body.split(/\n+/)) {
+        const m = line.trim().match(/^\(?(\d{1,2})\)?\s*[:.)\-]\s*(.+)$/);
+        if (!m) continue;
+        const n = +m[1];
+        if (n < 1 || n > fixed.length || got[n]) continue;
+        let text = m[2].replace(/^\([^)]{1,30}\)\s*/, '');
+        let tr = '';
+        const parts = text.split(/\s*\|\|\|\s*/);
+        text = stripLine(parts[0]);
+        if (en) tr = stripLine(parts.slice(1).join(' '));
+        if (text) got[n] = { text, tr };
+    }
+    return fixed.map((f, i) => ({ sender: f.sender, text: got[i + 1]?.text || f.text, tr: got[i + 1]?.tr || '' }));
+}
+
 /** 모델이 생각/계획을 같이 뱉었을 때 실제 문자 부분만 꺼냄 */
 function extractBody(raw) {
     let t = String(raw || '');
@@ -750,9 +786,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null } = {}) {
     if (!available() || !contactById(tid)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines });
     if (!ourGenerating) runQueue();
 }
 
@@ -767,10 +803,15 @@ async function runQueue() {
             let items = [];
             try {
                 currentJobNoReply = !!(job.allowNoReply || job.allowUserLines);
+                currentJobFixed = !!job.fixedLines;
                 const raw = String(await callQuiet(buildQuietPrompt(job.tid, job.task), forceChIdFor(job.tid)) || '');
                 const nr = raw.match(/\[(NO_REPLY|SEEN)\]/i);
                 const notMine = /\[NOT_FOR_USER\]/i.test(raw);
-                items = cleanReply(raw.replace(/\[(NO_REPLY|SEEN|NOT_FOR_USER)\]/gi, ''), job.tid, { allowUser: !!job.allowUserLines });
+                if (job.fixedLines) {
+                    items = parseNumbered(raw, job.fixedLines);
+                } else {
+                    items = cleanReply(raw.replace(/\[(NO_REPLY|SEEN|NOT_FOR_USER)\]/gi, ''), job.tid, { allowUser: !!job.allowUserLines });
+                }
                 const th0 = thread(job.tid);
                 const others = items.filter(x => x.sender !== 'user');
                 if (notMine) {
@@ -1022,6 +1063,24 @@ function keywordList() {
     return String(settings().keywords || '').split(/[,\n]/).map(x => x.trim()).filter(Boolean);
 }
 
+/** 본문에서 "이름: 내용" 줄 뽑기 → [{ sender, text }] (sender: 연락처 id 또는 'user') */
+function extractNamedLines(text, members) {
+    const out = [];
+    for (const raw of String(text || '').split(/\n+/)) {
+        const m = raw.trim().match(/^[*_\s"“]*([^:：*_\n"“]{1,30}?)[*_\s"”]*[:：]\s*(.+)$/);
+        if (!m) continue;
+        const nm = m[1].trim();
+        let body = m[2].trim().replace(/^[*_\s]+|[*_\s]+$/g, '').replace(/^["“']+|["”']+$/g, '').trim();
+        if (!body) continue;
+        let sender = null;
+        if (nameMatches(userName(), nm)) sender = 'user';
+        else sender = members.find(mm => nameMatches(mm.name, nm))?.id || null;
+        if (!sender) continue;
+        out.push({ sender, text: body });
+    }
+    return out;
+}
+
 /** 본문이 단톡 장면이면(“단톡/단체 채팅” 언급 또는 "이름: 내용" 줄이 2명 이상) 해당 단톡방 id. 없으면 만듦 */
 function detectGroupThread(text) {
     const people = peopleContacts();
@@ -1109,6 +1168,17 @@ async function checkMainChat() {
     const gtid = detectGroupThread(text);
     if (gtid) {
         const g = contactById(gtid);
+        // 본문에 "이름: 내용" 줄이 있으면 보낸 사람을 코드로 확정하고, 모델은 문장만 다듬게 함
+        const lines = extractNamedLines(text, groupMembers(g));
+        if (lines.length) {
+            generateTexts(gtid,
+                `The latest story message shows these messages in the group chat "${g.name}" on ${userName()}'s phone. ` +
+                'Rewrite each numbered message as a phone text, keeping its meaning and the sender\'s voice (just clean it into texting form; do not add anything). ' +
+                'Output exactly one line per number, in the same order, formatted as "<number>: <message>". Do not write names.\n' +
+                lines.map((l, i) => `${i + 1}. (${l.sender === 'user' ? userName() : threadName(l.sender)}) ${l.text}`).join('\n'),
+                { allowSkip: false, fixedLines: lines });
+            return;
+        }
         generateTexts(gtid,
             `The latest story message shows activity in the group chat "${g.name}" on ${userName()}'s phone (members: ${groupMembers(g).map(m => m.name).join(', ')}). ` +
             'Transcribe the group chat messages that appear in the story, in order, one bubble per line as "Name: message". If the story quotes the exact words, use them; if it only describes them, write the natural messages. ' +
