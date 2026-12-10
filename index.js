@@ -456,7 +456,7 @@ function updateInjection(forceEmpty = false) {
                 return parts.join('\n');
             });
         if (sections.length) {
-            value = `[Phone text messages that happened in the story. Everyone involved remembers them (most recent last in each conversation):\n${sections.join('\n\n')}]`;
+            value = `[Text messages on ${userName()}'s phone (only conversations ${userName()} is part of). These happened in the story and everyone involved remembers them (most recent last in each conversation):\n${sections.join('\n\n')}]`;
         }
     }
     try { c.setExtensionPrompt(INJECT_KEY, value, 1, +s.injectDepth || 2, false, 0); }
@@ -493,6 +493,7 @@ function buildQuietPrompt(tid, task) {
     const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (threadAsText(tid, 40) || '(no messages yet)');
     const lines = [];
     const common = [
+        `- This is ${user}'s phone. Only messages exchanged WITH ${user} exist here. Never write a message addressed to anyone other than ${user}, and never show or quote texts that other people sent to each other (${user} cannot see other people's phones).`,
         '- This is casual phone texting: short and natural. No narration, no actions, no *asterisks*, no quotation marks, no timestamps.',
         '- Emoji / slang only if it fits the person.',
         ...langRules(tc?.type === 'group'),
@@ -638,9 +639,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false } = {}) {
     if (!available() || !contactById(tid)) return;
-    queue.push({ tid, task, notify, allowNoReply });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip });
     if (!ourGenerating) runQueue();
 }
 
@@ -657,9 +658,13 @@ async function runQueue() {
                 currentJobNoReply = !!job.allowNoReply;
                 const raw = String(await callQuiet(buildQuietPrompt(job.tid, job.task), forceChIdFor(job.tid)) || '');
                 const nr = raw.match(/\[(NO_REPLY|SEEN)\]/i);
-                items = cleanReply(raw.replace(/\[(NO_REPLY|SEEN)\]/gi, ''), job.tid);
+                const notMine = /\[NOT_FOR_USER\]/i.test(raw);
+                items = cleanReply(raw.replace(/\[(NO_REPLY|SEEN|NOT_FOR_USER)\]/gi, ''), job.tid);
                 const th0 = thread(job.tid);
-                if (job.allowNoReply && nr && !items.length && th0) {
+                if (notMine) {
+                    // 유저 폰으로 온 문자가 아님 → 아무것도 안 함
+                    items = [];
+                } else if (job.allowNoReply && nr && !items.length && th0) {
                     // 답장 안 함: 메인 스토리가 진행되면 다시 시도
                     th0.pending = true;
                     const lastUser = [...th0.messages].reverse().find(m => m.sender === 'user');
@@ -891,7 +896,9 @@ function checkMainChat() {
         `In the latest story message (written by ${author}), the narration indicates that ${who.name} sent a text message to ${userName()} ` +
         `(matched phrase: "${hit}"). Write exactly that text message as it arrives on ${userName()}'s phone. ` +
         `If the story already states or quotes what the text says, use that content (you may split it into bubbles). ` +
-        `If the narration actually describes ${userName()} texting ${who.name}, write ${who.name}'s reply to it instead.`,
+        `If the narration actually describes ${userName()} texting ${who.name}, write ${who.name}'s reply to it instead. ` +
+        `IMPORTANT: this is ${userName()}'s phone. If the text in the story was sent to someone OTHER than ${userName()} (e.g. to another character), or was exchanged between other characters, ${userName()} cannot see it: output ONLY [NOT_FOR_USER].`,
+        { allowSkip: true },
     );
 }
 
