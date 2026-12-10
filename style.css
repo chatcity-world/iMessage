@@ -272,7 +272,7 @@ body.ism-lock { overflow: hidden; }
 
 #ism-root .ism-row {
     display: flex;
-    margin-top: 2px;
+    margin-top: 5px;
 }
 
 #ism-root .ism-row.gap { margin-bottom: 8px; }
@@ -1107,7 +1107,7 @@ body.ism-lock { overflow: hidden; }
 #ism-root .ism-msgtime.them { text-align: left; }
 #ism-root .ism-msgtime.them.grp { margin-left: 40px; }
 #ism-root .ism-msgtime.me { text-align: right; }
-#ism-root .ism-row.gap { margin-bottom: 2px; }
+#ism-root .ism-row.gap { margin-bottom: 0; }
 #ism-root .ism-receipt { margin: 3px 4px 8px 0; }
 
 /* ---------- 가로 스크롤 / 스크롤바 ---------- */
