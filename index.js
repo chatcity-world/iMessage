@@ -15,6 +15,7 @@ const DEFAULT_KEYWORDS = [
     '문자를 보냈', '문자를 보내왔', '문자가 왔', '문자가 도착', '문자 한 통',
     '메시지를 보냈', '메세지를 보냈', '메시지가 왔', '메세지가 왔', '메시지가 도착',
     '카톡을 보냈', '카톡이 왔', '톡을 보냈', '톡이 왔',
+    '단체 채팅', '단체채팅', '단톡', '단체방', '그룹 채팅', '그룹채팅', 'group chat', 'groupchat',
     '휴대폰이 울렸', '핸드폰이 울렸', '폰이 울렸', '휴대폰이 진동', '핸드폰이 진동', '알림이 울렸',
     'sent a text', 'sent you a text', 'texted you', 'sent a message', 'phone buzzed',
 ].join(', ');
@@ -954,6 +955,37 @@ function keywordList() {
     return String(settings().keywords || '').split(/[,\n]/).map(x => x.trim()).filter(Boolean);
 }
 
+/** 본문이 단톡 장면이면(“단톡/단체 채팅” 언급 또는 "이름: 내용" 줄이 2명 이상) 해당 단톡방 id. 없으면 만듦 */
+function detectGroupThread(text) {
+    const people = peopleContacts();
+    const groupish = /단체\s*(채팅|톡|방|대화)|단톡|그룹\s*(채팅|톡|방)|group\s*chat/i.test(text);
+    const speakers = people.filter(p => {
+        const names = [p.name, p.name.split(/\s+/)[0]].filter(n => n.length >= 2);
+        return names.some(n => new RegExp(`(^|\\n|[\\s"“'(])${reEsc(n)}\\s*[:：]`, 'i').test(text));
+    });
+    if (!groupish && speakers.length < 2) return null;
+    const ids = speakers.map(p => p.id);
+    const groups = groupThreads();
+    let best = null, score = 0;
+    for (const g of groups) {
+        const ov = g.members.filter(m => ids.includes(m)).length;
+        if (ov > score) { best = g; score = ov; }
+    }
+    if (best && score >= Math.min(2, ids.length) && score > 0) return best.id;
+    if (ids.length >= 2) {
+        const st = store();
+        const g = { id: uid(), name: speakers.map(p => p.name).join(', '), members: ids };
+        st.groups.push(g);
+        return 'grp:' + g.id;
+    }
+    if (groupish && groups.length) {
+        // 가장 최근에 쓴 단톡
+        const last = groups.map(g => ({ g, t: threadMessages(g.id).slice(-1)[0]?.time || '' })).sort((a, b) => b.t.localeCompare(a.t))[0];
+        return last.g.id;
+    }
+    return null;
+}
+
 /** 키워드 앞(가까운 곳)에 나온 이름 → 그 사람, 없으면 메시지 작성자, 없으면 메인 캐릭터 */
 function pickSender(text, pos, msg) {
     const people = peopleContacts();
@@ -1005,6 +1037,19 @@ async function checkMainChat() {
 
     // 문자 보낸 사람이 아직 연락처에 없을 수 있으니 NPC부터 확인
     await scanNpcs({ force: true });
+
+    // 단톡 장면이면 단톡방으로
+    const gtid = detectGroupThread(text);
+    if (gtid) {
+        const g = contactById(gtid);
+        generateTexts(gtid,
+            `The latest story message shows activity in the group chat "${g.name}" on ${userName()}'s phone (members: ${groupMembers(g).map(m => m.name).join(', ')}). ` +
+            'Transcribe the group chat messages that appear in the story, in order, one bubble per line as "Name: message". If the story quotes the exact words, use them; if it only describes them, write the natural messages. ' +
+            `If ${userName()} sent something to the group in this scene, put it on lines starting with ">> ". Do not invent messages the story does not imply.`,
+            { allowSkip: true, allowUserLines: true });
+        return;
+    }
+
     const who = pickSender(text, pos, msg);
     if (!who) return;
     const author = msg.is_user ? userName() : (msg.name || who.name);
