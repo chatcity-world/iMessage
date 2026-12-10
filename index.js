@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '2.9.0';
+const ISM_VERSION = '2.9.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1092,9 +1092,13 @@ function keywordList() {
 /** 따옴표 안 문장들 */
 function extractQuotes(text) {
     const out = [];
-    const re = /["“]([^"”\n]{1,400})["”]/g;
+    // "…" “…” `…` 「…」 『…』 ‘…’ 로 감싼 문장
+    const re = /["“]([^"”\n]{1,400})["”]|`([^`\n]{1,400})`|「([^」\n]{1,400})」|『([^』\n]{1,400})』|‘([^’\n]{1,400})’/g;
     let m;
-    while ((m = re.exec(String(text || '')))) { const q = m[1].trim(); if (q) out.push(q); }
+    while ((m = re.exec(String(text || '')))) {
+        const q = (m[1] || m[2] || m[3] || m[4] || m[5] || '').trim();
+        if (q) out.push(q);
+    }
     return out;
 }
 
@@ -1104,7 +1108,7 @@ function extractNamedLines(text, members) {
     const whoIs = (nm) => nameMatches(userName(), nm) ? 'user' : (members.find(mm => nameMatches(mm.name, nm))?.id || null);
     let current = null; // "이름" 한 줄 다음 줄들이 그 사람 메시지인 형식
     for (const raw of String(text || '').split(/\n/)) {
-        const line = raw.trim();
+        const line = raw.trim().replace(/^`+|`+$/g, '').trim();
         if (!line) { current = null; continue; }
         const solo = line.match(/^[*_\s\[【(]*([^:：*_\[\]【】()\n"“]{1,30}?)[*_\s\]】)]*[:：]?\s*$/);
         if (solo && whoIs(solo[1].trim())) { current = whoIs(solo[1].trim()); continue; }
@@ -1118,7 +1122,7 @@ function extractNamedLines(text, members) {
             continue;
         }
         const nm = m[1].trim();
-        let body = m[2].trim().replace(/^[*_\s]+|[*_\s]+$/g, '').replace(/^["“']+|["”']+$/g, '').trim();
+        let body = m[2].trim().replace(/^[*_\s`]+|[*_\s`]+$/g, '').replace(/^["“'「『]+|["”'」』]+$/g, '').trim();
         if (!body) continue;
         let sender = null;
         if (nameMatches(userName(), nm)) sender = 'user';
@@ -1133,9 +1137,12 @@ function extractNamedLines(text, members) {
 function detectGroupThread(text) {
     const people = peopleContacts();
     const groupish = /단체\s*(채팅|톡|방|대화)|단톡|그룹\s*(채팅|톡|방)|group\s*chat/i.test(text);
+    // 본문의 "이름: 내용" 줄에 나온 사람들
+    const lineSenders = new Set(extractNamedLines(text, people).map(l => l.sender).filter(x => x !== 'user'));
     const speakers = people.filter(p => {
+        if (lineSenders.has(p.id)) return true;
         const names = aliasesOf(p.name);
-        return names.some(n => new RegExp(`(^|\\n|[\\s"“'(])${reEsc(n)}\\s*[:：]`, 'i').test(text));
+        return names.some(n => new RegExp(`(^|\\n|[\\s"“'(\`])${reEsc(n)}\\s*[:：]`, 'i').test(text));
     });
     if (!groupish && speakers.length < 2) return null;
     const ids = speakers.map(p => p.id);
@@ -1200,6 +1207,8 @@ async function checkMainChat(atIndex) {
         const i = lower.indexOf(k.toLowerCase());
         if (i >= 0 && (pos < 0 || i < pos)) { hit = k; pos = i; }
     }
+    // 키워드가 없어도 "이름: 내용" 줄이 2개 이상이면 단톡 장면으로 봄
+    if (!hit && extractNamedLines(text, peopleContacts()).length >= 2) { hit = '(group lines)'; pos = 0; }
     if (!hit) return;
 
     const st = store();
