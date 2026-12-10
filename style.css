@@ -1311,3 +1311,25 @@ body.ism-lock { overflow: hidden; }
 #ism-root .ism-dbg { position: absolute; inset: 0; z-index: 20; background: var(--ism-bg); display: flex; flex-direction: column; padding: calc(env(safe-area-inset-top, 0px) + 10px) 12px 12px; }
 #ism-root .ism-dbg-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 4px 10px; color: var(--ism-text); }
 #ism-root .ism-dbg pre { flex: 1; overflow: auto; margin: 0; font: 11px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; color: var(--ism-text); background: var(--ism-plus); border-radius: 10px; padding: 10px; }
+
+
+/* 영출 번역: 구분선 없이, 12px */
+#ism-root .ism-tr,
+#ism-root .ism-row.me .ism-tr {
+    border-top: 0 !important;
+    padding-top: 0 !important;
+    margin-top: 4px !important;
+    font-size: 12px !important;
+    line-height: 16px !important;
+}
+
+/* 단톡 알림: 보낸 사람(굵게) / 단톡 이름 / 내용 */
+#ism-banner .ism-bn-sub {
+    font-size: 13px;
+    line-height: 17px;
+    color: var(--ism-sub);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+#ism-banner .ism-bn-tr { display: none !important; }
