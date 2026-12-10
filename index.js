@@ -610,7 +610,7 @@ function looksLikeMeta(line) {
     return false;
 }
 
-function cleanReply(raw, tid) {
+function cleanReply(raw, tid, { allowUser = false } = {}) {
     let t = extractBody(raw);
     t = t.replace(/<\/?sms>/gi, '');
     t = t.replace(/\[OOC[\s\S]*?\]/gi, '');
@@ -626,6 +626,15 @@ function cleanReply(raw, tid) {
         if (!line || /^`{3}/.test(line) || /^[`'"~\-–—*_.\s]+$/.test(line)) continue;
         if (looksLikeMeta(line)) continue;
         let sender = isGroup ? null : tc?.id;
+        // 메인 채팅에서 유저가 보낸 문자 (">>"로 시작)
+        if (/^>>\s*/.test(line)) {
+            if (!allowUser) continue;
+            line = line.replace(/^>>\s*/, '');
+            const parts = line.split(/\s*\|\|\|\s*/);
+            const ut = stripLine(parts[0]), utr = en ? stripLine(parts.slice(1).join(' ')) : '';
+            if (ut) out.push({ text: ut, tr: utr, sender: 'user' });
+            continue;
+        }
         // 이름 접두어
         const pm = line.match(/^\**([^:：\n]{1,40}?)\**\s*[:：]\s*(.*)$/);
         if (pm) {
@@ -673,9 +682,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false } = {}) {
     if (!available() || !contactById(tid)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines });
     if (!ourGenerating) runQueue();
 }
 
@@ -689,16 +698,22 @@ async function runQueue() {
             updateInjection(true);
             let items = [];
             try {
-                currentJobNoReply = !!job.allowNoReply;
+                currentJobNoReply = !!(job.allowNoReply || job.allowUserLines);
                 const raw = String(await callQuiet(buildQuietPrompt(job.tid, job.task), forceChIdFor(job.tid)) || '');
                 const nr = raw.match(/\[(NO_REPLY|SEEN)\]/i);
                 const notMine = /\[NOT_FOR_USER\]/i.test(raw);
-                items = cleanReply(raw.replace(/\[(NO_REPLY|SEEN|NOT_FOR_USER)\]/gi, ''), job.tid);
+                items = cleanReply(raw.replace(/\[(NO_REPLY|SEEN|NOT_FOR_USER)\]/gi, ''), job.tid, { allowUser: !!job.allowUserLines });
                 const th0 = thread(job.tid);
+                const others = items.filter(x => x.sender !== 'user');
                 if (notMine) {
                     // 유저 폰으로 온 문자가 아님 → 아무것도 안 함
                     items = [];
-                } else if (job.allowNoReply && nr && !items.length && th0) {
+                } else if ((job.allowNoReply || job.allowUserLines) && nr && !others.length && th0) {
+                    // 메인 채팅에서 내가 보낸 문자는 먼저 넣고
+                    for (const it of items) {
+                        th0.messages.push({ id: uid(), sender: 'user', text: it.text, ...(it.tr ? { tr: it.tr } : {}), time: nextStamp(job.tid, 'user'), read: false });
+                    }
+                    items = [];
                     // 답장 안 함: 메인 스토리가 진행되면 다시 시도
                     th0.pending = true;
                     const lastUser = [...th0.messages].reverse().find(m => m.sender === 'user');
@@ -717,18 +732,21 @@ async function runQueue() {
             }
             const th = thread(job.tid);
             if (!th || !items.length) { setTyping(job.tid, false); continue; }
-            const burstTime = nextStamp(job.tid, items[0].sender); // 한 번에 보낸 말풍선은 같은 시각
+            let burstTime = null, burstSender = null; // 한 번에 보낸 말풍선은 같은 시각
             for (let i = 0; i < items.length; i++) {
-                if (i > 0) {
+                const isUser = items[i].sender === 'user';
+                if (items[i].sender !== burstSender) { burstTime = nextStamp(job.tid, items[i].sender); burstSender = items[i].sender; }
+                if (i > 0 && !isUser) {
                     setTyping(job.tid, true);
                     await sleep(Math.min(2200, 500 + items[i].text.length * 35));
                 }
-                const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: burstTime, read: isThreadVisible(job.tid) };
+                const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: burstTime, read: isUser ? false : isThreadVisible(job.tid) };
                 if (items[i].tr) msg.tr = items[i].tr;
                 th.messages.push(msg);
+                if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
                 setTyping(job.tid, false);
                 rerender();
-                if (job.notify && !isThreadVisible(job.tid)) showBanner(job.tid, msg);
+                if (!isUser && job.notify && !isThreadVisible(job.tid)) showBanner(job.tid, msg);
             }
             await persist();
             renderBadge();
@@ -994,9 +1012,9 @@ async function checkMainChat() {
         `In the latest story message (written by ${author}), the narration indicates that ${who.name} sent a text message to ${userName()} ` +
         `(matched phrase: "${hit}"). Write exactly that text message as it arrives on ${userName()}'s phone. ` +
         `If the story already states or quotes what the text says, use that content (you may split it into bubbles). ` +
-        `If the narration actually describes ${userName()} texting ${who.name}, write ${who.name}'s reply to it instead. ` +
+        `If the narration actually describes ${userName()} texting ${who.name}: FIRST output ${userName()}'s text exactly as the story gives it (or a natural version of what the story says was sent), one bubble per line, each line starting with ">> ". THEN write ${who.name}'s reply (or [NO_REPLY]/[SEEN] if ${who.name} realistically wouldn't reply now). ` +
         `IMPORTANT: this is ${userName()}'s phone. If the text in the story was sent to someone OTHER than ${userName()} (e.g. to another character), or was exchanged between other characters, ${userName()} cannot see it: output ONLY [NOT_FOR_USER].`,
-        { allowSkip: true },
+        { allowSkip: true, allowUserLines: true },
     );
 }
 
