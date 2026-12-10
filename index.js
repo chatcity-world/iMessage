@@ -1118,10 +1118,20 @@ function applyLook() {
 function avatarHtml(c, size = 40) {
     if (!c) return '';
     if (c.type === 'group') {
-        const ms = groupMembers(c).slice(0, 2);
-        return `<span class="ism-gav" style="--s:${size}px">${ms.map(m => `<img src="${esc(m.avatar)}">`).join('')}</span>`;
+        // 단톡 프사: 나 + 멤버 전원(최대 4명)을 모아서 표시
+        const pics = [userAvatarUrl(), ...groupMembers(c).map(m => m.avatar)].filter(Boolean).slice(0, 4);
+        return `<span class="ism-gav n${pics.length}" style="--s:${size}px">${pics.map(src => `<img src="${esc(src)}">`).join('')}</span>`;
     }
     return `<img class="ism-av" style="width:${size}px;height:${size}px" src="${esc(c.avatar)}">`;
+}
+
+/** 현재 페르소나(유저) 프사 */
+function userAvatarUrl() {
+    const c = ctx();
+    const file = c.userAvatar || c.user_avatar || window.user_avatar;
+    if (file) return `/thumbnail?type=persona&file=${encodeURIComponent(file)}`;
+    const img = document.querySelector('#chat .mes[is_user="true"] .avatar img') || document.querySelector('#user_avatar_block .avatar-container.selected img');
+    return img?.getAttribute('src') || initialsAvatar(userName());
 }
 
 function buildUI() {
@@ -1600,9 +1610,9 @@ function renderThread() {
         const isEmojiOnly = /^(\p{Extended_Pictographic}|️|‍|\s){1,6}$/u.test(m.text) && m.text.trim().length <= 12;
         const sender = side === 'them' ? contactById(m.sender) : null;
 
-        if (isGroup && side === 'them' && startsRun) html += `<div class="ism-sender">${esc(sender?.name || '?')}</div>`;
+        if (isGroup && side === 'them' && startsRun) html += `<div class="ism-sender"><img src="${esc(sender?.avatar || '')}"><span>${esc(sender?.name || '?')}</span></div>`;
         html += `<div class="ism-row ${side}${breaksAfter ? ' gap' : ''}${isGroup ? ' grp' : ''}" data-id="${esc(m.id)}" title="${esc(fmtClock(d))}">`;
-        if (isGroup && side === 'them') html += `<span class="ism-mini">${breaksAfter && sender ? `<img src="${esc(sender.avatar)}">` : ''}</span>`;
+        if (isGroup && side === 'them') html += '<span class="ism-mini"></span>';
         html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${esc(m.text).replace(/\n/g, '<br>')}` +
             (m.tr && !isEmojiOnly ? `<div class="ism-tr">${esc(m.tr)}</div>` : '') + `</div></div>`;
         // 시간 표시: 같은 사람이 같은 분에 보낸 묶음의 마지막 말풍선 아래 한 번

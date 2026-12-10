@@ -1215,3 +1215,44 @@ body.ism-lock { overflow: hidden; }
 #ism-root .ism-row.grp .ism-mini img { display: block; }
 #ism-root .ism-row.grp .ism-bubble { z-index: 1; }
 #ism-root .ism-sender { margin: 8px 0 2px 50px; }
+
+
+/* ---------- 단톡: 프사는 이름 옆, 말풍선은 이름 아래 ---------- */
+
+#ism-root .ism-sender {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 10px 0 2px 0 !important;
+    font-size: 12px;
+    color: var(--ism-sub);
+}
+
+#ism-root .ism-sender img {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    object-fit: cover;
+    background: #c7c7cc;
+    flex: 0 0 auto;
+}
+
+#ism-root .ism-row.grp .ism-mini { width: 30px; height: 1px; margin-right: 8px; align-self: flex-start; }
+#ism-root .ism-msgtime.them.grp { margin-left: 46px; }
+
+/* ---------- 단톡 프사 묶음 (2~4명) ---------- */
+
+#ism-root .ism-gav img { position: absolute; width: 56%; height: 56%; }
+#ism-root .ism-gav.n1 img { width: 100%; height: 100%; left: 0; top: 0; }
+#ism-root .ism-gav.n2 img:nth-child(1) { left: 0; top: 0; }
+#ism-root .ism-gav.n2 img:nth-child(2) { right: 0; bottom: 0; left: auto; top: auto; }
+#ism-root .ism-gav.n3 img:nth-child(1) { left: 22%; top: 0; }
+#ism-root .ism-gav.n3 img:nth-child(2) { left: 0; bottom: 0; top: auto; }
+#ism-root .ism-gav.n3 img:nth-child(3) { right: 0; bottom: 0; left: auto; top: auto; }
+#ism-root .ism-gav.n4 img { width: 52%; height: 52%; }
+#ism-root .ism-gav.n4 img:nth-child(1) { left: 0; top: 0; }
+#ism-root .ism-gav.n4 img:nth-child(2) { right: 0; top: 0; left: auto; }
+#ism-root .ism-gav.n4 img:nth-child(3) { left: 0; bottom: 0; top: auto; }
+#ism-root .ism-gav.n4 img:nth-child(4) { right: 0; bottom: 0; left: auto; top: auto; }
+#ism-root .ism-header .ism-gav { --s: 50px; }
+#ism-root .ism-header.compact .ism-gav { --s: 30px !important; width: 30px !important; height: 30px !important; }
