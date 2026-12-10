@@ -481,6 +481,9 @@ function langRules(group) {
     return ['- Write the text messages in KOREAN (한국어).'];
 }
 
+let currentJobNoReply = false;
+function job_allowsNoReply() { return currentJobNoReply; }
+
 function buildQuietPrompt(tid, task) {
     const s = settings();
     const now = storyNow();
@@ -508,7 +511,8 @@ function buildQuietPrompt(tid, task) {
             `Task: ${task}`, '',
             'Rules:',
             `- Write only messages from: ${names.join(', ')}. Not everyone has to reply; let whoever would naturally respond, respond.`,
-            '- Each message on its own line, starting with the sender name and a colon. The number of lines should vary naturally with the situation (often short), never a fixed count.',
+            '- Each message on its own line, starting with the sender name and a colon. How much each member writes depends on their personality: talkative members fire off several short lines, terse members write one or none. Never a fixed count.',
+            ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now (everyone asleep, busy, etc.), output ONLY [NO_REPLY].'] : []),
             '- Every member keeps their own personality, voice and texting habits, consistent with their character card / profile, lorebook, memories and the story.',
             ...common, ']',
         );
@@ -531,7 +535,10 @@ function buildQuietPrompt(tid, task) {
             'Rules:',
             `- Write ONLY ${name}'s text message(s). Stay fully in ${name}'s voice, personality and texting habits, consistent with ${tc?.type === 'npc' ? 'their profile' : 'the character card'}, lorebook, memories and everything that happened in the story.`,
             '- No name prefix. Each separate message bubble on its own line.',
-            `- Send as many bubbles as ${name} would naturally send right now: very often just ONE, sometimes several in a row. Split only where a real person would hit send. Do not default to a fixed number — let it depend on ${name}'s personality, mood and the situation.`,
+            `- Texting style must come from ${name}'s personality: a talkative/excitable/clingy person fires off several short bubbles in a row (3–5, chopping sentences mid-thought); a reserved, terse or cool person sends ONE message, maybe just a word or two. Also match their punctuation, emoji use, spelling and slang. Never fall into a fixed number of bubbles.`,
+            ...(job_allowsNoReply(tid) ? [
+                `- ${name} does NOT always reply. If, given the story situation, time and what ${name} is doing (asleep, at practice/working out, in class/at work, busy, driving, phone away, upset and ignoring, etc.), they realistically would not reply right now, output ONLY [NO_REPLY] (hasn't seen it) or [SEEN] (read it but isn't replying). Otherwise write the reply.`,
+            ] : []),
             ...common, ']',
         );
     }
@@ -627,9 +634,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false } = {}) {
     if (!available() || !contactById(tid)) return;
-    queue.push({ tid, task, notify });
+    queue.push({ tid, task, notify, allowNoReply });
     if (!ourGenerating) runQueue();
 }
 
@@ -643,8 +650,19 @@ async function runQueue() {
             updateInjection(true);
             let items = [];
             try {
-                const raw = await callQuiet(buildQuietPrompt(job.tid, job.task), forceChIdFor(job.tid));
-                items = cleanReply(raw, job.tid);
+                currentJobNoReply = !!job.allowNoReply;
+                const raw = String(await callQuiet(buildQuietPrompt(job.tid, job.task), forceChIdFor(job.tid)) || '');
+                const nr = raw.match(/\[(NO_REPLY|SEEN)\]/i);
+                items = cleanReply(raw.replace(/\[(NO_REPLY|SEEN)\]/gi, ''), job.tid);
+                const th0 = thread(job.tid);
+                if (job.allowNoReply && nr && !items.length && th0) {
+                    // 답장 안 함: 메인 스토리가 진행되면 다시 시도
+                    th0.pending = true;
+                    if (nr[1].toUpperCase() === 'SEEN') th0.seenAt = nextStamp(job.tid, '__seen');
+                    await persist();
+                } else if (th0) {
+                    delete th0.pending;
+                }
             } catch (e) {
                 console.error('[iMessage] generation failed', e);
                 window.toastr?.error?.('문자 생성 실패: ' + (e?.message || e), 'iMessage');
@@ -760,7 +778,7 @@ function scheduleReply(tid) {
         const task = tc?.type === 'group'
             ? `${userName()} just sent message(s) to the group chat (the last line(s) above). Write the members' replies.`
             : `${userName()} just texted ${tc?.name} (the last message(s) in the thread). Write ${tc?.name}'s reply.`;
-        generateTexts(tid, task);
+        generateTexts(tid, task, { allowNoReply: true });
     }, Math.max(300, +s.replyDelay || 1500));
 }
 
@@ -780,6 +798,25 @@ function initiateTask(tid) {
     const tc = contactById(tid);
     if (tc?.type === 'group') return 'Someone in the group starts a conversation (or continues it) on their own initiative, based on the current story situation and time of day. Write those messages.';
     return `${tc?.name} decides to text ${userName()} on their own initiative, based on the current story situation, time of day and their relationship. Write that text.`;
+}
+
+/** 답장 안 했던 대화: 메인 스토리가 진행되면 이제 답장할 수 있는지 다시 확인 */
+let retryTimer = null;
+function retryPending() {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+        const st = store();
+        if (!st) return;
+        for (const [tid, t] of Object.entries(st.threads)) {
+            const msgs = t.messages || [];
+            if (!t.pending || !contactById(tid) || msgs[msgs.length - 1]?.sender !== 'user') { delete t.pending; continue; }
+            const tc = contactById(tid);
+            generateTexts(tid,
+                `Earlier, ${userName()} texted ${tc.name} (last message(s) in the thread) and ${tc.name} hasn't replied yet. The story has moved on since. ` +
+                `If ${tc.name} would now be able to reply, write the reply (it can naturally acknowledge the late reply if it fits). If they still wouldn't, output ONLY [NO_REPLY] or [SEEN].`,
+                { allowNoReply: true });
+        }
+    }, 1500);
 }
 
 /* ------------------------------------------------- main chat trigger detection */
@@ -1390,7 +1427,9 @@ function renderThread() {
         if (i === lastUserIdx) {
             const nextOther = msgs.slice(lastUserIdx + 1).find(x => x.sender !== 'user');
             const rt = nextOther ? fromStamp(nextOther.time) : null;
-            if (!isGroup) html += `<div class="ism-receipt">${repliedAfter ? `<b>읽음</b> ${rt ? fmtClock(rt) : ''}` : `전송됨 ${fmtClock(d)}`}</div>`;
+            const seen = store()?.threads?.[tid]?.seenAt ? fromStamp(store().threads[tid].seenAt) : null;
+            const readAt = rt || (seen && seen >= d ? seen : null);
+            if (!isGroup) html += `<div class="ism-receipt">${repliedAfter || readAt ? `<b>읽음</b> ${readAt ? fmtClock(readAt) : ''}` : `전송됨 ${fmtClock(d)}`}</div>`;
             else html += `<div class="ism-msgtime me">${fmtClock(d)}</div>`;
         } else if (!sameMinuteNext) {
             html += `<div class="ism-msgtime ${side}${isGroup && side === 'them' ? ' grp' : ''}">${fmtClock(d)}</div>`;
@@ -1725,7 +1764,7 @@ jQuery(async () => {
         if (dryRun || type === 'quiet') return;
         mainGenerating = true;
     });
-    ev.on(T.GENERATION_ENDED, () => { mainGenerating = false; scheduleDetect(); rerender(); });
+    ev.on(T.GENERATION_ENDED, () => { mainGenerating = false; scheduleDetect(); retryPending(); rerender(); });
     if (T.GENERATION_STOPPED) ev.on(T.GENERATION_STOPPED, () => { mainGenerating = false; });
     ev.on(T.MESSAGE_RECEIVED, scheduleDetect);
     ev.on(T.MESSAGE_SENT, () => { if (settings().detectUserMessages) scheduleDetect(); });
