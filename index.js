@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.5.2';
+const ISM_VERSION = '3.5.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -54,6 +54,7 @@ const defaultSettings = {
     npcIgnored: [],
     aliases: {},
     charNames: {},
+    autoFirst: true, // 선톡 받기
 };
 
 const FIXED_SETTINGS = {
@@ -1330,7 +1331,7 @@ setInterval(() => {
 }, 30 * 1000);
 
 async function maybeInitiate(reason) {
-    if (autoBusy || !settings().enabled || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
+    if (autoBusy || !settings().enabled || !settings().autoFirst || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
     const st = store();
     if (!st) return;
     const gap = (reason === 'texting' ? 4 : 10) * 60 * 1000;
@@ -2543,6 +2544,7 @@ function buildSettings() {
       </select></label>
     <label>글자 크기 <input type="number" data-k="fontSize" class="text_pole" min="12" max="26"> px</label>
     <label>감지할 최근 메시지 수 <input type="number" data-k="scanDepth" class="text_pole" min="1" max="500"></label>
+    <label class="checkbox_label"><input type="checkbox" data-k="autoFirst"> 선톡 받기 (캐릭터가 먼저 문자)</label>
 
     <div class="ism-sec">캐릭터 이름</div>
     <div id="ism_chars"></div>
