@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.16.0';
+const ISM_VERSION = '3.16.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2000,8 +2000,9 @@ function buildUI() {
           <div class="ism-litems"></div>
         </div>
         <div class="ism-lbottom">
-          <label class="ism-search">${SVG_SEARCH}<input type="search" placeholder="검색"><span class="ism-mic">${SVG_MIC}</span></label>
+          <label class="ism-search">${SVG_SEARCH}<input type="text" inputmode="search" enterkeyhint="search" placeholder="검색" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"><button type="button" class="ism-sclear" aria-label="지우기"><svg viewBox="0 0 24 24" width="22" height="22"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M8.6 8.6l6.8 6.8M15.4 8.6l-6.8 6.8" stroke="var(--ism-bg, #fff)" stroke-width="2" stroke-linecap="round"/></svg></button><span class="ism-mic">${SVG_MIC}</span></label>
           <button class="ism-circle ism-compose" title="새로운 메시지">${SVG_COMPOSE}</button>
+          <button class="ism-circle ism-scancel" title="검색 닫기"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
           <button class="ism-pill ism-markread">읽음</button>
           <button class="ism-circle ism-trash" title="삭제">${SVG_TRASH}</button>
         </div>
@@ -2289,7 +2290,27 @@ function bindUI() {
     $root.on('click', '.ism-trash', () => deleteThreads([...listSel]));
     // 위로 스크롤하면 큰 제목 대신 가운데 작은 제목
     $root.find('.ism-lscroll').on('scroll', function () { $root.find('.ism-v-list').toggleClass('scrolled', this.scrollTop > 36); });
-    $root.on('input', '.ism-search input', function () { searchQ = this.value.trim().toLowerCase(); renderList(); });
+    // 검색 (iOS처럼): 입력 중엔 마이크 대신 지우기(x), 새 메시지 버튼 대신 닫기(X)
+    const syncSearch = () => {
+        const inp = $root.find('.ism-search input')[0];
+        const on = document.activeElement === inp || !!inp.value;
+        $root.find('.ism-v-list').toggleClass('searching', on).toggleClass('has-q', !!inp.value);
+    };
+    $root.on('input', '.ism-search input', function () { searchQ = this.value.trim().toLowerCase(); syncSearch(); renderList(); });
+    $root.on('focus blur', '.ism-search input', () => setTimeout(syncSearch, 0));
+    $root.on('keydown', '.ism-search input', function (e) { if (e.key === 'Enter') { e.preventDefault(); this.blur(); } });
+    $root.on('mousedown touchstart', '.ism-sclear, .ism-scancel', (e) => e.preventDefault());
+    $root.on('click', '.ism-sclear', (e) => {
+        e.preventDefault();
+        const inp = $root.find('.ism-search input')[0];
+        inp.value = ''; searchQ = ''; syncSearch(); renderList(); inp.focus();
+    });
+    $root.on('click', '.ism-scancel', (e) => {
+        e.preventDefault();
+        const inp = $root.find('.ism-search input')[0];
+        inp.value = ''; searchQ = ''; inp.blur();
+        setTimeout(() => { syncSearch(); renderList(); }, 0);
+    });
     let taps = 0, tapT = 0;
     $root.on('click', '.ism-ltitle', () => {
         const now = Date.now();
