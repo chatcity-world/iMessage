@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.10.1';
+const ISM_VERSION = '3.10.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -60,6 +60,7 @@ const defaultSettings = {
 };
 
 const FIXED_SETTINGS = {
+    fontSize: 15,
     autoDetect: true,
     detectUserMessages: true, // 캐릭터 메시지·내 메시지 둘 다 감지
     keywords: DEFAULT_KEYWORDS,
@@ -2819,7 +2820,7 @@ function buildSettings() {
     const html = `
 <div id="ism-settings" class="inline-drawer">
   <div class="inline-drawer-toggle inline-drawer-header">
-    <b>iMessage <small id="ism_ver" style="opacity:.5;font-weight:400"></small></b>
+    <b class="ism-set-title">iMessage<span id="ism_ver"></span></b>
     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
   </div>
   <div class="inline-drawer-content">
@@ -2838,7 +2839,6 @@ function buildSettings() {
           <option value="floating">떠 있는 버튼</option>
           <option value="input">입력창 아이콘</option>
         </select></label>
-      <label class="ism-set-row"><span>글자 크기 (px)</span><input type="number" data-k="fontSize" class="text_pole" min="12" max="26"></label>
       <label class="ism-set-row"><span>감지할 최근 메시지 수</span><input type="number" data-k="scanDepth" class="text_pole" min="1" max="500"></label>
     </div>
 

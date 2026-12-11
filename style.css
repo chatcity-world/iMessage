@@ -1815,3 +1815,5 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-settings .ism-npc-top input,
 #ism-settings .ism-npc select { height: 36px !important; box-sizing: border-box !important; }
 #ism-settings .ism-npc-img { width: 52px !important; height: 52px !important; flex: 0 0 52px !important; }
+#ism-settings .ism-set-title { display: inline-flex !important; align-items: baseline !important; flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px; white-space: nowrap; }
+#ism-settings #ism_ver { display: inline !important; margin: 0 !important; font-size: .8em; font-weight: 400; opacity: .5; }
