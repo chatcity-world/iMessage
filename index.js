@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.19.1';
+const ISM_VERSION = '3.19.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1028,7 +1028,21 @@ async function picViaPlugin(prompt, refs) {
 }
 
 /** 메인 API가 사진을 못 볼 때 Codex 플러그인에게 사진 설명을 받음 */
-let apiNoVision = false; // 이번 접속에서 메인 API가 사진 요청을 거부했음
+/** 지금 연결된 API (종류 + 모델) — 사진을 못 받는 API를 기억해두는 키 */
+function apiKey() {
+    const c = ctx();
+    let model = '';
+    try { model = typeof c.getChatCompletionModel === 'function' ? c.getChatCompletionModel() : ''; } catch { /* ignore */ }
+    return [c.mainApi || '', c.chatCompletionSettings?.chat_completion_source || '', model || ''].join('|');
+}
+/** 이 API가 사진 요청을 거부한 적 있음 (설정에 저장 → 새로고침해도 처음부터 Codex가 대신 봄) */
+const apiNoVisionGet = () => (settings().noVisionApis || []).includes(apiKey());
+function apiNoVisionSet() {
+    const s = settings();
+    const k = apiKey();
+    s.noVisionApis ||= [];
+    if (!s.noVisionApis.includes(k)) { s.noVisionApis.push(k); s.noVisionApis = s.noVisionApis.slice(-20); save(); }
+}
 async function describeViaPlugin(dataUrl) {
     const c = ctx();
     const headers = typeof c.getRequestHeaders === 'function' ? c.getRequestHeaders() : { 'Content-Type': 'application/json' };
@@ -1179,11 +1193,11 @@ async function runQueue() {
                 let raw;
                 try {
                     // 이미 이 API가 사진을 거부한 적 있으면 바로 대신 보기로
-                    if (photoData && apiNoVision) throw new Error('API does not take images');
+                    if (photoData && apiNoVisionGet()) throw new Error('API does not take images');
                     raw = String(await callQuiet(prompt, forceChIdFor(job.tid), photoData) || '');
                 } catch (e) {
                     if (!photoData) throw e;
-                    apiNoVision = true;
+                    apiNoVisionSet();
                     // 연결된 API가 사진을 못 받음 (프록시가 이미지 거부 등) → 사진 빼고 다시. 이 사진은 다음부터 안 보냄
                     dlog('photo rejected by API, retry without image', String(e?.message || e).slice(0, 100));
                     photo.noVision = true;
