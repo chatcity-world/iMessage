@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.4.2';
+const ISM_VERSION = '3.4.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -968,6 +968,7 @@ async function sendUserPhoto(tid, file) {
     th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
     th.messages.push({ id: uid(), sender: 'user', text: '', img: p.src, iw: p.w, ih: p.h, time: nextStamp(tid, 'user'), read: false });
     delete th.seenAt; delete th.seenId;
+    forceBottom = true;
     rerender();
     setTimeout(() => scrollBottom(true), 60);
     await persist();
@@ -1227,6 +1228,7 @@ async function sendUserText(tid, text) {
     const msg = { id: uid(), sender: 'user', text, time: nextStamp(tid, 'user'), read: false };
     th.messages.push(msg);
     delete th.seenAt; delete th.seenId;
+    forceBottom = true;
     rerender();
     renderBadge();
     await persist();
@@ -1800,6 +1802,7 @@ function buildUI() {
 function setView(v) {
     view = v;
     $root.find('.ism-screen').attr('data-view', v);
+    if (v === 'thread') forceBottom = true;
     rerender();
     if (v === 'thread') setTimeout(() => scrollBottom(false), 20);
 }
@@ -2192,13 +2195,21 @@ function scrollBottom(smooth = true) {
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
 }
 
-function setTyping(tid, on) {
+let renderedTid = null;
+let forceBottom = false;
+function nearBottom() {
+    const el = $root?.find('.ism-thread')[0];
+    return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+}
+
+function setTyping(tid, on, stick) {
     typingThread = on ? tid : (typingThread === tid ? null : typingThread);
     if (!$root) return;
     $root.find('.ism-typing-row').remove();
     if (on && view === 'thread' && currentThread === tid) {
+        const follow = stick ?? nearBottom();
         $root.find('.ism-thread').append(`<div class="ism-row them ism-typing-row"><div class="ism-bubble tail ism-typing"><i></i><i></i><i></i></div></div>`);
-        scrollBottom();
+        if (follow) scrollBottom();
     }
     if (view === 'list') renderList();
 }
@@ -2344,9 +2355,16 @@ function renderThread() {
         }
         prevTime = d;
     });
+    // 맨 아래 보고 있을 때만 새 문자 따라 내려감. 위로 올려 읽는 중이면 그 자리 유지
+    const el = $t[0];
+    const stick = forceBottom || renderedTid !== tid || !el || (el.scrollHeight - el.scrollTop - el.clientHeight < 120);
+    const keepTop = el ? el.scrollTop : 0;
     $t.html(html);
-    if (typingThread === tid) setTyping(tid, true);
-    scrollBottom(false);
+    renderedTid = tid;
+    forceBottom = false;
+    if (typingThread === tid) setTyping(tid, true, stick);
+    if (stick) scrollBottom(false);
+    else if (el) el.scrollTop = keepTop;
 }
 
 function renderBadge() {
