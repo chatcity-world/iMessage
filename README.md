@@ -40,5 +40,18 @@
 - 말풍선을 길게 누르거나 우클릭: 답장 다시 받기(상대의 마지막 답장) / 복사 / 삭제
 - 목록의 대화를 길게 누르거나 우클릭: 대화(그룹) 삭제
 
+## 캐릭터가 사진 보내기 (선택)
+ChatGPT 계정으로 로그인한 **Codex CLI**의 이미지 생성(gpt-image)으로 캐릭터가 셀카·음식·풍경 사진을 보내요. API 키는 필요 없어요.
+1. 실리태번이 돌아가는 컴퓨터에 Codex CLI 설치·로그인: `npm i -g @openai/codex` → `codex login`
+2. 서버 플러그인 설치 (실리태번 폴더에서):
+   ```
+   mkdir -p plugins/imessage-img && cd plugins/imessage-img
+   curl -fsSLO https://raw.githubusercontent.com/chatcity-world/iMessage/main/server-plugin/imessage-img/index.js
+   curl -fsSLO https://raw.githubusercontent.com/chatcity-world/iMessage/main/server-plugin/imessage-img/package.json
+   ```
+3. 실리태번 `config.yaml`에서 `enableServerPlugins: true` 로 바꾸고 실리태번 재시작
+
+플러그인이 연결되면 캐릭터가 가끔 알아서 사진을 보내고, "사진 보내줘" 하면 보내요. 사진 한 장에 30초~1분 정도 걸려요.
+
 ## 설치
 SillyTavern → Extensions → **Install extension** → 이 저장소 URL 입력

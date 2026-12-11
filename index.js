@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.2.0';
+const ISM_VERSION = '3.3.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -470,7 +470,7 @@ function lineForPrompt(m, tid) {
     const t = d ? fmtForPrompt(d) : '';
     const sender = m.sender === 'user' ? userName() : threadName(m.sender);
     const tc = contactById(tid);
-    if (m.img) m = { ...m, text: `[sent a photo${m.cap ? ': ' + m.cap : ''}]${m.text ? ' ' + m.text : ''}` };
+    if (m.img || m.pic) m = { ...m, text: `[sent a photo${(m.cap || m.pic) ? ': ' + (m.cap || m.pic) : ''}]${m.text ? ' ' + m.text : ''}` };
     if (tc?.type === 'group') return `[${t}] ${sender} (in group chat "${tc.name}"): ${m.text}`;
     const other = m.sender === 'user' ? threadName(tid) : userName();
     return `[${t}] ${sender} → ${other}: ${m.text}`;
@@ -598,6 +598,9 @@ function buildQuietPrompt(tid, task) {
         '- Emoji / slang only if it fits the person.',
         ...HUMAN_RULES,
         ...langRules(tc?.type === 'group'),
+        ...(picAvailable ? [
+            `- Photos: when it is natural (a selfie, what they're eating, where they are, something they want to show) or when ${user} asks for one, a sender can send a PHOTO as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: detailed English description for an image generator — who/what is in the photo, the person's appearance exactly as in their character card/profile (age, hair, eyes, face, build, clothes), the setting, lighting, phone-camera angle]. Keep it rare — most replies have no photo. Never describe a photo in words instead of sending it.`,
+        ] : []),
         s.extraInstruction ? `- ${s.extraInstruction}` : '',
     ];
 
@@ -837,6 +840,58 @@ function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSk
     if (!ourGenerating) runQueue();
 }
 
+/* ---------- 캐릭터가 보내는 사진 (서버 플러그인 imessage-img: Codex CLI image_gen) ---------- */
+let picAvailable = false;
+async function checkPicPlugin() {
+    try {
+        const r = await fetch('/api/plugins/imessage-img/ping');
+        const j = r.ok ? await r.json() : null;
+        picAvailable = !!j?.ok;
+        dlog('pic plugin', picAvailable ? (j.version || 'ok') : `없음 (${r.status})`);
+    } catch { picAvailable = false; }
+}
+
+const picRunning = new Set();
+async function generatePic(tid, id) {
+    if (picRunning.has(id)) return;
+    picRunning.add(id);
+    const find = () => threadMessages(tid).find(x => x.id === id);
+    try {
+        const m = find();
+        if (!m?.pic) return;
+        const c = ctx();
+        const headers = typeof c.getRequestHeaders === 'function' ? c.getRequestHeaders() : { 'Content-Type': 'application/json' };
+        const r = await fetch('/api/plugins/imessage-img/generate', { method: 'POST', headers, body: JSON.stringify({ prompt: m.pic }) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j?.data) throw new Error(j?.error || `HTTP ${r.status}`);
+        const bin = atob(j.data);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        const p = await prepPhoto(new Blob([arr], { type: j.mime || 'image/png' }));
+        const m2 = find();
+        if (!m2) return;
+        m2.img = p.src; m2.iw = p.w; m2.ih = p.h; m2.cap = m2.pic;
+        delete m2.picFail;
+        await persist();
+        rerender();
+    } catch (e) {
+        dlog('pic fail', String(e?.message || e).slice(0, 200));
+        const m2 = find();
+        if (m2) { m2.picFail = true; await persist(); rerender(); }
+        window.toastr?.error?.('사진 생성 실패: ' + String(e?.message || e).slice(0, 160), 'iMessage');
+    } finally {
+        picRunning.delete(id);
+    }
+}
+
+/** 새로고침 등으로 멈춘 사진 생성 다시 */
+function resumePics() {
+    if (!picAvailable) return;
+    for (const [tid, th] of Object.entries(store()?.threads || {})) {
+        for (const m of th.messages || []) if (m.pic && !m.img && !m.picFail) generatePic(tid, m.id);
+    }
+}
+
 /** 상대가 마지막으로 말한 뒤에 내가 보낸 사진 중 가장 최근 것 */
 function pendingPhoto(tid) {
     const msgs = threadMessages(tid);
@@ -915,6 +970,16 @@ async function runQueue() {
                 let prompt = buildQuietPrompt(job.tid, job.task);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw = String(await callQuiet(prompt, forceChIdFor(job.tid), photoData) || '');
+                const pics = [];
+                if (!job.fixedLines) {
+                    const en = settings().outputLang === 'en';
+                    raw = raw.replace(/\[PIC:\s*([^\]]{3,1200})\]/gi, (_, d) => {
+                        pics.push(d.replace(/\s+/g, ' ').trim());
+                        const k = `§P${pics.length - 1}§`;
+                        return en ? `${k} ||| ${k}` : k;
+                    });
+                }
+                job.pics = pics;
                 if (photo) {
                     const pm = raw.match(/\[PHOTO:\s*([^\]\n]{1,300})\]/i);
                     if (pm) { photo.cap = pm[1].trim(); }
@@ -980,6 +1045,21 @@ async function runQueue() {
                     setTyping(job.tid, true);
                     await sleep(Math.min(2200, 500 + items[i].text.length * 35));
                 }
+                // 캐릭터가 보낸 사진
+                const pk = items[i].text.match(/§P(\d+)§/);
+                if (pk && job.pics?.[+pk[1]] && !isUser) {
+                    const pmsg = { id: uid(), sender: items[i].sender, text: '', pic: job.pics[+pk[1]], time: burstTime, read: isThreadVisible(job.tid) };
+                    if (job.origin !== null && job.origin !== undefined) pmsg.origin = job.origin;
+                    th.messages.push(pmsg);
+                    setTyping(job.tid, false);
+                    rerender();
+                    if (job.notify && !isThreadVisible(job.tid)) showBanner(job.tid, pmsg);
+                    generatePic(job.tid, pmsg.id);
+                    const rest = items[i].text.replace(/§P\d+§/g, '').trim();
+                    if (!rest) continue;
+                    items[i] = { ...items[i], text: rest, tr: String(items[i].tr || '').replace(/§P\d+§/g, '').trim() };
+                }
+                if (/§P\d+§/.test(items[i].text)) continue;
                 // 같은 장면을 다시 처리해도 중복으로 안 들어가게
                 const recent = th.messages.slice(-25);
                 const nt = normText(items[i].text);
@@ -1738,6 +1818,14 @@ function bindUI() {
 </div>`);
         requestAnimationFrame(() => $root.find('.ism-sheet').addClass('show'));
     });
+    $root.on('click', '[data-retry]', function () {
+        const id = this.dataset.retry;
+        const m = threadMessages(currentThread).find(x => x.id === id);
+        if (!m) return;
+        delete m.picFail; rerender();
+        if (picAvailable) generatePic(currentThread, id);
+        else checkPicPlugin().then(() => picAvailable ? generatePic(currentThread, id) : (m.picFail = true, rerender(), window.toastr?.error?.('사진 플러그인(imessage-img)이 연결 안 됐어요', 'iMessage')));
+    });
     $root.on('change', '.ism-file', function () {
         const f = this.files?.[0];
         this.value = '';
@@ -1914,9 +2002,9 @@ function openSheet(id) {
     $root.find('.ism-screen').append(`
 <div class="ism-sheet" data-id="${esc(id)}">
   <div class="ism-sheet-box">
-    <div class="ism-sheet-preview">${m.img ? '사진' : esc(m.text)}</div>
+    <div class="ism-sheet-preview">${m.img || m.pic ? '사진' : esc(m.text)}</div>
     ${lastRun && !ourGenerating ? '<button data-a="regen">답장 다시 받기</button>' : ''}
-    ${m.img ? '' : '<button data-a="copy">복사</button>'}
+    ${m.img || m.pic ? '' : '<button data-a="copy">복사</button>'}
     <button data-a="del" class="danger">삭제</button>
   </div>
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
@@ -2111,7 +2199,7 @@ function renderList() {
         if (typingThread === c.id) preview = '<i>입력 중…</i>';
         else if (last) {
             const who = c.type === 'group' && last.sender !== 'user' ? `${esc(threadName(last.sender))}: ` : '';
-            preview = who + (last.img ? '사진' : esc(last.text));
+            preview = who + (last.img || last.pic ? '사진' : esc(last.text));
         } else preview = `<span class="ism-dim">${c.type === 'npc' ? 'NPC · ' : ''}새로운 메시지</span>`;
         return `
 <div class="ism-lrow" data-id="${esc(c.id)}">
@@ -2171,7 +2259,7 @@ function renderThread() {
         const prev = msgs[i - 1];
         const startsRun = sepBefore || !prev || prev.sender !== m.sender;
         const side = m.sender === 'user' ? 'me' : 'them';
-        const isEmojiOnly = !m.img && /^(\p{Extended_Pictographic}|️|‍|\s){1,6}$/u.test(m.text) && m.text.trim().length <= 12;
+        const isEmojiOnly = !m.img && !m.pic && /^(\p{Extended_Pictographic}|️|‍|\s){1,6}$/u.test(m.text) && m.text.trim().length <= 12;
         const sender = side === 'them' ? contactById(m.sender) : null;
 
         if (isGroup && side === 'them' && startsRun) html += `<div class="ism-sender"><img src="${esc(sender?.avatar || '')}"><span>${esc(sender?.name || '?')}</span></div>`;
@@ -2180,6 +2268,10 @@ function renderThread() {
         if (m.img) {
             const ar = m.iw && m.ih ? ` style="aspect-ratio:${m.iw}/${m.ih}"` : '';
             html += `<div class="ism-bubble ism-photo"><img src="${esc(m.img)}"${ar} loading="lazy"></div></div>`;
+        } else if (m.pic) {
+            html += m.picFail
+                ? `<div class="ism-bubble ism-photo ism-pic-wait fail" data-retry="${esc(m.id)}"><span>사진을 불러오지 못함<br><u>다시 시도</u></span></div></div>`
+                : `<div class="ism-bubble ism-photo ism-pic-wait"><i class="ism-spin"></i></div></div>`;
         } else {
             html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${esc(m.text).replace(/\n/g, '<br>')}` +
                 (m.tr && !isEmojiOnly ? `<div class="ism-tr">${esc(m.tr)}</div>` : '') + `</div></div>`;
@@ -2239,7 +2331,7 @@ function showBanner(tid, msg) {
       <div class="ism-bn-body">
         <div class="ism-bn-top"><b>${esc(sender?.name)}</b><span>지금</span></div>
         ${isGroup ? `<div class="ism-bn-sub">${esc(tc.name)}</div>` : ''}
-        <div class="ism-bn-text">${esc(msg.text)}</div>
+        <div class="ism-bn-text">${msg.img || msg.pic ? '사진' : esc(msg.text)}</div>
       </div>`);
     $banner.removeClass('show');
     void $banner[0].offsetWidth;
@@ -2553,6 +2645,7 @@ jQuery(async () => {
     buildSettings();
     buildUI();
     addWandItem();
+    checkPicPlugin().then(resumePics);
 
     const c = ctx();
     const ev = c.eventSource;
@@ -2567,6 +2660,7 @@ jQuery(async () => {
         setTimeout(() => { const st = store(); const n = (ctx().chat || []).length; if (st) st.detectFrom = Math.max(0, n - 2); }, 30);
         setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); $('#ism_sumbox').empty(); }, 50);
         setTimeout(() => scanNpcs(), 3000); // 처음 여는 채팅이면 바로 인물 수집
+        setTimeout(resumePics, 500);
     });
     ev.on(T.GENERATION_STARTED, (type, opts, dryRun) => {
         if (dryRun || type === 'quiet') return;
