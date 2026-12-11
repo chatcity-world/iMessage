@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.11.1';
+const ISM_VERSION = '3.12.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -493,6 +493,7 @@ function lineForPrompt(m, tid) {
     const sender = m.sender === 'user' ? userName() : threadName(m.sender);
     const tc = contactById(tid);
     if (m.img || m.pic) m = { ...m, text: `[sent a photo${(m.cap || m.pic) ? ': ' + (m.cap || m.pic) : ''}]${m.text ? ' ' + m.text : ''}` };
+    if (m.reactions) m = { ...m, text: `${m.text} (reacted: ${Object.entries(m.reactions).map(([w, r]) => `${w === 'user' ? userName() : threadName(w)} ${reactText(r)}`).join(', ')})` };
     if (tc?.type === 'group') return `[${t}] ${sender} (in group chat "${tc.name}"): ${m.text}`;
     const other = m.sender === 'user' ? threadName(tid) : userName();
     return `[${t}] ${sender} → ${other}: ${m.text}`;
@@ -664,6 +665,7 @@ function buildQuietPrompt(tid, task) {
         ...HUMAN_RULES,
         TIME_RULE,
         ...langRules(tc?.type === 'group'),
+        `- Reactions: like on a real iPhone, a sender can also put a tapback reaction on ${user}'s LAST message as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[REACT: one of ❤️ 👍 👎 haha ‼️ ❓ 😂]. Use it sometimes instead of (or together with) a reply — e.g. a heart for something sweet, haha for a joke, ❓ for confusion. At most one per person.`,
         ...(picReady() ? [
             `- Photos: when it is natural (a selfie, what they're eating, where they are, something they want to show) or when ${user} asks for one, a sender can send a PHOTO as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: detailed English description for an image generator — who/what is in the photo, the person's appearance exactly as in their character card/profile (age, hair, eyes, face, build, clothes), the setting, lighting, phone-camera angle]. Keep it rare — most replies have no photo. Never describe a photo in words instead of sending it.`,
         ] : []),
@@ -1080,6 +1082,20 @@ async function runQueue() {
                 let prompt = buildQuietPrompt(job.tid, job.task);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw = String(await callQuiet(prompt, forceChIdFor(job.tid), photoData) || '');
+                // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
+                if (!job.fixedLines) {
+                    const tcx = contactById(job.tid);
+                    const lastMine = [...threadMessages(job.tid)].reverse().find(x => x.sender === 'user');
+                    raw = raw.replace(/^[ \t]*(?:([^:\n\[]{1,40}):[ \t]*)?\[REACT:\s*([^\]\n]{1,10})\][ \t]*$/gim, (all, nm, r) => {
+                        r = r.trim().toLowerCase() === 'haha' || /^(ha ?ha|하하|ㅋㅋ+)$/i.test(r.trim()) ? 'haha' : r.trim();
+                        if (!REACTIONS.includes(r) || !lastMine) return '';
+                        let who = null;
+                        if (tcx?.type === 'group') who = groupMembers(tcx).find(mm => nm && nameMatches(mm.name, nm.trim()))?.id;
+                        else who = tcx?.id;
+                        if (who) { setReaction(job.tid, lastMine.id, who, r, false); job.reacted = true; dlog('react', threadName(who), r); }
+                        return '';
+                    });
+                }
                 const pics = [];
                 if (!job.fixedLines) {
                     const en = settings().outputLang === 'en';
@@ -1139,6 +1155,7 @@ async function runQueue() {
             // 이야기에서 가져온 문장은 생성이 실패해도 원문 그대로 넣음
             if (job.fixedLines && !items.length) items = job.fixedLines.map(f => ({ sender: f.sender, text: f.text, tr: '', src: hash(normText(f.text)) }));
             const th = thread(job.tid);
+            if (job.reacted) { await persist(); rerender(); }
             if (!th || !items.length) { setTyping(job.tid, false); continue; }
             // 시간: 실제 사람처럼 흐르게. 같은 사람이 연달아 치면 몇 초, 다른 사람이 받아치면 10~40초 정도 흐름
             // (초 단위로 쌓다가 분이 넘어가면 시간이 바뀜 → 같은 분에 몰리기도, 1~2분씩 벌어지기도 함)
@@ -2008,6 +2025,21 @@ function bindUI() {
     $root.on('click', '.ism-backdrop, .ism-close, .ism-homebar', closePhone);
     $root.on('click', '.ism-back', () => setView('list'));
     // 말풍선 길게 누르기 메뉴
+    $root.on('click', '.ism-ctx-bg', () => closeContext());
+    $root.on('click', '.ism-ctx-bar [data-r]', function () {
+        const id = $root.find('.ism-ctx').data('id');
+        if (setReaction(currentThread, id, 'user', this.dataset.r)) { persist(); rerender(); }
+        closeContext();
+    });
+    $root.on('click', '.ism-ctx-menu [data-a]', function () {
+        const a = this.dataset.a;
+        const id = $root.find('.ism-ctx').data('id');
+        closeContext();
+        if (a === 'time') { setTimeout(() => openTimeSheet(id), 200); return; }
+        if (a === 'regen') regenerateLast();
+        else if (a === 'copy') { const m = threadMessages(currentThread).find(x => x.id === id); if (m) navigator.clipboard?.writeText(m.text).catch(() => {}); }
+        else if (a === 'del') deleteMessage(id, true);
+    });
     $root.on('click', '.ism-sheet [data-a]', function () {
         const a = this.dataset.a;
         const id = $root.find('.ism-sheet').data('id');
@@ -2187,7 +2219,7 @@ function bindUI() {
         $root.on('touchstart', sel, function () { const $t = $(this); pressTimer = setTimeout(() => fn($t), 600); });
         $root.on('touchend touchmove touchcancel', sel, () => clearTimeout(pressTimer));
     };
-    longPress('.ism-bubble', ($b) => openSheet($b.closest('.ism-row').data('id')));
+    longPress('.ism-bubble', ($b) => openContext($b.closest('.ism-row').data('id'), $b));
     longPress('.ism-lrow', ($r) => deleteThread($r.data('id')));
 
     // 런처: 탭 = 열기, 드래그 = 이동
@@ -2328,6 +2360,78 @@ function healLauncher() {
     delete s.launcherPos; delete s.launcherPosPC;
     save();
     applyLauncher();
+}
+
+/* ---------- 말풍선 꾹 누르기: 반응(탭백) + 메뉴 (iOS처럼) ---------- */
+const REACTIONS = ['❤️', '👍', '👎', 'haha', '‼️', '❓', '😂'];
+const reactLabel = r => r === 'haha' ? '<b class="ism-haha">하하</b>' : esc(r);
+const reactText = r => r === 'haha' ? '하하' : r;
+
+function setReaction(tid, id, who, r, toggle = true) {
+    const m = threadMessages(tid).find(x => x.id === id);
+    if (!m) return false;
+    m.reactions ||= {};
+    if (!r || (toggle && m.reactions[who] === r)) delete m.reactions[who];
+    else m.reactions[who] = r;
+    if (!Object.keys(m.reactions).length) delete m.reactions;
+    return true;
+}
+
+function reactionsHtml(m) {
+    const rs = m.reactions ? Object.entries(m.reactions) : [];
+    if (!rs.length) return '';
+    // 내 반응을 맨 앞(가장 위)에
+    rs.sort((a, b) => (a[0] === 'user' ? -1 : 0) - (b[0] === 'user' ? -1 : 0));
+    return `<span class="ism-tbs">${rs.slice(0, 3).map(([who, r], k) =>
+        `<span class="ism-tb${who === 'user' ? ' mine' : ''}" style="--k:${k}">${reactLabel(r)}<i></i><i></i></span>`).join('')}</span>`;
+}
+
+function closeContext() {
+    const $c = $root?.find('.ism-ctx');
+    if (!$c?.length) return;
+    $root.find('.ism-lift').removeClass('ism-lift');
+    $c.removeClass('show');
+    setTimeout(() => $c.remove(), 180);
+}
+
+function openContext(id, $bubble) {
+    if (!id || !currentThread) return;
+    const msgs = threadMessages(currentThread);
+    const idx = msgs.findIndex(m => m.id === id);
+    const m = msgs[idx];
+    if (!m) return;
+    closeContext();
+    let lastRun = m.sender !== 'user';
+    for (let i = idx + 1; i < msgs.length && lastRun; i++) if (msgs[i].sender === 'user') lastRun = false;
+    const mine = m.reactions?.user;
+    const isMe = m.sender === 'user';
+    const $screen = $root.find('.ism-screen');
+    const sr = $screen[0].getBoundingClientRect();
+    const br = $bubble[0].getBoundingClientRect();
+    const $c = $(`
+<div class="ism-ctx" data-id="${esc(id)}">
+  <div class="ism-ctx-bg"></div>
+  <div class="ism-ctx-bar">${REACTIONS.map(r => `<button data-r="${esc(r)}" class="${mine === r ? 'on' : ''}">${reactLabel(r)}</button>`).join('')}</div>
+  <div class="ism-ctx-menu">
+    ${lastRun && !ourGenerating ? '<button data-a="regen"><span>답장 다시 받기</span>' + SVG_REFRESH + '</button>' : ''}
+    ${m.img || m.pic ? '' : '<button data-a="copy"><span>복사</span><svg viewBox="0 0 24 24" width="20" height="20"><rect x="8" y="8" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button>'}
+    <button data-a="time"><span>시간 바꾸기</span><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
+    <button data-a="del" class="danger"><span>삭제</span>${SVG_TRASH}</button>
+  </div>
+</div>`);
+    $screen.append($c);
+    $bubble.closest('.ism-row').addClass('ism-lift');
+    // 위치: 반응 바는 말풍선 바로 위, 메뉴는 아래 (공간 없으면 위로)
+    const $bar = $c.find('.ism-ctx-bar'), $menu = $c.find('.ism-ctx-menu');
+    const H = sr.height, barH = 52, menuH = $menu.outerHeight() || 200;
+    let barTop = br.top - sr.top - barH - 8;
+    let menuTop = br.bottom - sr.top + 8;
+    if (menuTop + menuH > H - 16) menuTop = Math.max(16, barTop - menuH - 8);
+    barTop = Math.max(16, barTop);
+    const side = isMe ? { right: Math.max(8, sr.right - br.right) + 'px', left: 'auto' } : { left: Math.max(8, br.left - sr.left) + 'px', right: 'auto' };
+    $bar.css({ top: barTop + 'px', ...(isMe ? { right: '8px', left: 'auto' } : { left: '8px', right: 'auto' }) });
+    $menu.css({ top: menuTop + 'px', ...side });
+    requestAnimationFrame(() => $c.addClass('show'));
 }
 
 function openSheet(id) {
@@ -2725,18 +2829,19 @@ function renderThread() {
         const sender = side === 'them' ? contactById(m.sender) : null;
 
         if (isGroup && side === 'them' && startsRun) html += `<div class="ism-sender"><img src="${esc(sender?.avatar || '')}"><span>${esc(sender?.name || '?')}</span></div>`;
-        html += `<div class="ism-row ${side}${breaksAfter ? ' gap' : ''}${isGroup ? ' grp' : ''}${m.translating ? ' translating' : ''}" data-id="${esc(m.id)}" title="${esc(fmtClock(d))}">`;
+        const tb = reactionsHtml(m);
+        html += `<div class="ism-row ${side}${breaksAfter ? ' gap' : ''}${isGroup ? ' grp' : ''}${m.translating ? ' translating' : ''}${tb ? ' has-tb' : ''}" data-id="${esc(m.id)}" title="${esc(fmtClock(d))}">`;
         if (isGroup && side === 'them') html += '<span class="ism-mini"></span>';
         if (m.img) {
             const ar = m.iw && m.ih ? ` style="aspect-ratio:${m.iw}/${m.ih}"` : '';
-            html += `<div class="ism-bubble ism-photo"><img src="${esc(m.img)}"${ar} loading="lazy"></div></div>`;
+            html += `<div class="ism-bubble ism-photo"><img src="${esc(m.img)}"${ar} loading="lazy">${tb}</div></div>`;
         } else if (m.pic) {
             html += m.picFail
                 ? `<div class="ism-bubble ism-photo ism-pic-wait fail" data-retry="${esc(m.id)}"><span>사진을 불러오지 못함<br><u>다시 시도</u></span></div></div>`
                 : `<div class="ism-bubble ism-photo ism-pic-wait"><i class="ism-spin"></i></div></div>`;
         } else {
             html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${esc(m.text).replace(/\n/g, '<br>')}` +
-                (m.tr && !isEmojiOnly ? `<div class="ism-tr">${esc(m.tr)}</div>` : '') + `</div></div>`;
+                (m.tr && !isEmojiOnly ? `<div class="ism-tr">${esc(m.tr)}</div>` : '') + `${tb}</div></div>`;
         }
         // 시간 표시: 같은 사람이 같은 분에 보낸 묶음의 마지막 말풍선 아래 한 번
         const sameMinuteNext = next && next.sender === m.sender && next.time === m.time;
