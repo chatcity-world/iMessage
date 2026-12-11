@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.9.3';
+const ISM_VERSION = '3.9.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2222,7 +2222,7 @@ function applyLauncher() {
     const floating = s.openBtn !== 'input';
     // 테마 CSS가 숨겨도 보이게 !important로
     $launcher[0].style.setProperty('display', s.enabled && available() && floating ? 'block' : 'none', 'important');
-    $('#ism_inbtn').toggle(!!(s.enabled && available() && !floating));
+    document.getElementById('ism_inbtn')?.style.setProperty('display', s.enabled && available() && !floating ? 'flex' : 'none', 'important');
     const pc = !noFrame();
     document.documentElement.classList.toggle('ism-pc-launch', !(pc ? s.launcherPosPC : s.launcherPos) && floating && s.enabled && available());
     const v = window.visualViewport;
@@ -3061,12 +3061,27 @@ let inbtnAt = 0;
 
 /** 옆 확장 아이콘들과 같은 크기로 (슬랙 테마는 아이콘이 더 작음). 테마 CSS보다 우선하게 인라인 !important */
 function sizeInputIcon() {
-    const svg = document.querySelector('#ism_inbtn svg');
+    const btn = document.getElementById('ism_inbtn');
+    const svg = btn?.querySelector('svg');
     if (!svg) return;
-    const slack = document.body.classList.contains('slk-ui');
-    const px = slack ? 16 : 20;
+    // 옆 버튼(≡ · 지팡이)의 실제 아이콘 크기를 재서 맞춤 — 테마마다 다르므로
+    let px = 0;
+    for (const id of ['extensionsMenuButton', 'options_button']) {
+        const el = document.getElementById(id);
+        if (!el || !el.getClientRects().length) continue;
+        const b = getComputedStyle(el, '::before');
+        const h = parseFloat(b.height), w = parseFloat(b.width);
+        const fs = parseFloat(b.fontSize) || parseFloat(getComputedStyle(el).fontSize);
+        if (b.height !== 'auto' && h >= 10 && h <= 48) px = Math.max(w || 0, h);
+        else if (fs >= 10 && fs <= 48) px = fs;
+        if (px) break;
+    }
+    if (!px) px = 20;
+    px = Math.round(px * 0.92); // 꽉 찬 네모라 글리프보다 커 보여서 살짝 작게
     for (const k of ['width', 'height', 'min-width', 'min-height', 'max-width', 'max-height']) svg.style.setProperty(k, px + 'px', 'important');
     svg.style.setProperty('border-radius', Math.round(px * 0.225) + 'px', 'important');
+    svg.style.setProperty('display', 'block', 'important');
+    svg.style.setProperty('margin', '0', 'important');
 }
 setInterval(sizeInputIcon, 3000); // 테마를 바꿔도 맞춤
 
