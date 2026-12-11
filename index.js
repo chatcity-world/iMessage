@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.26.0';
+const ISM_VERSION = '3.27.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -251,6 +251,39 @@ function nameMatches(contactName, candidate) {
 }
 
 function peopleContacts() { return [...charContacts(), ...npcContacts()]; }
+
+/* 캐릭터 카드 하나에 여러 명이 있는 경우: 카드에 이름이 나오는 NPC = 카드 속 메인 캐릭터, 카드 자체 연락처는 목록에서 숨김 */
+function cardText(chId) {
+    const ch = ctx().characters?.[chId];
+    return ch ? [ch.description, ch.personality, ch.scenario, ch.first_mes].map(x => String(x || '')).join('\n') : '';
+}
+function nameInText(name, text) {
+    const first = String(name || '').trim().split(/\s+/)[0];
+    if (!first || first.length < 2) return false;
+    return new RegExp(`(^|[^\\p{L}])${reEsc(first)}($|[^\\p{L}])`, 'iu').test(text);
+}
+/** 카드 하나에 여러 명이 들어 있는 카드인가 (카드 속 인물 2명 이상 + 카드 이름이 한 사람 이름이 아님) */
+function isMultiCard(c) {
+    if (!c || c.type !== 'char') return false;
+    const t = cardText(c.chId);
+    const inCard = npcContacts().filter(n => nameInText(n.name, t));
+    if (inCard.length < 2) return false;
+    const nm = String(c.origName || c.name);
+    // 카드 이름에 여러 명 표시(&, 콤마, +, and, x, boys/kids 등)가 있으면 여러 명 카드
+    if (/[&,+/]|\band\b|\bx\b|boys|girls|kids|brothers|sisters|family|friends|crew|squad|team|club|들$/i.test(nm)) return true;
+    // 한 사람 카드는 자기 이름/{{char}}가 제일 많이 나옴. 카드 속 다른 인물 이름이 더 많이 나오면 여러 명 카드
+    const count = (w) => (t.match(new RegExp(`(^|[^\\p{L}])${reEsc(w)}($|[^\\p{L}])`, 'giu')) || []).length;
+    const self = (t.match(/\{\{char\}\}/gi) || []).length + count(nm.trim().split(/\s+/)[0]);
+    const top = Math.max(...inCard.map(n => count(String(n.name).trim().split(/\s+/)[0])));
+    return self < top;
+}
+/** 이 NPC가 여러 명 카드 안에 나오는 인물(= 메인 캐릭터)인가 */
+function isCardPerson(npc) {
+    if (!npc || npc.type !== 'npc') return false;
+    return charContacts().some(c => isMultiCard(c) && nameInText(npc.name, cardText(c.chId)));
+}
+/** 메세지 앱 목록·새 메시지·선톡 후보에 보일 사람 */
+function visibleContacts() { return peopleContacts().filter(c => !isMultiCard(c)); }
 
 function contactById(id) {
     if (!id) return null;
@@ -680,14 +713,14 @@ function buildQuietPrompt(tid, task) {
             `Members: ${[user, ...names].join(', ')}. ${user} is the user — never write ${user}'s messages.`,
             ...members.map(m => m.type === 'char'
                 ? `- ${m.name}: the main character (character card).`
-                : `- ${m.name}: NPC in this story.${m.desc ? ' Profile: ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}`),
+                : `- ${m.name}: ${isCardPerson(m) ? 'a main character (in the character card)' : 'NPC in this story'}.${m.desc ? ' Profile: ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}`),
             ...HUMAN_RULES,
             timeContext(tid, now),
             ...crossContext(tid),
             'Group chat so far (oldest → newest):', history, '',
             `Task: ${task}`, '',
             'Rules:',
-            `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Not everyone replies; whoever naturally would. ${members.some(m => m.type === 'char') ? `Main character(s) ${members.filter(m => m.type === 'char').map(m => m.name).join(', ')} usually take part unless the story keeps them off the phone.` : ''}`,
+            `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Not everyone replies; whoever naturally would. ${members.some(m => m.type === 'char' || isCardPerson(m)) ? `Main character(s) ${members.filter(m => (m.type === 'char' && !isMultiCard(m)) || isCardPerson(m)).map(m => m.name).join(', ')} usually take part unless the story keeps them off the phone.` : ''}`,
             '- Real group-chat flow: people react to each other, interrupt, double-text — not a round-robin.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now, output ONLY [NO_REPLY].'] : []),
             ...common,
@@ -701,7 +734,7 @@ function buildQuietPrompt(tid, task) {
         );
         if (tc?.type === 'npc') {
             lines.push(
-                `${name} is an NPC (not the main character).${tc.desc ? ` Profile: ${tc.desc}` : ''}${tc.voice ? ` Voice: ${tc.voice}` : ''}`,
+                `${name} is ${isCardPerson(tc) ? 'one of the main characters (in the character card)' : 'an NPC (not the main character)'}.${tc.desc ? ` Profile: ${tc.desc}` : ''}${tc.voice ? ` Voice: ${tc.voice}` : ''}`,
             );
         }
         lines.push(...HUMAN_RULES);
@@ -1682,7 +1715,7 @@ async function maybeInitiate(reason) {
     if (Date.now() - (st.autoAt || 0) < gap) return;
     if (reason === 'texting' && Math.random() < 0.5) return; // 너무 자주 안 오게
     // 지금 보고 있는 방도 후보 (단톡은 내가 조용해도 멤버끼리 이어서 떠듦)
-    const cands = [...peopleContacts(), ...groupThreads()];
+    const cands = [...visibleContacts(), ...groupThreads()];
     const openTid = phoneOpen && view === 'thread' ? currentThread : null;
     if (!cands.length) return;
     autoBusy = true;
@@ -1866,9 +1899,10 @@ function pickSender(text, pos, msg) {
     if (best) return best;
     if (!msg.is_user) {
         const author = people.find(p => p.name === msg.name);
-        if (author) return author;
+        if (author && !isMultiCard(author)) return author;
     }
-    return mainContact();
+    // 여러 명 들어 있는 카드면 카드 자체로 보내지 않음 (누가 보냈는지 모름)
+    return isMultiCard(mainContact()) ? null : mainContact();
 }
 
 async function checkMainChat(atIndex) {
@@ -3334,7 +3368,7 @@ function renderList() {
     const now = displayNow();
     const st = store();
     const pins = pinnedIds();
-    const all = [...peopleContacts(), ...groupThreads()].map(c => {
+    const all = [...visibleContacts(), ...groupThreads()].map(c => {
         const msgs = st?.threads?.[c.id]?.messages || [];
         const last = msgs[msgs.length - 1];
         // 검색: 대화 이름 / 모든 문자(원문·번역)에서 찾고, 찾은 문자 중 가장 최근 것을 미리보기로
@@ -3431,7 +3465,7 @@ function deleteThreads(ids) {
 }
 
 function renderCompose() {
-    const people = peopleContacts();
+    const people = visibleContacts();
     $root.find('.ism-chips').html(composeSel.map(id => `<span class="ism-chip">${esc(threadName(id))}</span>`).join(''));
     $root.find('.ism-cgname').toggle(composeSel.length > 1);
     $root.find('.ism-cstart').prop('disabled', !composeSel.length).text(composeSel.length > 1 ? '그룹 만들기' : '시작');
