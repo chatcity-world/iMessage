@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.28.2';
+const ISM_VERSION = '3.28.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3840,6 +3840,7 @@ function renderCharSettings() {
   <div class="ism-npc-top">
     <div class="ism-npc-img ism-char-img" title="사진 변경"><img src="${esc(c.avatar)}"><span class="ism-npc-cam">사진</span></div>
     <input class="text_pole ism-char-name" placeholder="${esc(c.origName)}" value="${esc(settings().charNames?.[c.id.slice(5)] || '')}">
+    <span class="ism-main-badge">메인 캐릭터</span>
   </div>
   ${settings().charImages?.[c.id.slice(5)] ? '<div class="ism-npc-actions"><button type="button" class="ism-npc-btn ism-char-imgdel">원래 프사로</button></div>' : ''}
 </div>`).join(''));

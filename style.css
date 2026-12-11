@@ -1980,3 +1980,5 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-row.me .ism-tr { font-size: 12px !important; line-height: 16px !important; }
 #ism-root .ism-thread { overflow-anchor: none; }
 #ism-root .ism-vw-share svg { width: 22px; height: 22px; }
+/* 확장 탭: 메인 캐릭터 뱃지 (v3.28.3) */
+#ism-settings .ism-main-badge { flex: 0 0 auto; font-size: 11px; font-weight: 600; line-height: 1; padding: 5px 8px; border-radius: 999px; background: #0A84FF; color: #fff; white-space: nowrap; }
