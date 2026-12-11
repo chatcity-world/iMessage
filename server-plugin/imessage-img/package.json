@@ -1,6 +1,6 @@
 {
   "name": "imessage-img",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "iMessage 확장용 — Codex CLI(ChatGPT 로그인)로 캐릭터 사진 생성",
   "type": "module",
   "main": "index.js"
