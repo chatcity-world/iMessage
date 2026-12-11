@@ -2222,7 +2222,12 @@ function applyLauncher() {
     const floating = s.openBtn !== 'input';
     // 테마 CSS가 숨겨도 보이게 !important로
     $launcher[0].style.setProperty('display', s.enabled && available() && floating ? 'block' : 'none', 'important');
-    document.getElementById('ism_inbtn')?.style.setProperty('display', s.enabled && available() && !floating ? 'flex' : 'none', 'important');
+    const ib = document.getElementById('ism_inbtn');
+    if (ib) {
+        // 보일 땐 인라인 display를 지워서 테마 규칙(접힌 입력창에선 숨김 등)을 그대로 따름
+        if (s.enabled && available() && !floating) ib.style.removeProperty('display');
+        else ib.style.setProperty('display', 'none', 'important');
+    }
     const pc = !noFrame();
     document.documentElement.classList.toggle('ism-pc-launch', !(pc ? s.launcherPosPC : s.launcherPos) && floating && s.enabled && available());
     const v = window.visualViewport;
