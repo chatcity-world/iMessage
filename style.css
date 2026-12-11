@@ -1721,3 +1721,17 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-fmic svg rect, #ism-root .ism-fmic svg path { stroke-width: 1.5 !important; }
 #ism-root .ism-plus svg path { stroke-width: 1.7 !important; }
 #ism-root .ism-plus svg { width: 23px !important; height: 23px !important; }
+
+/* 검색바·새 메시지 버튼, 입력줄 뒤에 배경 없음 (목록/대화가 그대로 비쳐 보임) */
+#ism-root .ism-lbottom { background: none !important; }
+#ism-root .ism-inputbar {
+    position: absolute !important;
+    left: 0; right: 0; bottom: 0;
+    z-index: 4;
+    background: none !important;
+    pointer-events: none;
+}
+#ism-root .ism-inputbar > * { pointer-events: auto; }
+#ism-root .ism-thread { padding-bottom: 68px !important; }
+#ism-root.ism-noframe .ism-thread { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 66px) !important; }
+#ism-root.ism-noframe.ism-kb .ism-thread { padding-bottom: 66px !important; }
