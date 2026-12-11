@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.3';
+const ISM_VERSION = '3.31.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -582,7 +582,10 @@ function updateInjection(forceEmpty = false) {
         if (sections.length) {
             const nick = charContacts().filter(c => c.origName && c.name !== c.origName).map(c => `"${c.name}" = ${c.origName}`);
             const nickLine = nick.length ? `\n(Saved on ${userName()}'s phone under a different name: ${nick.join(', ')}.)` : '';
-            value = `[Text messages on ${userName()}'s phone (only conversations ${userName()} is part of). These happened in the story and everyone involved remembers them (most recent last in each conversation):${nickLine}\n${sections.join('\n\n')}]`;
+            // 폰에 저장된 이름(단톡방·연락처) — 스토리에서도 이 이름 그대로 쓰게
+            const names = [...new Set([...groupThreads().map(g => `group chat "${g.name}"`), ...visibleContacts().map(c => `"${c.name}"`)])];
+            const nameLine = names.length ? `\nNames saved on ${userName()}'s phone — whenever the story mentions these group chats or contacts, use exactly these names: ${names.join(', ')}.` : '';
+            value = `[Text messages on ${userName()}'s phone (only conversations ${userName()} is part of). These happened in the story and everyone involved remembers them (most recent last in each conversation):${nameLine}${nickLine}\n${sections.join('\n\n')}]`;
         }
     }
     try { c.setExtensionPrompt(INJECT_KEY, value, 1, +s.injectDepth || 2, false, 0); }
