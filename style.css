@@ -1965,3 +1965,13 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-lprev mark { background: rgba(255, 204, 0, .45); color: inherit; border-radius: 3px; padding: 0 1px; }
 #ism-root .ism-row.ism-found .ism-bubble { animation: ism-found 1.6s ease; }
 @keyframes ism-found { 0%, 60% { filter: brightness(.82); transform: scale(1.03); } 100% { filter: none; transform: none; } }
+/* 검색 중 (iOS): 마이크 → 지우기, 새 메시지 → 닫기 (v3.16.1) */
+#ism-root .ism-sclear, #ism-root .ism-scancel { display: none !important; }
+#ism-root .ism-sclear { border: 0 !important; background: none !important; padding: 0 !important; margin: 0 !important; width: 24px; height: 24px; align-items: center; justify-content: center; color: var(--ism-text) !important; flex: 0 0 auto; box-shadow: none !important; cursor: pointer; }
+#ism-root .ism-sclear svg { width: 21px; height: 21px; }
+#ism-root .ism-v-list.has-q .ism-sclear { display: inline-flex !important; }
+#ism-root .ism-v-list.searching .ism-mic { display: none !important; }
+#ism-root .ism-v-list.searching .ism-compose { display: none !important; }
+#ism-root .ism-v-list.searching .ism-scancel { display: inline-flex !important; margin-left: auto; }
+#ism-root .ism-scancel svg { width: 22px; height: 22px; }
+#ism-root .ism-search input::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
