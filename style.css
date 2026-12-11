@@ -1874,3 +1874,4 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-ctx-menu button + button { border-top: .5px solid var(--ism-line); }
 #ism-root .ism-ctx-menu button.danger { color: #FF3B30; }
 #ism-root .ism-ctx-menu button svg { width: 20px; height: 20px; flex: 0 0 auto; }
+#ism-root .ism-thread .ism-tbs { pointer-events: auto; cursor: pointer; }
