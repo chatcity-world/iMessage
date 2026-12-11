@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.3.1';
+const ISM_VERSION = '3.4.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -374,6 +374,15 @@ function parseTime(text) {
     return null;
 }
 
+/** 대사·문자(따옴표/백틱) 안의 시간과 '~까지/~에 보자/until 12' 같은 약속 시간은 빼고 */
+function narrationOnly(mes) {
+    return String(mes)
+        .replace(/`[^`\n]*`/g, ' ')
+        .replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』/g, ' ')
+        .replace(/\b(until|till|til|by|at|before|after|around|from|to)\s+\d{1,2}(:\d{2})?\s*(a\.?m\.?|p\.?m\.?)?/gi, ' ')
+        .replace(/\d{1,2}\s*(시|:)\s*(\d{1,2}\s*분?)?\s*(까지|에\s*(만나|보자|봐)|쯤에|부터)/g, ' ');
+}
+
 /** 메인 채팅에서 가장 최근의 날짜/시간을 찾음 */
 function detectStoryTime() {
     const chat = ctx().chat || [];
@@ -382,7 +391,7 @@ function detectStoryTime() {
     for (let i = chat.length - 1; i >= 0 && i >= chat.length - depth; i--) {
         const mes = chat[i]?.mes;
         if (!mes || chat[i].is_system) continue;
-        if (!time) time = parseTime(mes);
+        if (!time) time = parseTime(narrationOnly(mes));
         if (!date) date = parseDate(mes);
         if (!date?.y && date) {
             // 연도 없는 날짜면 더 이전 메시지에서 연도 찾기 계속
@@ -418,9 +427,18 @@ function storyNow() {
  * 새 문자 시각: 스토리 시간 기준, 과거로 가지 않게.
  * 스토리 시간이 안 흘렀으면 같은 사람이 이어 보낸 건 같은 분, 상대가 바뀌면 +1분.
  */
-function nextStamp(tid, sender) {
+function nextStamp(tid, sender, hint = null) {
     let t = storyNow();
-    const last = lastMessageTime();
+    let last = lastMessageTime();
+    if (hint) {
+        // 모델이 알려준 '지금 이야기 속 시각' 우선. 날짜는 기존 기준 유지
+        const tl = threadMessages(tid).map(m => fromStamp(m.time)).filter(Boolean).pop() || null;
+        const ref = tl || t;
+        let c = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), hint.h, hint.min);
+        if (tl && c < tl && tl - c > 6 * 3600 * 1000) c = new Date(c.getTime() + 24 * 3600 * 1000); // 자정 넘김
+        t = c;
+        last = tl; // 같은 방 안에서만 과거로 안 가게
+    }
     if (last && t <= last) {
         const msgs = tid ? threadMessages(tid) : [];
         const prev = msgs[msgs.length - 1];
@@ -565,6 +583,8 @@ const HUMAN_RULES = [
     '  * Never sound polished, balanced or "written". If a line reads like a caption or a greeting card, rewrite it lazier.',
 ];
 
+const TIME_RULE = '- Inside <sms>, the FIRST line must be [TIME: HH:MM] = the in-story clock time (24h) at the moment these texts are sent, worked out from the latest story (narration and what people say — e.g. "25 mins till noon" means 11:35). Times people merely mention or plan ("see you at 12", "class until 12:30") are NOT the current time. This line is not shown to anyone.';
+
 let currentJobNoReply = false;
 function job_allowsNoReply() { return currentJobNoReply; }
 
@@ -581,6 +601,7 @@ function buildQuietPrompt(tid, task) {
             en ? '- Keep each message as written (casual, lowercase, messy is fine — do NOT polish it), then on the SAME line add " ||| " and its Korean translation — the Korean translation must be FAITHFUL: same meaning, same length, nothing added or removed or explained (keep slang/nicknames/jargon as-is, e.g. rugby "locks" → "록"), and copy every emoji EXACTLY in the same place (never replace an emoji with ㅋㅋ/ㅠㅠ or drop it). Only the wording should feel like natural Korean texting (반말/존댓말은 관계대로, 번역투 금지). Format: <number>: <English> ||| <한국어>'
                 : '- Write each message in KOREAN (한국어). Format: <number>: <message>',
             '- Keep every number, in order. No names, no narration, no extra lines.',
+            TIME_RULE,
             '- OUTPUT FORMAT: output NOTHING except the numbered lines wrapped in <sms> and </sms>.',
             ']',
         ].join('\n');
@@ -597,6 +618,7 @@ function buildQuietPrompt(tid, task) {
         '- This is casual phone texting: short and natural. No narration, no actions, no *asterisks*, no quotation marks, no timestamps.',
         '- Emoji / slang only if it fits the person.',
         ...HUMAN_RULES,
+        TIME_RULE,
         ...langRules(tc?.type === 'group'),
         ...(picAvailable ? [
             `- Photos: when it is natural (a selfie, what they're eating, where they are, something they want to show) or when ${user} asks for one, a sender can send a PHOTO as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: detailed English description for an image generator — who/what is in the photo, the person's appearance exactly as in their character card/profile (age, hair, eyes, face, build, clothes), the setting, lighting, phone-camera angle]. Keep it rare — most replies have no photo. Never describe a photo in words instead of sending it.`,
@@ -985,6 +1007,11 @@ async function runQueue() {
                     if (pm) { photo.cap = pm[1].trim(); }
                     raw = raw.replace(/\[PHOTO:[^\]\n]*\]/gi, '');
                 }
+                job.timeHint = null;
+                const tm = raw.match(/\[TIME:\s*(\d{1,2})\s*[:：]\s*(\d{2})\s*\]/i);
+                if (tm && +tm[1] < 24 && +tm[2] < 60) job.timeHint = { h: +tm[1], min: +tm[2] };
+                raw = raw.replace(/\[TIME:[^\]\n]*\]/gi, '');
+                dlog('time hint', tm ? `${tm[1]}:${tm[2]}` : 'none');
                 const nr = raw.match(/\[(NO_REPLY|SEEN)\]/i);
                 const notMine = /\[NOT_FOR_USER\]/i.test(raw);
                 if (job.fixedLines) {
@@ -1031,7 +1058,7 @@ async function runQueue() {
             for (let i = 0; i < items.length; i++) {
                 const isUser = items[i].sender === 'user';
                 if (baseMs === null) {
-                    baseMs = fromStamp(nextStamp(job.tid, items[i].sender)).getTime();
+                    baseMs = fromStamp(nextStamp(job.tid, items[i].sender, job.timeHint)).getTime();
                     accSec = Math.floor(Math.random() * 20);
                 } else {
                     const len = items[i].text.length;
