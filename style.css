@@ -1776,3 +1776,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism_inbtn { display: flex; align-items: center; justify-content: center; cursor: pointer; }
 #ism_inbtn::before, #ism_inbtn::after { content: none !important; display: none !important; }
 #ism_inbtn svg.ism-appicon { width: 20px; height: 20px; display: block; filter: none !important; }
+
+/* 닫혀 있을 때는 앱의 어떤 부분도 눌리면 안 됨 (안 보이는 검색창·버튼이 메인 입력창 탭을 가로채던 문제) */
+#ism-root:not(.open),
+#ism-root:not(.open) * { pointer-events: none !important; }
