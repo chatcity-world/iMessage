@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.8.0';
+const ISM_VERSION = '3.8.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -55,7 +55,7 @@ const defaultSettings = {
     aliases: {},
     charNames: {},
     autoFirst: true, // 선톡 받기
-    openButton: 'input', // input(입력창 아이콘) | floating(떠 있는 버튼)
+    openBtn: 'floating', // floating(떠 있는 버튼) | input(입력창 아이콘)
 };
 
 const FIXED_SETTINGS = {
@@ -2183,7 +2183,7 @@ function applyLauncher() {
     if (!$launcher) return;
     const s = settings();
     const sz = 52;
-    const floating = s.openButton === 'floating';
+    const floating = s.openBtn !== 'input';
     $launcher.toggle(!!(s.enabled && available() && floating));
     $('#ism_inbtn').toggle(!!(s.enabled && available() && !floating));
     const pc = !noFrame();
@@ -2651,7 +2651,7 @@ function renderBadge() {
     $launcher?.find('.ism-badge').text(n > 99 ? '99+' : n).toggle(n > 0);
     $root?.find('.ism-back-badge').text(nOther || '').toggle(nOther > 0);
     $root?.find('.ism-back').toggleClass('has-badge', nOther > 0);
-    $('#ism_inbtn .ism-inbtn-badge').text(n > 99 ? '99+' : (n || '')).toggle(n > 0);
+    $('#ism_inbtn').attr('title', n ? `iMessage (${n})` : 'iMessage').toggleClass('ism-has-unread', n > 0);
 }
 
 /* -------------------------------------------------------------- banner */
@@ -2744,9 +2744,9 @@ function buildSettings() {
     <label>감지할 최근 메시지 수 <input type="number" data-k="scanDepth" class="text_pole" min="1" max="500"></label>
     <label class="checkbox_label"><input type="checkbox" data-k="autoFirst"> 선톡 받기 (캐릭터가 먼저 문자)</label>
     <label>열기 버튼
-      <select data-k="openButton" class="text_pole">
-        <option value="input">입력창 아이콘</option>
+      <select data-k="openBtn" class="text_pole">
         <option value="floating">떠 있는 버튼</option>
+        <option value="input">입력창 아이콘</option>
       </select></label>
 
     <div class="ism-sec">캐릭터 이름</div>
@@ -2964,13 +2964,16 @@ function updateTimePreview() {
 /* ------------------------------------------------------- wand menu item */
 
 /** 실리태번 입력창 옆 아이콘 버튼 (설정: 열기 버튼 = 입력창 아이콘일 때) */
+// 테마가 버튼을 옮기거나 다시 그려도 열리게: 문서 전체에서 받음
+$(document).on('click', '#ism_inbtn', (e) => { e.preventDefault(); e.stopPropagation(); openPhone(); });
+
 function addInputButton() {
     const make = () => {
         if ($('#ism_inbtn').length) return true;
         const $host = $('#leftSendForm').length ? $('#leftSendForm') : $('#rightSendForm');
         if (!$host.length) return false;
-        const $b = $(`<div id="ism_inbtn" class="fa-solid fa-comment interactable" tabindex="0" title="iMessage"><span class="ism-inbtn-badge"></span></div>`);
-        $b.on('click', (e) => { e.preventDefault(); e.stopPropagation(); openPhone(); });
+        // 다른 확장 버튼과 똑같은 모양(아이콘 클래스만 있는 div)으로 넣어서 테마가 같은 크기·위치로 맞춤
+        const $b = $(`<div id="ism_inbtn" class="fa-solid fa-comment-sms interactable" tabindex="0" title="iMessage"></div>`);
         $host.append($b);
         applyLauncher();
         renderBadge();
