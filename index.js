@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.17.1';
+const ISM_VERSION = '3.17.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1074,7 +1074,7 @@ function pendingPhoto(tid) {
     const msgs = threadMessages(tid);
     for (let i = msgs.length - 1; i >= 0; i--) {
         if (msgs[i].sender !== 'user') return null;
-        if (msgs[i].img) return msgs[i];
+        if (msgs[i].img) return msgs[i].noVision ? null : msgs[i];
     }
     return null;
 }
@@ -1147,7 +1147,18 @@ async function runQueue() {
                 if (photo) { try { photoData = await imageAsDataUrl(photo.img); } catch (e) { dlog('photo load fail', String(e?.message || e)); } }
                 let prompt = buildQuietPrompt(job.tid, job.task);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
-                let raw = String(await callQuiet(prompt, forceChIdFor(job.tid), photoData) || '');
+                let raw;
+                try {
+                    raw = String(await callQuiet(prompt, forceChIdFor(job.tid), photoData) || '');
+                } catch (e) {
+                    if (!photoData) throw e;
+                    // 연결된 API가 사진을 못 받음 (프록시가 이미지 거부 등) → 사진 빼고 다시. 이 사진은 다음부터 안 보냄
+                    dlog('photo rejected by API, retry without image', String(e?.message || e).slice(0, 100));
+                    photo.noVision = true;
+                    window.toastr?.warning?.('지금 연결된 API가 사진을 못 받아서 사진 없이 답장을 받아요. (Vertex/Google 등 이미지 되는 연결에서만 사진을 볼 수 있어요)', 'iMessage');
+                    photoData = null;
+                    raw = String(await callQuiet(buildQuietPrompt(job.tid, job.task), forceChIdFor(job.tid), null) || '');
+                }
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
                 if (!job.fixedLines) {
                     const tcx = contactById(job.tid);
