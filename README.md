@@ -46,7 +46,13 @@
 - 지금 {{user}}와 같은 장소에 **없는** 사람 중 자연스럽게 연락할 사람이 있으면 먼저 문자가 옴 (없으면 안 옴)
 
 ## 캐릭터가 사진 보내기 (선택)
-ChatGPT 계정으로 로그인한 **Codex CLI**의 이미지 생성(gpt-image)으로 캐릭터가 셀카·음식·풍경 사진을 보내요. API 키는 필요 없어요.
+아래 둘 중 하나가 있으면 캐릭터가 가끔 알아서 사진을 보내고, "사진 보내줘" 하면 보내요. 둘 다 있으면 Codex를 먼저 쓰고, 실패하면 이미지 생성 확장으로 넘어가요.
+
+**A. 실리태번 기본 '이미지 생성(Image Generation)' 확장** — 설치 필요 없음
+- 확장 탭 → 이미지 생성에서 소스(구글 Vertex/AI Studio, OpenAI, Pollinations, 로컬 SD 등)를 고르고 연결해 두면 끝
+- 사진은 그 확장 설정(소스·모델·크기)대로 만들어져요
+
+**B. Codex CLI (ChatGPT 계정, API 키 불필요)** — 서버 플러그인 설치
 1. 실리태번이 돌아가는 컴퓨터에 Codex CLI 설치·로그인: `npm i -g @openai/codex` → `codex login`
 2. 서버 플러그인 설치 (실리태번 폴더에서):
    ```
@@ -54,9 +60,9 @@ ChatGPT 계정으로 로그인한 **Codex CLI**의 이미지 생성(gpt-image)�
    curl -fsSLO https://raw.githubusercontent.com/chatcity-world/iMessage/main/server-plugin/imessage-img/index.js
    curl -fsSLO https://raw.githubusercontent.com/chatcity-world/iMessage/main/server-plugin/imessage-img/package.json
    ```
-3. 실리태번 `config.yaml`에서 `enableServerPlugins: true` 로 바꾸고 실리태번 재시작
+3. `config.yaml`에서 `enableServerPlugins: true` 로 바꾸고 실리태번 재시작
 
-플러그인이 연결되면 캐릭터가 가끔 알아서 사진을 보내고, "사진 보내줘" 하면 보내요. 사진 한 장에 30초~1분 정도 걸려요.
+사진 한 장에 수십 초 걸릴 수 있어요.
 
 ## 설치
 SillyTavern → Extensions → **Install extension** → 이 저장소 URL 입력
