@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.6.0';
+const ISM_VERSION = '3.6.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1735,7 +1735,7 @@ const SVG_WIFI = `<svg viewBox="0 0 16 12" width="16" height="11"><path d="M8 2.
 const SVG_BATTERY = `<svg viewBox="0 0 27 13" width="25" height="12"><rect x=".5" y=".5" width="22" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="9" rx="2"/><path d="M24 4.5v4c.8-.3 1.5-1.1 1.5-2s-.7-1.7-1.5-2z" opacity=".4"/></svg>`;
 const SVG_BACK = `<svg viewBox="0 0 12 21" width="12" height="21"><path d="M10.5 1.5 1.5 10.5l9 9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const SVG_SEND = `<svg viewBox="0 0 28 28" width="28" height="28"><circle cx="14" cy="14" r="14" class="ism-send-bg"/><path d="M14 20.5V8.2M8.8 13 14 7.8l5.2 5.2" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const SVG_PLUS = `<svg viewBox="0 0 32 32" width="32" height="32"><circle cx="16" cy="16" r="16" class="ism-plus-bg"/><path d="M16 9.5v13M9.5 16h13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+const SVG_PLUS = `<svg viewBox="0 0 24 24" width="24" height="24"><path d="M12 4.5v15M4.5 12h15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
 const SVG_REFRESH = `<svg viewBox="0 0 24 24" width="22" height="22"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const SVG_COMPOSE = `<svg viewBox="0 0 24 24" width="24" height="24"><path d="M19 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M17.6 3.4a2 2 0 0 1 2.9 2.9L12 14.8l-3.8 1 1-3.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
 const SVG_SEARCH = `<svg viewBox="0 0 16 16" width="15" height="15"><circle cx="6.8" cy="6.8" r="5.3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m10.8 10.8 4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`;
@@ -1849,6 +1849,7 @@ function buildUI() {
           <input class="ism-file" type="file" accept="image/*" hidden>
           <div class="ism-field">
             <textarea rows="1" placeholder="iMessage"></textarea>
+            <span class="ism-fmic">${SVG_MIC}</span>
             <button class="ism-send" title="보내기">${SVG_SEND}</button>
           </div>
         </div>
@@ -2461,9 +2462,8 @@ function renderList() {
             const who = c.type === 'group' && last.sender !== 'user' ? `${esc(threadName(last.sender))}: ` : '';
             preview = who + (last.img || last.pic ? '사진' : esc(last.text));
         } else preview = `<span class="ism-dim">${c.type === 'npc' ? 'NPC · ' : ''}새로운 메시지</span>`;
-        const right = listMode === 'pin'
-            ? `<button class="ism-pinbtn" data-pin="${esc(c.id)}">${SVG_PIN}</button>`
-            : `<span>${esc(previewTime(last ? fromStamp(last.time) : null, now))}${listMode === 'normal' ? ' ' + SVG_CHEV : ''}</span>`;
+        const right = `<span>${esc(previewTime(last ? fromStamp(last.time) : null, now))}${listMode !== 'select' ? ' ' + SVG_CHEV : ''}</span>` +
+            (listMode === 'pin' ? `<button class="ism-pinbtn" data-pin="${esc(c.id)}">${SVG_PIN}</button>` : '');
         return `
 <div class="ism-lrow${listSel.has(c.id) ? ' sel' : ''}" data-id="${esc(c.id)}">
   ${listMode === 'select' ? `<span class="ism-selbox">${SVG_CHECK}</span>` : ''}
@@ -2528,7 +2528,7 @@ function renderThread() {
     const isGroup = tc.type === 'group';
     const s = settings();
 
-    $root.find('.ism-hav').html(avatarHtml(tc, 50));
+    $root.find('.ism-hav').html(avatarHtml(tc, 60));
     $root.find('.ism-name span').text(isGroup ? `${tc.name} (${groupMembers(tc).length + 1})` : tc.name);
 
     const msgs = threadMessages(tid);

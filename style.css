@@ -1432,14 +1432,12 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-done { background: var(--ism-blue) !important; color: #fff !important; display: none; }
 #ism-root .ism-lhead-title { position: absolute; left: 50%; transform: translateX(-50%); font: 600 17px var(--ism-font); opacity: 0; transition: opacity .15s; pointer-events: none; }
 #ism-root .ism-v-list.scrolled .ism-lhead-title,
-#ism-root .ism-v-list[data-mode="select"] .ism-lhead-title,
-#ism-root .ism-v-list[data-mode="pin"] .ism-lhead-title { opacity: 1; }
+#ism-root .ism-v-list[data-mode="select"] .ism-lhead-title { opacity: 1; }
 #ism-root .ism-v-list[data-mode="select"] .ism-edit,
 #ism-root .ism-v-list[data-mode="pin"] .ism-edit { display: none; }
 #ism-root .ism-v-list[data-mode="select"] .ism-done,
 #ism-root .ism-v-list[data-mode="pin"] .ism-done { display: inline-flex; }
-#ism-root .ism-v-list[data-mode="select"] .ism-ltitle,
-#ism-root .ism-v-list[data-mode="pin"] .ism-ltitle { display: none; }
+#ism-root .ism-v-list[data-mode="select"] .ism-ltitle { display: none; }
 
 #ism-root .ism-ltitle { margin: 4px 20px 10px !important; font-size: 36px !important; line-height: 43px !important; font-weight: 800 !important; letter-spacing: -.2px; }
 
@@ -1477,7 +1475,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-lrow::after { left: 98px !important; }
 #ism-root .ism-lrow .ism-av, #ism-root .ism-lrow .ism-gav { flex: 0 0 auto; }
 #ism-root .ism-dot { left: 8px !important; }
-#ism-root .ism-ltop b { font-size: 17px !important; font-weight: 700 !important; }
+#ism-root .ism-ltop b { font-size: 17px !important; font-weight: 600 !important; }
 #ism-root .ism-ltop > span { display: inline-flex; align-items: center; gap: 8px; font-size: 15px; color: var(--ism-sub); white-space: nowrap; }
 #ism-root .ism-lprev { font-size: 15px !important; line-height: 20px !important; color: var(--ism-sub) !important; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal !important; }
 
@@ -1500,7 +1498,8 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-pin-name { font-size: 13px; color: var(--ism-text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ism-root .ism-pin-dot { position: absolute; left: -4px; top: 4px; width: 14px; height: 14px; border-radius: 50%; background: var(--ism-blue); border: 2px solid var(--ism-bg); }
 #ism-root .ism-unpin { position: absolute; left: -2px; top: -2px; width: 24px; height: 24px; border-radius: 50%; background: #8e8e93; color: #fff; font: 700 18px/22px var(--ism-font); text-align: center; border: 2px solid var(--ism-bg); }
-#ism-root .ism-pinbtn { width: 34px; height: 34px; border-radius: 50%; border: 0; background: #FFCC00; color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+#ism-root .ism-pinbtn { position: absolute !important; right: 16px; top: 50%; margin-top: -17px; width: 34px !important; height: 34px !important; border-radius: 50% !important; background: #FFCC00 !important; color: #fff !important; display: inline-flex !important; align-items: center; justify-content: center; cursor: pointer; }
+#ism-root .ism-v-list[data-mode="pin"] .ism-ltop > span { visibility: hidden; }
 #ism-root .ism-pinbtn svg { width: 19px; height: 19px; }
 
 /* 하단: 검색 + 새 메시지 (선택 모드: 읽음 + 삭제) */
@@ -1540,3 +1539,106 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-v-list[data-mode="select"] .ism-trash { display: inline-flex !important; }
 #ism-root .ism-v-list[data-mode="select"] .ism-trash { margin-left: auto; }
 #ism-root .ism-v-list[data-mode="pin"] .ism-lbottom { display: none; }
+
+
+/* =========================================================
+   대화 화면: iOS 26 메시지 앱 모양
+   ========================================================= */
+#ism-root .ism-v-thread { position: relative; }
+#ism-root .ism-header {
+    position: absolute !important;
+    left: 0; right: 0; top: 0;
+    z-index: 4;
+    display: flex !important;
+    justify-content: center;
+    padding: 8px 16px 14px !important;
+    background: linear-gradient(to bottom, var(--ism-bg) 0%, var(--ism-bg) 45%, transparent 100%) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    border: 0 !important;
+    pointer-events: none;
+}
+#ism-root.ism-noframe .ism-header { padding-top: calc(env(safe-area-inset-top, 0px) + 8px) !important; }
+#ism-root .ism-header > * { pointer-events: auto; }
+#ism-root .ism-thread { padding-top: 130px !important; padding-bottom: 8px !important; }
+#ism-root.ism-noframe .ism-thread { padding-top: calc(env(safe-area-inset-top, 0px) + 130px) !important; }
+
+/* 뒤로: 흰 알약 + 어두운 숫자 배지 */
+#ism-root .ism-back {
+    position: absolute !important;
+    left: 16px !important;
+    top: 12px !important;
+    height: 48px; box-sizing: border-box;
+    display: inline-flex !important; align-items: center; gap: 8px;
+    padding: 0 14px 0 16px !important;
+    border-radius: 24px !important;
+    background: var(--ism-chip) !important;
+    box-shadow: var(--ism-chip-shadow) !important;
+    color: var(--ism-text) !important;
+}
+#ism-root.ism-noframe .ism-back { top: calc(env(safe-area-inset-top, 0px) + 12px) !important; }
+#ism-root .ism-back svg { width: 11px; height: 19px; }
+#ism-root .ism-back svg path { stroke-width: 2.4; }
+#ism-root .ism-back-badge {
+    min-width: 30px !important; height: 26px !important; line-height: 26px !important;
+    padding: 0 9px !important; border-radius: 13px !important;
+    background: #1c1c1e !important; color: #fff !important;
+    font: 600 15px/26px var(--ism-font) !important;
+}
+#ism-root.ism-dark .ism-back-badge { background: #f2f2f7 !important; color: #000 !important; }
+
+/* 가운데: 프사 + 이름 알약 */
+#ism-root .ism-contact { gap: 0 !important; max-width: 64% !important; cursor: pointer; }
+#ism-root .ism-hav { position: relative; z-index: 1; }
+#ism-root .ism-header .ism-av { width: 60px !important; height: 60px !important; }
+#ism-root .ism-header .ism-gav { --s: 60px !important; }
+#ism-root .ism-name {
+    position: relative; z-index: 2;
+    margin-top: -6px !important;
+    padding: 9px 16px !important;
+    border-radius: 22px !important;
+    background: var(--ism-chip) !important;
+    box-shadow: var(--ism-chip-shadow) !important;
+    font: 600 17px/1.15 var(--ism-font) !important;
+    color: var(--ism-text) !important;
+    gap: 5px !important;
+}
+#ism-root .ism-name svg { width: 7px; height: 12px; color: var(--ism-sub) !important; }
+#ism-root .ism-header.compact { padding-bottom: 14px !important; }
+#ism-root .ism-header.compact .ism-av { width: 60px !important; height: 60px !important; }
+#ism-root .ism-header.compact .ism-gav { --s: 60px !important; width: auto !important; height: auto !important; }
+#ism-root .ism-header.compact .ism-name { font-size: 17px !important; }
+#ism-root .ism-header.compact .ism-back { top: 12px !important; }
+#ism-root.ism-noframe .ism-header.compact .ism-back { top: calc(env(safe-area-inset-top, 0px) + 12px) !important; }
+
+/* 입력: 흰 동그라미 + / 흰 알약 입력창(마이크, 글 쓰면 파란 보내기) */
+#ism-root .ism-inputbar {
+    align-items: flex-end !important;
+    gap: 10px !important;
+    padding: 8px 16px 12px !important;
+    background: linear-gradient(to top, var(--ism-bg) 60%, transparent) !important;
+}
+#ism-root.ism-noframe .ism-inputbar { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 8px) !important; }
+#ism-root.ism-noframe.ism-kb .ism-inputbar { padding-bottom: 8px !important; }
+#ism-root .ism-plus {
+    width: 48px !important; height: 48px !important; margin: 0 !important;
+    border-radius: 50% !important;
+    display: inline-flex !important; align-items: center; justify-content: center;
+    background: var(--ism-chip) !important;
+    box-shadow: var(--ism-chip-shadow) !important;
+    color: var(--ism-text) !important;
+}
+#ism-root .ism-field {
+    min-height: 48px !important;
+    border: 0 !important;
+    border-radius: 24px !important;
+    padding: 0 6px 0 18px !important;
+    background: var(--ism-chip) !important;
+    box-shadow: var(--ism-chip-shadow) !important;
+    align-items: flex-end !important;
+}
+#ism-root .ism-field textarea { padding: 13px 0 !important; min-height: 48px !important; line-height: 22px !important; }
+#ism-root .ism-fmic { display: inline-flex; align-items: center; height: 48px; padding: 0 8px; color: var(--ism-sub); flex: 0 0 auto; }
+#ism-root .ism-field.has-text .ism-fmic { display: none; }
+#ism-root .ism-send { margin: 0 0 7px 4px !important; }
+#ism-root .ism-send svg { width: 34px; height: 34px; }
