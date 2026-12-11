@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.30.1';
+const ISM_VERSION = '3.31.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -488,11 +488,13 @@ function displayNow() {
 
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
 
+/** 화면 시간 표시: 24시간제. 한출이면 한글, 영출이면 영어 */
+const isEnUI = () => settings().outputLang === 'en';
+const WD_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MON_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 function fmtClock(d) {
-    const h = d.getHours();
-    const ap = h < 12 ? '오전' : '오후';
-    const hh = h % 12 === 0 ? 12 : h % 12;
-    return `${ap} ${hh}:${pad(d.getMinutes())}`;
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 function sameDay(a, b) {
@@ -501,10 +503,15 @@ function sameDay(a, b) {
 
 function fmtSeparator(d, now) {
     const y = new Date(now); y.setDate(y.getDate() - 1);
-    if (sameDay(d, now)) return `<b>오늘</b> ${fmtClock(d)}`;
-    if (sameDay(d, y)) return `<b>어제</b> ${fmtClock(d)}`;
+    const en = isEnUI();
     const diff = (now - d) / 86400000;
-    if (diff > 0 && diff < 7) return `<b>${WD[d.getDay()]}요일</b> ${fmtClock(d)}`;
+    if (sameDay(d, now)) return `<b>${en ? 'Today' : '오늘'}</b> ${fmtClock(d)}`;
+    if (sameDay(d, y)) return `<b>${en ? 'Yesterday' : '어제'}</b> ${fmtClock(d)}`;
+    if (diff > 0 && diff < 7) return `<b>${en ? WD_EN[d.getDay()] : WD[d.getDay()] + '요일'}</b> ${fmtClock(d)}`;
+    if (en) {
+        const yr = d.getFullYear() !== now.getFullYear() ? ` ${d.getFullYear()}` : '';
+        return `<b>${WD_EN[d.getDay()].slice(0, 3)}, ${d.getDate()} ${MON_EN[d.getMonth()]}${yr}</b> ${fmtClock(d)}`;
+    }
     const yr = d.getFullYear() !== now.getFullYear() ? `${d.getFullYear()}년 ` : '';
     return `<b>${yr}${d.getMonth() + 1}월 ${d.getDate()}일 (${WD[d.getDay()]})</b> ${fmtClock(d)}`;
 }
@@ -3394,10 +3401,11 @@ function previewTime(d, now) {
     if (!d) return '';
     if (sameDay(d, now)) return fmtClock(d);
     const y = new Date(now); y.setDate(y.getDate() - 1);
-    if (sameDay(d, y)) return '어제';
+    const en = isEnUI();
+    if (sameDay(d, y)) return en ? 'Yesterday' : '어제';
     const diff = (now - d) / 86400000;
-    if (diff > 0 && diff < 7) return `${WD[d.getDay()]}요일`;
-    return `${String(d.getFullYear()).slice(2)}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+    if (diff > 0 && diff < 7) return en ? WD_EN[d.getDay()] : `${WD[d.getDay()]}요일`;
+    return en ? `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${String(d.getFullYear()).slice(2)}` : `${String(d.getFullYear()).slice(2)}. ${d.getMonth() + 1}. ${d.getDate()}.`;
 }
 
 let listMode = 'normal'; // normal | select | pin
@@ -3596,7 +3604,7 @@ function renderThread() {
             const tth = store()?.threads?.[tid];
             const seen = tth?.seenAt && tth.seenId === m.id ? fromStamp(tth.seenAt) : null;
             const readAt = rt || seen;
-            if (!isGroup) html += `<div class="ism-receipt">${repliedAfter || readAt ? `<b>읽음</b> ${readAt ? fmtClock(readAt) : ''}` : `전송됨 ${fmtClock(d)}`}</div>`;
+            if (!isGroup) html += `<div class="ism-receipt">${repliedAfter || readAt ? `<b>${isEnUI() ? 'Read' : '읽음'}</b> ${readAt ? fmtClock(readAt) : ''}` : `${isEnUI() ? 'Delivered' : '전송됨'} ${fmtClock(d)}`}</div>`;
             else html += `<div class="ism-msgtime me">${fmtClock(d)}</div>`;
         } else if (!sameMinuteNext) {
             html += `<div class="ism-msgtime ${side}${isGroup && side === 'them' ? ' grp' : ''}">${fmtClock(d)}</div>`;
