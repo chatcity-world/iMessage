@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.15.2';
+const ISM_VERSION = '3.15.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -671,7 +671,7 @@ function buildQuietPrompt(tid, task) {
         ...langRules(tc?.type === 'group'),
         `- Reactions: like on a real iPhone, a sender can also put a tapback reaction on ${user}'s LAST message as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[REACT: haha or one emoji, e.g. ❤️ 👍 👎 ‼️ ❓ 😂 🤣 😭 😋 🔥 🔫]. Use it sometimes instead of (or together with) a reply — e.g. a heart for something sweet, haha for a joke, ❓ for confusion. At most one per person.`,
         ...(picReady() ? [
-            `- Photos: when it is natural (a selfie, what they're eating, where they are, something they want to show) or when ${user} asks for one, a sender can send a PHOTO as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: detailed English description for an image generator — who/what is in the photo, the person's appearance exactly as in their character card/profile (age, hair, eyes, face, build, clothes), the setting, lighting, phone-camera angle]. Keep it rare — most replies have no photo. Never describe a photo in words instead of sending it.`,
+            `- Photos: when it is natural (a selfie, what they're eating, where they are, something they want to show) or when ${user} asks for one, a sender can send a PHOTO as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | detailed English description for an image generator], where WHO = the names of the people visible in the photo (comma-separated, e.g. "Mia" or "Mia, ${user}") or "none" if no person is in it (food, a place, an object, a pet, a screenshot). The description: what is in the photo, any visible person's appearance exactly as in their character card/profile (age, hair, eyes, face, build, clothes), the setting, lighting, phone-camera angle. Keep it rare — most replies have no photo. Never describe a photo in words instead of sending it.`,
         ] : []),
         s.extraInstruction ? `- ${s.extraInstruction}` : '',
     ];
@@ -963,19 +963,37 @@ async function refImage(src) {
     try { return cv.toDataURL('image/jpeg', 0.85); } catch { return null; }
 }
 
-/** 사진 속 인물 외모 참고용 프사: 보낸 사람 + 설명에 이름이 나오는 사람(나 포함) */
+/** 사진 속 인물 외모 참고용 프사: 사진에 나오는 사람만 (음식·풍경·물건 사진엔 안 붙임)
+ *  모델이 [PIC: Mia, 나 | 설명] 처럼 사진 속 사람을 적어줌. "none"이면 레퍼런스 없음 */
 async function picRefs(tid, senderId, desc) {
-    const people = [];
-    const sc = contactById(senderId);
-    if (sc) people.push({ name: sc.name, src: sc.avatar });
-    const d = String(desc || '').toLowerCase();
     const tc = contactById(tid);
-    const others = tc?.type === 'group' ? groupMembers(tc) : [];
-    for (const o of others) if (o.id !== senderId && o.name && d.includes(String(o.name).toLowerCase())) people.push({ name: o.name, src: o.avatar });
+    const sc = contactById(senderId);
     const un = userName();
-    if (un && d.includes(un.toLowerCase())) people.push({ name: un, src: userAvatarUrl() });
+    const pool = [];
+    if (sc) pool.push({ name: sc.name, src: sc.avatar });
+    if (tc?.type === 'group') {
+        for (const o of groupMembers(tc)) if (o.id !== senderId && o.name) pool.push({ name: o.name, src: o.avatar });
+    } else if (tc && tc.id !== senderId) pool.push({ name: tc.name, src: tc.avatar });
+    pool.push({ name: un, src: userAvatarUrl() });
+    const raw = String(desc || '');
+    const who = raw.match(/^\s*([^|]{1,120})\|/);
+    let people;
+    if (who) {
+        const w = who[1].trim().toLowerCase();
+        if (/^(none|no one|nobody|-|없음)$/.test(w)) return [];
+        const names = w.split(/\s*[,&/]\s*|\s+and\s+/).filter(Boolean);
+        people = pool.filter(pp => names.some(n => n === String(pp.name).toLowerCase() || (n === 'me' && pp.name === sc?.name) || String(pp.name).toLowerCase().split(/\s+/)[0] === n.split(/\s+/)[0]));
+    } else {
+        // 옛 형식: 이름이 나오거나 셀카/사람 묘사가 있으면 보낸 사람 포함
+        const d = raw.toLowerCase();
+        people = pool.filter(pp => pp.name && d.includes(String(pp.name).toLowerCase()));
+        if (!people.length && sc && /\b(selfie|mirror|face|wearing|portrait|him|her|he|she|man|woman|guy|girl|boy|person|smiling|posing)\b/.test(d)) people = [pool[0]];
+    }
+    const seen = new Set();
     const out = [];
-    for (const pp of people.slice(0, 3)) {
+    for (const pp of people) {
+        if (seen.has(pp.name) || out.length >= 3) continue;
+        seen.add(pp.name);
         const data = await refImage(pp.src);
         if (data) out.push({ name: pp.name, data });
     }
@@ -1021,15 +1039,15 @@ async function generatePic(tid, id) {
             let refs = [];
             try { refs = await picRefs(tid, m.sender, m.pic); } catch { /* ignore */ }
             dlog('pic refs', refs.map(r => r.name).join(', ') || 'none');
-            try { p = await picViaPlugin(m.pic, refs); } catch (e) { err = e; dlog('pic plugin fail', String(e?.message || e).slice(0, 150)); }
+            try { p = await picViaPlugin(String(m.pic).replace(/^\s*[^|]{1,120}\|\s*/, ''), refs); } catch (e) { err = e; dlog('pic plugin fail', String(e?.message || e).slice(0, 150)); }
         }
         if (!p && sdAvailable()) {
-            try { p = await picViaSd(m.pic); err = null; } catch (e) { err = e; dlog('pic sd fail', String(e?.message || e).slice(0, 150)); }
+            try { p = await picViaSd(String(m.pic).replace(/^\s*[^|]{1,120}\|\s*/, '')); err = null; } catch (e) { err = e; dlog('pic sd fail', String(e?.message || e).slice(0, 150)); }
         }
         if (!p) throw err || new Error('사진을 만들 수 있는 방법이 없어요');
         const m2 = find();
         if (!m2) return;
-        m2.img = p.src; m2.iw = p.w; m2.ih = p.h; m2.cap = m2.pic;
+        m2.img = p.src; m2.iw = p.w; m2.ih = p.h; m2.cap = String(m2.pic).replace(/^\s*[^|]{1,120}\|\s*/, '');
         delete m2.picFail;
         await persist();
         rerender();
