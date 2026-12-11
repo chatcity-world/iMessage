@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.5.1';
+const ISM_VERSION = '3.5.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1333,7 +1333,7 @@ async function maybeInitiate(reason) {
     if (autoBusy || !settings().enabled || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
     const st = store();
     if (!st) return;
-    const gap = (reason === 'texting' ? 6 : 10) * 60 * 1000;
+    const gap = (reason === 'texting' ? 4 : 10) * 60 * 1000;
     if (Date.now() - (st.autoAt || 0) < gap) return;
     if (reason === 'texting' && Math.random() < 0.5) return; // 너무 자주 안 오게
     const cands = [...peopleContacts(), ...groupThreads()].filter(c => !(reason === 'texting' && c.id === currentThread));
