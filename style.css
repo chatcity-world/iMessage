@@ -1941,3 +1941,23 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 /* 폰에서도 이모지 고르기 창: 아이폰 키보드처럼 (v3.13.5) */
 #ism-root .ism-ctx-grid { height: 44%; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 @media (hover: none) { #ism-root .ism-ctx-emojis button { height: 50px; font-size: 34px; } }
+
+/* 사진 전체화면 (iOS 메시지 사진 보기) v3.15.0 */
+#ism-root .ism-viewer { position: absolute; inset: 0; z-index: 60; overflow: hidden; touch-action: none; }
+#ism-root .ism-vw-bg { position: absolute; inset: 0; background: var(--ism-bg); opacity: 0; transition: opacity .22s, background-color .2s; }
+#ism-root .ism-viewer.show .ism-vw-bg { opacity: 1; }
+#ism-root .ism-viewer.dim .ism-vw-bg { background: #000; }
+#ism-root .ism-vw-stage { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+#ism-root .ism-vw-img { width: 100%; height: 100%; object-fit: contain; display: block; transition: transform .26s cubic-bezier(.3,.8,.3,1), opacity .22s; transform-origin: center; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#ism-root .ism-viewer.closing .ism-vw-img { opacity: 0; transform: scale(.92) !important; }
+#ism-root .ism-vw-top, #ism-root .ism-vw-bot { position: absolute; left: 0; right: 0; display: flex; align-items: center; padding: 0 16px; z-index: 2; transition: opacity .2s; opacity: 0; }
+#ism-root .ism-viewer.show .ism-vw-top, #ism-root .ism-viewer.show .ism-vw-bot { opacity: 1; }
+#ism-root .ism-viewer.dim .ism-vw-top, #ism-root .ism-viewer.dim .ism-vw-bot { opacity: 0 !important; pointer-events: none; }
+#ism-root .ism-vw-top { top: 0; padding-top: 54px; justify-content: space-between; }
+#ism-root.ism-noframe .ism-vw-top { padding-top: calc(env(safe-area-inset-top, 0px) + 8px); }
+#ism-root .ism-vw-bot { bottom: 0; padding-bottom: calc(18px + env(safe-area-inset-bottom)); justify-content: space-between; }
+#ism-root .ism-vw-title { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 16px; border-radius: 22px; background: var(--ism-chip); box-shadow: 0 2px 12px rgba(0,0,0,.08); max-width: 60%; }
+#ism-root .ism-vw-title b { font: 600 15px var(--ism-font); color: var(--ism-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+#ism-root .ism-vw-title span { font: 400 12px var(--ism-font); color: #8e8e93; white-space: nowrap; }
+#ism-root .ism-vw-sp { width: 48px; }
+#ism-root .ism-vw-del { color: var(--ism-text) !important; }

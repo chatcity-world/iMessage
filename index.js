@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.14.0';
+const ISM_VERSION = '3.15.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2071,6 +2071,9 @@ function bindUI() {
     $root.on('click', '.ism-back', () => setView('list'));
     // 말풍선 길게 누르기 메뉴
     $root.on('click', '.ism-ctx-bg', () => closeContext());
+    $root.on('click', '.ism-vw-back', () => closeViewer());
+    $root.on('click', '.ism-vw-share', function () { shareViewerImage($root.find('.ism-viewer').data('id')); });
+    $root.on('click', '.ism-vw-del', function () { const id = $root.find('.ism-viewer').data('id'); closeViewer(); setTimeout(() => deleteMessage(id, true), 230); });
     // 말풍선 모서리 반응 배지를 누르면 반응 고르기 다시 열기
     $root.on('click', '.ism-thread .ism-tbs', function (e) {
         e.stopPropagation();
@@ -2331,7 +2334,13 @@ function bindUI() {
         $root.on('touchstart', sel, function () { const $t = $(this); pressTimer = setTimeout(() => fn($t), 600); });
         $root.on('touchend touchmove touchcancel', sel, () => clearTimeout(pressTimer));
     };
-    longPress('.ism-bubble', ($b) => openContext($b.closest('.ism-row').data('id'), $b));
+    longPress('.ism-bubble', ($b) => { ctxOpenedAt = Date.now(); openContext($b.closest('.ism-row').data('id'), $b); });
+    // 사진 누르면 전체화면 (꾹 누르기 직후 클릭은 무시)
+    $root.on('click', '.ism-thread .ism-bubble.ism-photo img', function (e) {
+        if (Date.now() - ctxOpenedAt < 900) return;
+        if ($(e.target).closest('.ism-tbs').length) return;
+        openViewer($(this).closest('.ism-row').data('id'), this);
+    });
     longPress('.ism-lrow', ($r) => deleteThread($r.data('id')));
 
     // 런처: 탭 = 열기, 드래그 = 이동
@@ -2472,6 +2481,155 @@ function healLauncher() {
     delete s.launcherPos; delete s.launcherPosPC;
     save();
     applyLauncher();
+}
+
+
+/* ---------- 사진 전체화면 (iOS 메시지 사진 보기처럼) ---------- */
+let ctxOpenedAt = 0;
+const SVG_SHARE = '<svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 3.5v11M8 7.2l4-3.7 4 3.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M8.5 10.5H7a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6.5a2 2 0 0 0-2-2h-1.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+
+function openViewer(id, imgEl) {
+    const m = threadMessages(currentThread).find(x => x.id === id);
+    if (!m?.img) return;
+    $root.find('.ism-viewer').remove();
+    const who = m.sender === 'user' ? '나' : (contactById(m.sender)?.name || '');
+    const d = fromStamp(m.time);
+    const when = d ? fmtSeparator(d, displayNow()).replace(/<\/?b>/g, '') : '';
+    const $v = $(`
+<div class="ism-viewer">
+  <div class="ism-vw-bg"></div>
+  <div class="ism-vw-stage"><img class="ism-vw-img" src="${esc(m.img)}" draggable="false"></div>
+  <div class="ism-vw-top">
+    <button class="ism-circle ism-vw-back" aria-label="닫기"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 4.5L7.5 12l7.5 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <div class="ism-vw-title"><b>${esc(who)}</b><span>${esc(when)}</span></div>
+    <span class="ism-vw-sp"></span>
+  </div>
+  <div class="ism-vw-bot">
+    <button class="ism-circle ism-vw-share" aria-label="공유">${SVG_SHARE}</button>
+    <button class="ism-circle ism-vw-del" aria-label="삭제">${SVG_TRASH}</button>
+  </div>
+</div>`);
+    $v.data('id', id);
+    $root.find('.ism-screen').append($v);
+    // 말풍선 자리에서 커지는 애니메이션
+    const img = $v.find('.ism-vw-img')[0];
+    const sr = $root.find('.ism-screen')[0].getBoundingClientRect();
+    if (imgEl) {
+        const r = imgEl.getBoundingClientRect();
+        const cx = r.left + r.width / 2 - (sr.left + sr.width / 2), cy = r.top + r.height / 2 - (sr.top + sr.height / 2);
+        const sc = Math.max(.1, r.width / Math.min(sr.width, (sr.width * (m.ih || 1)) / (m.iw || 1) > sr.height ? sr.height * (m.iw || 1) / (m.ih || 1) : sr.width));
+        img.style.transition = 'none';
+        img.style.transform = `translate(${cx}px, ${cy}px) scale(${sc})`;
+    }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+        $v.addClass('show');
+        img.style.transition = '';
+        img.style.transform = '';
+    }));
+    bindViewerGestures($v, img);
+}
+
+function closeViewer() {
+    const $v = $root?.find('.ism-viewer');
+    if (!$v?.length) return;
+    $v.removeClass('show').addClass('closing');
+    setTimeout(() => $v.remove(), 220);
+}
+
+function bindViewerGestures($v, img) {
+    let scale = 1, tx = 0, ty = 0;
+    let start = null, pinch = null, lastTap = 0, moved = false, swipeY = 0;
+    const apply = (anim) => {
+        img.style.transition = anim ? '' : 'none';
+        img.style.transform = `translate(${tx}px, ${ty + swipeY}px) scale(${scale})`;
+        if (scale === 1) $v.find('.ism-vw-bg').css('opacity', Math.max(0, 1 - Math.abs(swipeY) / 300));
+    };
+    const clamp = () => {
+        if (scale <= 1) { scale = 1; tx = 0; ty = 0; return; }
+        const w = img.clientWidth * (scale - 1) / 2, h = img.clientHeight * (scale - 1) / 2;
+        tx = Math.max(-w, Math.min(w, tx)); ty = Math.max(-h, Math.min(h, ty));
+    };
+    const dist = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    const stage = $v.find('.ism-vw-stage')[0];
+    stage.addEventListener('touchstart', (e) => {
+        moved = false;
+        if (e.touches.length === 2) { pinch = { d: dist(e.touches[0], e.touches[1]), s: scale }; start = null; return; }
+        const t = e.touches[0];
+        start = { x: t.clientX, y: t.clientY, tx, ty };
+    }, { passive: true });
+    stage.addEventListener('touchmove', (e) => {
+        e.preventDefault();
+        if (pinch && e.touches.length === 2) {
+            scale = Math.max(1, Math.min(5, pinch.s * dist(e.touches[0], e.touches[1]) / pinch.d));
+            moved = true; apply(false); return;
+        }
+        if (!start || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const dx = t.clientX - start.x, dy = t.clientY - start.y;
+        if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+        if (scale > 1) { tx = start.tx + dx; ty = start.ty + dy; clamp(); }
+        else swipeY = dy;
+        apply(false);
+    }, { passive: false });
+    stage.addEventListener('touchend', (e) => {
+        if (pinch && e.touches.length < 2) { pinch = null; clamp(); apply(true); return; }
+        if (e.touches.length) return;
+        if (scale === 1 && Math.abs(swipeY) > 110) { closeViewer(); return; }
+        swipeY = 0; clamp(); apply(true);
+        $v.find('.ism-vw-bg').css('opacity', '');
+        if (moved) return;
+        const now = Date.now();
+        if (now - lastTap < 280) {
+            // 두 번 탭: 확대/원래대로
+            lastTap = 0;
+            clearTimeout($v.data('tapT'));
+            if (scale > 1) { scale = 1; tx = 0; ty = 0; }
+            else {
+                const r = img.getBoundingClientRect(), t = e.changedTouches[0];
+                scale = 2.5; tx = (r.left + r.width / 2 - t.clientX) * 1.5; ty = (r.top + r.height / 2 - t.clientY) * 1.5; clamp();
+            }
+            apply(true);
+        } else {
+            lastTap = now;
+            $v.data('tapT', setTimeout(() => $v.toggleClass('dim'), 280));
+        }
+    });
+    // PC: 클릭 = 메뉴 숨기기/보이기, 더블클릭 = 확대, 휠 = 확대/축소, 드래그 = 이동
+    let drag = null;
+    stage.addEventListener('mousedown', (e) => { drag = { x: e.clientX, y: e.clientY, tx, ty, m: false }; });
+    window.addEventListener('mousemove', (e) => {
+        if (!drag || !$v[0].isConnected) return;
+        const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+        if (Math.abs(dx) + Math.abs(dy) > 4) drag.m = true;
+        if (scale > 1 && drag.m) { tx = drag.tx + dx; ty = drag.ty + dy; clamp(); apply(false); }
+    });
+    window.addEventListener('mouseup', () => { if (drag && $v[0].isConnected) { const m = drag.m; drag = null; if (!m && !('ontouchstart' in window)) { clearTimeout($v.data('tapT')); $v.data('tapT', setTimeout(() => $v.toggleClass('dim'), 250)); } } });
+    stage.addEventListener('dblclick', (e) => {
+        clearTimeout($v.data('tapT'));
+        if (scale > 1) { scale = 1; tx = 0; ty = 0; }
+        else { const r = img.getBoundingClientRect(); scale = 2.5; tx = (r.left + r.width / 2 - e.clientX) * 1.5; ty = (r.top + r.height / 2 - e.clientY) * 1.5; clamp(); }
+        apply(true);
+    });
+    stage.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        scale = Math.max(1, Math.min(5, scale * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
+        clamp(); apply(false);
+    }, { passive: false });
+}
+
+async function shareViewerImage(id) {
+    const m = threadMessages(currentThread).find(x => x.id === id);
+    if (!m?.img) return;
+    try {
+        const b = await (await fetch(m.img)).blob();
+        const ext = (b.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
+        const f = new File([b], `imessage_${Date.now()}.${ext}`, { type: b.type || 'image/jpeg' });
+        if (navigator.canShare?.({ files: [f] })) { await navigator.share({ files: [f] }); return; }
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(b); a.download = f.name;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    } catch (e) { if (e?.name !== 'AbortError') window.toastr?.error?.('사진을 저장할 수 없어요', 'iMessage'); }
 }
 
 /* ---------- 말풍선 꾹 누르기: 반응(탭백) + 메뉴 (iOS처럼) ---------- */
