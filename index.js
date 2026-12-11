@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.13.2';
+const ISM_VERSION = '3.13.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2061,9 +2061,26 @@ function bindUI() {
             q.focus();
             return;
         }
+        // 폰: 아이폰처럼 누른 말풍선을 화면 위쪽으로 올리고, 키보드(이모지 키보드)는 아래에
+        const $lift = $c.find('.ism-ctx-lift'), $pick = $c.find('.ism-ctx-pick');
+        $c.data('orig', { lift: $lift.css('top'), pick: $pick.css('top') });
+        const liftTop = 150, oldTop = parseFloat($lift.css('top')) || 0;
+        $lift.css('top', liftTop + 'px');
+        $pick.css('top', Math.max(56, (parseFloat($pick.css('top')) || 0) - oldTop + liftTop) + 'px');
         const inp = $c.find('.ism-ctx-pick-in')[0];
         inp.value = '';
-        inp.focus();
+        try { inp.focus({ preventScroll: true }); } catch { inp.focus(); }
+    });
+    const exitPicking = () => {
+        const $c = $root.find('.ism-ctx');
+        if (!$c.hasClass('picking')) return;
+        const o = $c.data('orig');
+        if (o) { $c.find('.ism-ctx-lift').css('top', o.lift); $c.find('.ism-ctx-pick').css('top', o.pick); $c.removeData('orig'); }
+        $c.removeClass('picking pc');
+    };
+    // 키보드를 그냥 내리면 반응 바로 돌아감
+    $root.on('blur', '.ism-ctx-pick-in', function () {
+        setTimeout(() => { if (document.activeElement !== this) exitPicking(); }, 250);
     });
     $root.on('input', '.ism-ctx-q', function () {
         // 윈도우 Win+. / 맥 Ctrl+Cmd+Space 이모지 창으로 넣어도 바로 반응
@@ -2077,10 +2094,10 @@ function bindUI() {
     });
     $root.on('click', '.ism-ctx-emojis [data-e]', function () { pickReaction(this.dataset.e); });
     $root.on('click', '.ism-ctx-pick-x', function () {
-        const $c = $root.find('.ism-ctx').removeClass('picking pc');
-        $c.find('.ism-ctx-pick-in, .ism-ctx-q').trigger('blur');
+        exitPicking();
+        $root.find('.ism-ctx-pick-in, .ism-ctx-q').trigger('blur');
     });
-    $root.on('click', '.ism-ctx-pick', function (e) { if (!$(e.target).closest('.ism-ctx-pick-x').length) $root.find($root.find('.ism-ctx').hasClass('pc') ? '.ism-ctx-q' : '.ism-ctx-pick-in')[0]?.focus(); });
+    $root.on('click', '.ism-ctx-pick', function (e) { if (!$(e.target).closest('.ism-ctx-pick-x').length) $root.find($root.find('.ism-ctx').hasClass('pc') ? '.ism-ctx-q' : '.ism-ctx-pick-in')[0]?.focus({ preventScroll: true }); });
     $root.on('input', '.ism-ctx-pick-in', function () {
         const r = firstEmoji(this.value);
         if (!r) { this.value = ''; return; }
