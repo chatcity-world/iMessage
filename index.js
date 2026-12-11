@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.5.6';
+const ISM_VERSION = '3.6.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1739,6 +1739,12 @@ const SVG_PLUS = `<svg viewBox="0 0 32 32" width="32" height="32"><circle cx="16
 const SVG_REFRESH = `<svg viewBox="0 0 24 24" width="22" height="22"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const SVG_COMPOSE = `<svg viewBox="0 0 24 24" width="24" height="24"><path d="M19 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M17.6 3.4a2 2 0 0 1 2.9 2.9L12 14.8l-3.8 1 1-3.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
 const SVG_SEARCH = `<svg viewBox="0 0 16 16" width="15" height="15"><circle cx="6.8" cy="6.8" r="5.3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m10.8 10.8 4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`;
+const SVG_X = `<svg viewBox="0 0 24 24" width="22" height="22"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
+const SVG_MIC = `<svg viewBox="0 0 24 24" width="22" height="22"><rect x="8.5" y="3" width="7" height="12" rx="3.5" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>`;
+const SVG_TRASH = `<svg viewBox="0 0 24 24" width="24" height="24"><path d="M4 6.5h16M9.5 6.5V4.8c0-.7.6-1.3 1.3-1.3h2.4c.7 0 1.3.6 1.3 1.3v1.7M6.3 6.5l.9 12.6c.1 1 .9 1.9 2 1.9h5.6c1.1 0 1.9-.9 2-1.9l.9-12.6M10 10.5v7M14 10.5v7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const SVG_CHECKMARK = `<svg viewBox="0 0 24 24" width="26" height="26"><path d="m5 12.5 4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const SVG_SELECT = `<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m8 12.3 2.8 2.8L16.2 9.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const SVG_PIN = `<svg viewBox="0 0 24 24" width="24" height="24"><path d="M8.5 3.5h7M10 3.5v6L6.5 13.5h11L14 9.5v-6M12 13.5V21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const SVG_CHEV = `<svg viewBox="0 0 7 12" width="7" height="12"><path d="M1 1l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
 const SVG_CHECK = `<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="12" cy="12" r="11" class="ism-chk-bg"/><path d="m7 12.5 3.2 3.2L17 9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
@@ -1809,14 +1815,25 @@ function buildUI() {
 
       <section class="ism-view ism-v-list">
         <div class="ism-lhead">
-          <button class="ism-close ism-link">닫기</button>
+          <button class="ism-pill ism-edit">편집</button>
+          <button class="ism-circle ism-done" title="완료">${SVG_CHECKMARK}</button>
           <span class="ism-lhead-title">메시지</span>
-          <button class="ism-compose ism-link" title="새로운 메시지">${SVG_COMPOSE}</button>
+          <button class="ism-circle ism-close" title="닫기">${SVG_X}</button>
         </div>
         <div class="ism-lscroll">
           <h1 class="ism-ltitle">메시지</h1>
-          <label class="ism-search">${SVG_SEARCH}<input type="search" placeholder="검색"></label>
+          <div class="ism-pins"></div>
           <div class="ism-litems"></div>
+        </div>
+        <div class="ism-lbottom">
+          <label class="ism-search">${SVG_SEARCH}<input type="search" placeholder="검색"><span class="ism-mic">${SVG_MIC}</span></label>
+          <button class="ism-circle ism-compose" title="새로운 메시지">${SVG_COMPOSE}</button>
+          <button class="ism-pill ism-markread">읽음</button>
+          <button class="ism-circle ism-trash" title="삭제">${SVG_TRASH}</button>
+        </div>
+        <div class="ism-editmenu">
+          <button data-m="select">${SVG_SELECT}<span>메시지 선택</span></button>
+          <button data-m="pin">${SVG_PIN}<span>고정 편집</span></button>
         </div>
       </section>
 
@@ -1969,7 +1986,38 @@ function bindUI() {
     });
     $root.on('click', '.ism-compose', () => { composeSel = []; $root.find('.ism-cgname').val(''); setView('compose'); });
     $root.on('click', '.ism-ccancel', () => setView('list'));
-    $root.on('click', '.ism-lrow', function () { openThread($(this).data('id')); });
+    $root.on('click', '.ism-lrow', function (e) {
+        const id = $(this).data('id');
+        if (listMode === 'select') { listSel.has(id) ? listSel.delete(id) : listSel.add(id); renderList(); return; }
+        if (listMode === 'pin') { if (!$(e.target).closest('.ism-pinbtn').length) return; }
+        else return openThread(id);
+    });
+    $root.on('click', '.ism-pinbtn', function (e) {
+        e.stopPropagation();
+        const pins = pinnedIds();
+        const id = this.dataset.pin;
+        if (!pins.includes(id)) pins.push(id);
+        persist(); renderList();
+    });
+    $root.on('click', '.ism-pin', function (e) {
+        const id = $(this).data('id');
+        if (listMode === 'pin') {
+            const pins = pinnedIds();
+            const i = pins.indexOf(id);
+            if (i >= 0) pins.splice(i, 1);
+            persist(); renderList();
+            return;
+        }
+        if (listMode === 'normal') openThread(id);
+    });
+    $root.on('click', '.ism-edit', (e) => { e.stopPropagation(); $root.find('.ism-editmenu').toggleClass('show'); });
+    $root.on('click', '.ism-editmenu [data-m]', function () { setListMode(this.dataset.m); });
+    $root.on('click', '.ism-done', () => setListMode('normal'));
+    $root.on('click', '.ism-v-list', (e) => { if (!$(e.target).closest('.ism-editmenu, .ism-edit').length) $root.find('.ism-editmenu').removeClass('show'); });
+    $root.on('click', '.ism-markread', () => { markThreadsRead(listSel.size ? [...listSel] : Object.keys(store()?.threads || {})); setListMode('normal'); });
+    $root.on('click', '.ism-trash', () => deleteThreads([...listSel]));
+    // 위로 스크롤하면 큰 제목 대신 가운데 작은 제목
+    $root.find('.ism-lscroll').on('scroll', function () { $root.find('.ism-v-list').toggleClass('scrolled', this.scrollTop > 36); });
     $root.on('input', '.ism-search input', function () { searchQ = this.value.trim().toLowerCase(); renderList(); });
     let taps = 0, tapT = 0;
     $root.on('click', '.ism-ltitle', () => {
@@ -2355,23 +2403,56 @@ function previewTime(d, now) {
     return `${String(d.getFullYear()).slice(2)}. ${d.getMonth() + 1}. ${d.getDate()}.`;
 }
 
+let listMode = 'normal'; // normal | select | pin
+const listSel = new Set();
+
+function setListMode(m) {
+    listMode = m;
+    listSel.clear();
+    $root.find('.ism-v-list').attr('data-mode', m);
+    $root.find('.ism-editmenu').removeClass('show');
+    renderList();
+}
+
+function pinnedIds() {
+    const st = store();
+    if (!st) return [];
+    st.pins ||= [];
+    return st.pins;
+}
+
 function renderList() {
     const $l = $root.find('.ism-litems');
-    if (!available()) { $l.html('<div class="ism-empty">캐릭터 채팅을 열어주세요.</div>'); return; }
+    const $p = $root.find('.ism-pins');
+    $root.find('.ism-v-list').attr('data-mode', listMode);
+    if (!available()) { $p.empty(); $l.html('<div class="ism-empty">캐릭터 채팅을 열어주세요.</div>'); return; }
     const now = displayNow();
     const st = store();
-    const entries = [...peopleContacts(), ...groupThreads()].map(c => {
+    const pins = pinnedIds();
+    const all = [...peopleContacts(), ...groupThreads()].map(c => {
         const msgs = st?.threads?.[c.id]?.messages || [];
         const last = msgs[msgs.length - 1];
         return { c, last, unread: msgs.filter(m => m.sender !== 'user' && !m.read).length };
-    }).filter(e => !searchQ || e.c.name.toLowerCase().includes(searchQ) || (e.last?.text || '').toLowerCase().includes(searchQ));
+    });
+    // 지워진 대화 고정 정리
+    for (let i = pins.length - 1; i >= 0; i--) if (!all.some(e => e.c.id === pins[i])) pins.splice(i, 1);
 
+    const entries = all.filter(e => !searchQ || e.c.name.toLowerCase().includes(searchQ) || (e.last?.text || '').toLowerCase().includes(searchQ))
+        .filter(e => searchQ || listMode === 'select' || !pins.includes(e.c.id));
     entries.sort((a, b) => {
         if (a.last && b.last) return String(b.last.time).localeCompare(String(a.last.time));
         if (a.last) return -1;
         if (b.last) return 1;
         return 0;
     });
+
+    // 고정된 대화: 위쪽에 큰 프사로
+    const pinned = searchQ || listMode === 'select' ? [] : pins.map(id => all.find(e => e.c.id === id)).filter(Boolean);
+    $p.html(pinned.map(({ c, unread }) => `
+<div class="ism-pin" data-id="${esc(c.id)}">
+  <span class="ism-pin-av">${avatarHtml(c, 76)}${unread ? '<i class="ism-pin-dot"></i>' : ''}${listMode === 'pin' ? '<b class="ism-unpin">−</b>' : ''}</span>
+  <span class="ism-pin-name">${esc(c.name)}</span>
+</div>`).join(''));
 
     $l.html(entries.map(({ c, last, unread }) => {
         let preview = '';
@@ -2380,16 +2461,47 @@ function renderList() {
             const who = c.type === 'group' && last.sender !== 'user' ? `${esc(threadName(last.sender))}: ` : '';
             preview = who + (last.img || last.pic ? '사진' : esc(last.text));
         } else preview = `<span class="ism-dim">${c.type === 'npc' ? 'NPC · ' : ''}새로운 메시지</span>`;
+        const right = listMode === 'pin'
+            ? `<button class="ism-pinbtn" data-pin="${esc(c.id)}">${SVG_PIN}</button>`
+            : `<span>${esc(previewTime(last ? fromStamp(last.time) : null, now))}${listMode === 'normal' ? ' ' + SVG_CHEV : ''}</span>`;
         return `
-<div class="ism-lrow" data-id="${esc(c.id)}">
+<div class="ism-lrow${listSel.has(c.id) ? ' sel' : ''}" data-id="${esc(c.id)}">
+  ${listMode === 'select' ? `<span class="ism-selbox">${SVG_CHECK}</span>` : ''}
   <span class="ism-dot${unread ? ' on' : ''}"></span>
-  ${avatarHtml(c, 44)}
+  ${avatarHtml(c, 60)}
   <div class="ism-lbody">
-    <div class="ism-ltop"><b>${esc(c.name)}</b><span>${esc(previewTime(last ? fromStamp(last.time) : null, now))} ${SVG_CHEV}</span></div>
+    <div class="ism-ltop"><b>${esc(c.name)}</b>${right}</div>
     <div class="ism-lprev">${preview}</div>
   </div>
 </div>`;
     }).join('') || '<div class="ism-empty">결과 없음</div>');
+    $root.find('.ism-markread').text(listSel.size ? '읽음' : '모두 읽음');
+    $root.find('.ism-trash').prop('disabled', !listSel.size);
+}
+
+function markThreadsRead(ids) {
+    const st = store();
+    if (!st) return;
+    for (const id of ids) (st.threads[id]?.messages || []).forEach(m => { if (m.sender !== 'user') m.read = true; });
+    persist();
+    renderBadge();
+}
+
+function deleteThreads(ids) {
+    if (!ids.length) return;
+    const names = ids.map(id => contactById(id)?.name).filter(Boolean);
+    if (!confirm(`대화 ${ids.length}개를 삭제할까요?\n(${names.join(', ')})`)) return;
+    const st = store();
+    for (const id of ids) {
+        delete st.threads[id];
+        if (id.startsWith('grp:')) st.groups = st.groups.filter(g => 'grp:' + g.id !== id);
+        const pi = (st.pins || []).indexOf(id);
+        if (pi >= 0) st.pins.splice(pi, 1);
+    }
+    persist();
+    updateInjection();
+    setListMode('normal');
+    rerender();
 }
 
 function renderCompose() {
