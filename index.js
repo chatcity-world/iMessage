@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.29.0';
+const ISM_VERSION = '3.30.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -709,6 +709,7 @@ function buildQuietPrompt(tid, task) {
             ...members.map(m => m.type === 'char'
                 ? `- ${m.name}: character card.${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`
                 : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`),
+            ...(relOf(tid) ? [`Between the members right now: ${relOf(tid)}`] : []),
             ...HUMAN_RULES,
             timeContext(tid, now),
             ...crossContext(tid),
@@ -1299,12 +1300,13 @@ async function ensureRelations(tid) {
     const n = (c.chat || []).length;
     const tc = contactById(tid);
     const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
-    const need = people.filter(p => {
-        const r = st.rel[p.id];
-        return (!r || n - (r.at || 0) >= 20) && Date.now() - (relTried[p.id] || 0) > 10 * 60 * 1000;
-    });
-    if (!need.length) return;
+    const stale = (key) => { const r = st.rel[key]; return (!r || n - (r.at || 0) >= 20) && Date.now() - (relTried[key] || 0) > 10 * 60 * 1000; };
+    const need = people.filter(p => stale(p.id));
+    // 단톡: 멤버끼리 관계 (누가 누굴 좋아함, 싸움 등)
+    const needGroup = tc?.type === 'group' && people.length >= 2 && stale(tid);
+    if (!need.length && !needGroup) return;
     need.forEach(p => { relTried[p.id] = Date.now(); });
+    if (needGroup) relTried[tid] = Date.now();
     const user = userName();
     const cards = need.filter(p => p.type === 'char').map(p => { const ch = c.characters?.[p.chId]; return ch ? `[${p.name}]\n${String(ch.description || '').slice(0, 3000)}` : ''; }).filter(Boolean).join('\n\n');
     const story = (c.chat || []).filter(m => !m.is_system && m.mes).slice(-10).map(m => `${m.is_user ? user : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(-2000)}`).join('\n\n');
@@ -1313,7 +1315,8 @@ async function ensureRelations(tid) {
         'Recent story:', story, '',
         `For each person below, write ONE short line (max 15 words, English) describing their CURRENT relationship with ${user} as of the latest story: what they are to each other (e.g. dating, married, crush, situationship, best friends, siblings, rivals, enemies, coworkers, strangers) and the current mood/dynamic between them. Use the latest story; if it changed, describe how it is now.`,
         ...need.map(p => `- ${p.name}${st.rel[p.id]?.text ? ` (before: ${st.rel[p.id].text})` : ''}`),
-        'Output ONLY lines in the form "Name: relationship", one per person.',
+        needGroup ? `Also write ONE line starting with "GROUP:" (max 40 words) about how ${people.map(p => p.name).join(', ')} relate to EACH OTHER right now (not to ${user}) — who likes/has a crush on whom, couples, rivals, fights, grudges, siblings, inside jokes. Only what the card/story actually shows.${st.rel[tid]?.text ? ` (before: ${st.rel[tid].text})` : ''}` : '',
+        'Output ONLY lines in the form "Name: relationship", one per person' + (needGroup ? ', plus the GROUP: line.' : '.'),
     ].filter(Boolean).join('\n');
     try {
         const r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
@@ -1321,6 +1324,10 @@ async function ensureRelations(tid) {
         for (const p of need) {
             const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(p.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
             if (m && m[1].trim()) { st.rel[p.id] = { text: m[1].trim().slice(0, 160), at: n }; changed = true; dlog('relation', p.name, st.rel[p.id].text.slice(0, 60)); }
+        }
+        if (needGroup) {
+            const g = r.match(/^\s*[-*]?\s*\**GROUP\**\s*[:：]\s*(.+)$/im);
+            if (g && g[1].trim()) { st.rel[tid] = { text: g[1].trim().slice(0, 300), at: n }; changed = true; dlog('group relation', g[1].trim().slice(0, 60)); }
         }
         if (changed) await persist();
     } catch (e) { noteApiError(e); }
