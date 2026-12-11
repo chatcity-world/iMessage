@@ -1735,3 +1735,16 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-thread { padding-bottom: 68px !important; }
 #ism-root.ism-noframe .ism-thread { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 66px) !important; }
 #ism-root.ism-noframe.ism-kb .ism-thread { padding-bottom: 66px !important; }
+
+/* 검색창·새 메시지 아이콘: 실제 iOS 크기·굵기 */
+#ism-root .ism-lbottom .ism-search { padding: 0 16px 0 16px !important; gap: 8px !important; }
+#ism-root .ism-lbottom .ism-search > svg { width: 23px !important; height: 23px !important; color: var(--ism-text); }
+#ism-root .ism-lbottom .ism-search > svg circle,
+#ism-root .ism-lbottom .ism-search > svg path { stroke-width: 2.4 !important; }
+#ism-root .ism-mic svg { width: 23px !important; height: 23px !important; }
+#ism-root .ism-mic svg rect, #ism-root .ism-mic svg path { stroke-width: 2 !important; }
+#ism-root .ism-lbottom .ism-compose svg { width: 27px !important; height: 27px !important; }
+#ism-root .ism-lbottom .ism-compose svg path { stroke-width: 2.1 !important; }
+
+/* 대화 화면 이름 알약 조금 얇게 */
+#ism-root .ism-name { padding: 6px 15px !important; }
