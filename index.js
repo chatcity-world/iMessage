@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.6.7';
+const ISM_VERSION = '3.7.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -586,6 +586,34 @@ const HUMAN_RULES = [
 
 const TIME_RULE = '- TIME: Inside <sms>, the FIRST line must be [TIME: HH:MM] = the in-story clock time (24h) at the moment these texts are sent, worked out from the latest story (narration and what people say — e.g. "25 mins till noon" means 11:35). Times people merely mention or plan ("see you at 12", "class until 12:30") are NOT the current time. It can never be earlier than the last text already in the chat. This line is not shown to anyone.\n- EVERYTHING in the messages must match that [TIME] exactly: if it is 14:30, it is NOT 3pm yet and something "until 3:30" is still going on; if it is 12:10, noon has already passed. Never mention a clock time or "in X minutes" that contradicts [TIME].';
 
+/** 이 대화방 사람들이 같이 있는 다른 대화방(단톡↔개인톡)의 최근 문자 — 말이 서로 어긋나지 않게 */
+function threadPeople(tid) {
+    const tc = contactById(tid);
+    if (!tc) return [];
+    return tc.type === 'group' ? (tc.members || []) : [tc.id];
+}
+
+function crossContext(tid) {
+    const st = store();
+    if (!st) return [];
+    const mine = new Set(threadPeople(tid));
+    const lines = [];
+    for (const [oid, th] of Object.entries(st.threads)) {
+        if (oid === tid || !contactById(oid)) continue;
+        if (!threadPeople(oid).some(p => mine.has(p))) continue;
+        const tc = contactById(oid);
+        const label = tc.type === 'group' ? `group chat "${tc.name}"` : `private chat with ${tc.name}`;
+        for (const m of (th.messages || []).slice(-10)) lines.push({ t: String(m.time || ''), s: `(${label}) ${lineForPrompt(m, oid)}` });
+    }
+    if (!lines.length) return [];
+    lines.sort((a, b) => a.t.localeCompare(b.t));
+    return [
+        `Other recent chats on ${userName()}'s phone that involve the same people (oldest → newest). Everyone must stay CONSISTENT with what they said there — where they are, who they are with, what they are doing, what was agreed. Each person only knows the chats they are in:`,
+        lines.slice(-24).map(x => x.s).join('\n'),
+        '',
+    ];
+}
+
 /** 프롬프트용 시간 안내: 이 방 마지막 문자 시각 + 이야기 추정 시각 */
 function timeContext(tid, now) {
     const last = lastMessageTime();
@@ -644,6 +672,7 @@ function buildQuietPrompt(tid, task) {
                 ? `- ${m.name}: MAIN CHARACTER of this roleplay. Their personality, voice and history come from the character card and the story — they are a full, active member of this group chat.`
                 : `- ${m.name}: NPC in this story.${m.desc ? ' Profile: ' + m.desc : ''}`),
             timeContext(tid, now),
+            ...crossContext(tid),
             'Group chat so far (oldest → newest):', history, '',
             `Task: ${task}`, '',
             'Rules:',
@@ -672,6 +701,7 @@ function buildQuietPrompt(tid, task) {
         }
         lines.push(
             timeContext(tid, now),
+            ...crossContext(tid),
             `Text thread between ${name} and ${user} so far (oldest → newest):`, history, '',
             `Task: ${task}`, '',
             'Rules:',
