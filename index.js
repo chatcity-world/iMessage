@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.5.4';
+const ISM_VERSION = '3.5.5';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1869,10 +1869,16 @@ function buildUI() {
     rerender();
 }
 
+const drafts = {};
 function setView(v) {
     view = v;
     $root.find('.ism-screen').attr('data-view', v);
-    if (v === 'thread') forceBottom = true;
+    if (v === 'thread') {
+        forceBottom = true;
+        // 입력 중이던 글은 대화방별로 따로 보관
+        const ta = $root.find('textarea')[0];
+        if (ta && ta.value !== (drafts[currentThread] || '')) { ta.value = drafts[currentThread] || ''; $(ta).trigger('input'); }
+    }
     rerender();
     if (v === 'thread') setTimeout(() => scrollBottom(false), 20);
 }
@@ -1987,8 +1993,8 @@ function bindUI() {
         $ta[0].style.height = Math.min(110, $ta[0].scrollHeight) + 'px';
         $root.find('.ism-field').toggleClass('has-text', !!$ta.val().trim());
     };
-    const send = () => { const v = $ta.val(); $ta.val(''); resize(); if (currentThread) sendUserText(currentThread, v); };
-    $ta.on('input', resize);
+    const send = () => { const v = $ta.val(); $ta.val(''); if (currentThread) delete drafts[currentThread]; resize(); if (currentThread) sendUserText(currentThread, v); };
+    $ta.on('input', () => { if (currentThread && view === 'thread') drafts[currentThread] = $ta.val(); resize(); });
     const refreshCaret = () => {
         // iOS: 키보드가 올라오며 화면이 움직인 뒤 커서가 안 그려지는 버그 → 값을 살짝 바꿔 커서를 새로 그리게 함
         const el = $ta[0];
