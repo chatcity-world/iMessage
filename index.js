@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.12.4';
+const ISM_VERSION = '3.13.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -665,7 +665,7 @@ function buildQuietPrompt(tid, task) {
         ...HUMAN_RULES,
         TIME_RULE,
         ...langRules(tc?.type === 'group'),
-        `- Reactions: like on a real iPhone, a sender can also put a tapback reaction on ${user}'s LAST message as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[REACT: one of ❤️ 👍 👎 haha ‼️ ❓ 😂]. Use it sometimes instead of (or together with) a reply — e.g. a heart for something sweet, haha for a joke, ❓ for confusion. At most one per person.`,
+        `- Reactions: like on a real iPhone, a sender can also put a tapback reaction on ${user}'s LAST message as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[REACT: haha or one emoji, e.g. ❤️ 👍 👎 ‼️ ❓ 😂 🤣 😭 😋 🔥 🔫]. Use it sometimes instead of (or together with) a reply — e.g. a heart for something sweet, haha for a joke, ❓ for confusion. At most one per person.`,
         ...(picReady() ? [
             `- Photos: when it is natural (a selfie, what they're eating, where they are, something they want to show) or when ${user} asks for one, a sender can send a PHOTO as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: detailed English description for an image generator — who/what is in the photo, the person's appearance exactly as in their character card/profile (age, hair, eyes, face, build, clothes), the setting, lighting, phone-camera angle]. Keep it rare — most replies have no photo. Never describe a photo in words instead of sending it.`,
         ] : []),
@@ -1088,7 +1088,8 @@ async function runQueue() {
                     const lastMine = [...threadMessages(job.tid)].reverse().find(x => x.sender === 'user');
                     raw = raw.replace(/^[ \t]*(?:([^:\n\[]{1,40}):[ \t]*)?\[REACT:\s*([^\]\n]{1,10})\][ \t]*$/gim, (all, nm, r) => {
                         r = r.trim().toLowerCase() === 'haha' || /^(ha ?ha|하하|ㅋㅋ+)$/i.test(r.trim()) ? 'haha' : r.trim();
-                        if (!REACTIONS.includes(r) || !lastMine) return '';
+                        if (r !== 'haha') r = REACTIONS.includes(r) ? r : firstEmoji(r);
+                        if (!r || !lastMine) return '';
                         let who = null;
                         if (tcx?.type === 'group') who = groupMembers(tcx).find(mm => nm && nameMatches(mm.name, nm.trim()))?.id;
                         else who = tcx?.id;
@@ -2037,6 +2038,26 @@ function bindUI() {
         if (setReaction(currentThread, id, 'user', this.dataset.r)) { persist(); rerender(); }
         closeContext();
     });
+    // 다른 이모지: 키보드(이모지 키보드)로 아무 이모지나 입력 → 그걸로 반응
+    $root.on('click', '.ism-ctx-more', function () {
+        const $c = $root.find('.ism-ctx').addClass('picking');
+        const inp = $c.find('.ism-ctx-pick-in')[0];
+        inp.value = '';
+        inp.focus();
+    });
+    $root.on('click', '.ism-ctx-pick-x', function () {
+        const $c = $root.find('.ism-ctx').removeClass('picking');
+        $c.find('.ism-ctx-pick-in').trigger('blur');
+    });
+    $root.on('click', '.ism-ctx-pick', function (e) { if (!$(e.target).closest('.ism-ctx-pick-x').length) $(this).find('input')[0].focus(); });
+    $root.on('input', '.ism-ctx-pick-in', function () {
+        const r = firstEmoji(this.value);
+        if (!r) { this.value = ''; return; }
+        const id = $root.find('.ism-ctx').data('id');
+        this.blur();
+        if (setReaction(currentThread, id, 'user', r, false)) { persist(); rerender(); }
+        closeContext();
+    });
     $root.on('click', '.ism-ctx-menu [data-a]', function () {
         const a = this.dataset.a;
         const id = $root.find('.ism-ctx').data('id');
@@ -2369,9 +2390,17 @@ function healLauncher() {
 }
 
 /* ---------- 말풍선 꾹 누르기: 반응(탭백) + 메뉴 (iOS처럼) ---------- */
-const REACTIONS = ['❤️', '👍', '👎', 'haha', '‼️', '❓', '😂'];
-const reactLabel = r => r === 'haha' ? '<b class="ism-haha">하하</b>' : esc(r);
-const reactText = r => r === 'haha' ? '하하' : r;
+const REACTIONS = ['❤️', '👍', '👎', 'haha', '‼️', '❓', '😂', '🤣', '😭', '😋', '🔥', '🔫', '🥹', '😍', '🥺', '🙏', '💀', '👀', '😡', '🫶'];
+const reactLabel = r => r === 'haha' ? '<b class="ism-haha">haha</b>' : esc(r);
+const reactText = r => r;
+/** 입력값에서 첫 이모지 하나만 꺼냄 (아무 이모지나 반응으로 쓰기) */
+function firstEmoji(t) {
+    t = String(t || '').trim();
+    if (!t) return '';
+    const segs = typeof Intl !== 'undefined' && Intl.Segmenter ? [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(t)].map(x => x.segment) : Array.from(t);
+    return segs.find(g => /\p{Extended_Pictographic}|\p{Regional_Indicator}|[\u203C\u2049]/u.test(g)) || '';
+}
+const SVG_SMILEY = '<svg viewBox="0 0 24 24" width="28" height="28"><circle cx="12" cy="12" r="9.2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="9.6" r="1.25" fill="currentColor"/><circle cx="15" cy="9.6" r="1.25" fill="currentColor"/><path d="M7.4 13.2h9.2a4.6 4.6 0 0 1-9.2 0z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>';
 
 function setReaction(tid, id, who, r, toggle = true) {
     const m = threadMessages(tid).find(x => x.id === id);
@@ -2430,7 +2459,8 @@ function openContext(id, $bubble) {
 <div class="ism-ctx" data-id="${esc(id)}">
   <div class="ism-ctx-bg"></div>
   ${contactById(currentThread)?.type === 'group' ? reactorsHtml(m) : ''}
-  <div class="ism-ctx-bar">${REACTIONS.map(r => `<button data-r="${esc(r)}" class="${mine === r ? 'on' : ''}">${reactLabel(r)}</button>`).join('')}</div>
+  <div class="ism-ctx-bar"><div class="ism-ctx-scroll">${(mine && !REACTIONS.includes(mine) ? [mine, ...REACTIONS] : REACTIONS).map(r => `<button data-r="${esc(r)}" class="${mine === r ? 'on' : ''}">${reactLabel(r)}</button>`).join('')}</div><button class="ism-ctx-more" aria-label="다른 이모지">${SVG_SMILEY}</button></div>
+  <div class="ism-ctx-pick"><span class="ism-ctx-pick-face">${SVG_SMILEY}</span><button class="ism-ctx-pick-x" aria-label="닫기"><svg viewBox="0 0 24 24" width="14" height="14"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button><input class="ism-ctx-pick-in" type="text" enterkeyhint="done" autocomplete="off" autocorrect="off" spellcheck="false"><i></i><i></i></div>
   <div class="ism-ctx-menu">
     ${lastRun && !ourGenerating ? '<button data-a="regen"><span>답장 다시 받기</span>' + SVG_REFRESH + '</button>' : ''}
     ${m.img || m.pic ? '' : '<button data-a="copy"><span>복사</span><svg viewBox="0 0 24 24" width="20" height="20"><rect x="8" y="8" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button>'}
@@ -2458,6 +2488,9 @@ function openContext(id, $bubble) {
     barTop = Math.max(16, barTop);
     const side = isMe ? { right: Math.max(8, sr.right - br.right) + 'px', left: 'auto' } : { left: Math.max(8, br.left - sr.left) + 'px', right: 'auto' };
     $bar.css({ top: barTop + 'px', ...(isMe ? { right: '8px', left: 'auto' } : { left: '8px', right: 'auto' }) });
+    // 다른 이모지 고르기 말풍선: 누른 말풍선 위, 꼬리 반대쪽 모서리
+    const pickTop = Math.max(16, br.top - sr.top - 92);
+    $c.find('.ism-ctx-pick').css({ top: pickTop + 'px', ...(isMe ? { left: Math.max(8, br.left - sr.left - 20) + 'px' } : { left: Math.min(sr.width - 98, br.right - sr.left - 50) + 'px' }) });
     // 누가 반응했는지 목록: 반응 바 바로 위 (공간 없으면 메뉴 아래)
     const $who = $c.find('.ism-ctx-who');
     if ($who.length) {
