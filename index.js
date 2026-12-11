@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.7.1';
+const ISM_VERSION = '3.7.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -534,7 +534,9 @@ function updateInjection(forceEmpty = false) {
                 return parts.join('\n');
             });
         if (sections.length) {
-            value = `[Text messages on ${userName()}'s phone (only conversations ${userName()} is part of). These happened in the story and everyone involved remembers them (most recent last in each conversation):\n${sections.join('\n\n')}]`;
+            const nick = charContacts().filter(c => c.origName && c.name !== c.origName).map(c => `"${c.name}" = ${c.origName}`);
+            const nickLine = nick.length ? `\n(Saved on ${userName()}'s phone under a different name: ${nick.join(', ')}.)` : '';
+            value = `[Text messages on ${userName()}'s phone (only conversations ${userName()} is part of). These happened in the story and everyone involved remembers them (most recent last in each conversation):${nickLine}\n${sections.join('\n\n')}]`;
         }
     }
     try { c.setExtensionPrompt(INJECT_KEY, value, 1, +s.injectDepth || 2, false, 0); }
