@@ -1771,3 +1771,4 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root.ism-noframe.ism-kb .ism-thread { padding-bottom: 8px !important; }
 /* 떠 있는 버튼은 항상 보이는 크기·층 */
 #ism-launcher { visibility: visible !important; opacity: 1 !important; }
+#ism-root.ism-noframe .ism-phone { left: var(--ism-vl, 0px) !important; }
