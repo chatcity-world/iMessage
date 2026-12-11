@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.9.4';
+const ISM_VERSION = '3.10.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -54,12 +54,12 @@ const defaultSettings = {
     npcIgnored: [],
     aliases: {},
     charNames: {},
+    charImages: {}, // iMessage 안에서만 쓰는 캐릭터 사진
     autoFirst: true, // 선톡 받기
     openBtn: 'floating', // floating(떠 있는 버튼) | input(입력창 아이콘)
 };
 
 const FIXED_SETTINGS = {
-    enabled: true,
     autoDetect: true,
     detectUserMessages: true, // 캐릭터 메시지·내 메시지 둘 다 감지
     keywords: DEFAULT_KEYWORDS,
@@ -166,7 +166,8 @@ function charContacts() {
     const mk = (idx) => {
         const ch = c.characters[idx];
         const custom = settings().charNames?.[ch.avatar];
-        return { id: 'char:' + ch.avatar, type: 'char', name: custom || ch.name, origName: ch.name, avatar: thumbUrl(ch.avatar), chId: idx };
+        const img = settings().charImages?.[ch.avatar];
+        return { id: 'char:' + ch.avatar, type: 'char', name: custom || ch.name, origName: ch.name, avatar: img || thumbUrl(ch.avatar), origAvatar: thumbUrl(ch.avatar), chId: idx };
     };
     if (c.groupId) {
         const g = currentGroup();
@@ -2822,21 +2823,26 @@ function buildSettings() {
     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
   </div>
   <div class="inline-drawer-content">
-    <label>출력 언어
-      <select data-k="outputLang" class="text_pole">
-        <option value="ko">한출</option>
-        <option value="en">영출 (영어 + 한국어 번역)</option>
-      </select></label>
-    <label>글자 크기 <input type="number" data-k="fontSize" class="text_pole" min="12" max="26"> px</label>
-    <label>감지할 최근 메시지 수 <input type="number" data-k="scanDepth" class="text_pole" min="1" max="500"></label>
-    <label class="checkbox_label"><input type="checkbox" data-k="autoFirst"> 선톡 받기 (캐릭터가 먼저 문자)</label>
-    <label>열기 버튼
-      <select data-k="openBtn" class="text_pole">
-        <option value="floating">떠 있는 버튼</option>
-        <option value="input">입력창 아이콘</option>
-      </select></label>
+    <div class="ism-set-group">
+      <label class="ism-set-toggle"><span>iMessage 사용</span><input type="checkbox" data-k="enabled"></label>
+      <label class="ism-set-toggle"><span>선톡 받기 <small>캐릭터가 먼저 문자</small></span><input type="checkbox" data-k="autoFirst"></label>
+    </div>
+    <div class="ism-set-group">
+      <label class="ism-set-row"><span>출력 언어</span>
+        <select data-k="outputLang" class="text_pole">
+          <option value="ko">한출</option>
+          <option value="en">영출 (영어 + 한국어 번역)</option>
+        </select></label>
+      <label class="ism-set-row"><span>열기 버튼</span>
+        <select data-k="openBtn" class="text_pole">
+          <option value="floating">떠 있는 버튼</option>
+          <option value="input">입력창 아이콘</option>
+        </select></label>
+      <label class="ism-set-row"><span>글자 크기 (px)</span><input type="number" data-k="fontSize" class="text_pole" min="12" max="26"></label>
+      <label class="ism-set-row"><span>감지할 최근 메시지 수</span><input type="number" data-k="scanDepth" class="text_pole" min="1" max="500"></label>
+    </div>
 
-    <div class="ism-sec">캐릭터 이름</div>
+    <div class="ism-sec">캐릭터 <small>이름·사진은 iMessage 안에서만 바뀌어요</small></div>
     <div id="ism_chars"></div>
     <div class="ism-sec">NPC</div>
     <div id="ism_npcs"></div>
@@ -2860,7 +2866,9 @@ function buildSettings() {
         else if (this.type === 'number') s[k] = Number(this.value);
         else s[k] = this.value;
         save();
+        if (k === 'enabled' && !s[k]) closePhone();
         rerender();
+        applyLauncher();
         updateInjection();
         updateTimePreview();
     });
@@ -2910,15 +2918,22 @@ function buildSettings() {
         renderNpcSettings();
         $('#ism_npcs .ism-npc:last-child .ism-npc-name').trigger('focus');
     });
-    let imgTarget = null;
-    $('#ism_npcs').on('click', '.ism-npc-img', function () { imgTarget = $(this).closest('.ism-npc').data('id'); $('#ism_npcfile').val('').trigger('click'); });
+    let imgTarget = null, imgChar = null;
+    $('#ism_npcs').on('click', '.ism-npc-img', function () { imgChar = null; imgTarget = $(this).closest('.ism-npc').data('id'); $('#ism_npcfile').val('').trigger('click'); });
+    $('#ism_chars').on('click', '.ism-char-img', function () { imgTarget = null; imgChar = $(this).closest('.ism-npc').data('av'); $('#ism_npcfile').val('').trigger('click'); });
+    $('#ism_chars').on('click', '.ism-char-imgdel', function () {
+        const av = $(this).closest('.ism-npc').data('av');
+        if (s.charImages) delete s.charImages[av];
+        save(); renderNpcSettings(); rerender();
+    });
     $('#ism_npcfile').on('change', async function () {
         const f = this.files?.[0];
-        if (!f || !imgTarget) return;
+        if (!f || (!imgTarget && !imgChar)) return;
         try {
             const url = await readImage(f);
-            const n = s.npcs.find(x => x.id === imgTarget);
-            if (n) { n.image = url; save(); renderNpcSettings(); rerender(); }
+            if (imgChar) { s.charImages ||= {}; s.charImages[imgChar] = url; }
+            else { const n = s.npcs.find(x => x.id === imgTarget); if (n) n.image = url; }
+            save(); renderNpcSettings(); rerender();
         } catch (e) { window.toastr?.error?.('이미지를 읽을 수 없어요.', 'iMessage'); }
     });
     $('#ism_chars').on('input change', '.ism-char-name', function () {
@@ -2977,10 +2992,11 @@ function renderCharSettings() {
     $('#ism_chars').html(list.map(c => `
 <div class="ism-npc" data-av="${esc(c.id.slice(5))}">
   <div class="ism-npc-top">
-    <div class="ism-npc-img" style="cursor:default"><img src="${esc(c.avatar)}"></div>
+    <div class="ism-npc-img ism-char-img" title="사진 변경"><img src="${esc(c.avatar)}"><span class="ism-npc-cam">사진</span></div>
     <input class="text_pole ism-char-name" placeholder="${esc(c.origName)}" value="${esc(settings().charNames?.[c.id.slice(5)] || '')}">
   </div>
-</div>`).join('') || '<small>캐릭터 채팅을 열면 이름을 바꿀 수 있어요.</small>');
+  ${settings().charImages?.[c.id.slice(5)] ? '<div class="ism-npc-actions"><button type="button" class="ism-npc-btn ism-char-imgdel">원래 프사로</button></div>' : ''}
+</div>`).join('') || '<small>캐릭터 채팅을 열면 이름·사진을 바꿀 수 있어요.</small>');
 }
 
 function renderNpcSettings() {

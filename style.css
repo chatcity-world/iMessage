@@ -1781,3 +1781,37 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root:not(.open),
 #ism-root:not(.open) * { pointer-events: none !important; }
 #ism_inbtn { align-items: center !important; justify-content: center !important; }
+
+/* ================= 확장 탭 설정 정리 ================= */
+#ism-settings .inline-drawer-content { display: flex; flex-direction: column; gap: 12px; padding-top: 8px; }
+#ism-settings .ism-set-group {
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 12px; border-radius: 12px;
+    border: 1px solid var(--SmartThemeBorderColor, rgba(127,127,127,.25));
+}
+#ism-settings label.ism-set-row,
+#ism-settings label.ism-set-toggle {
+    display: grid !important;
+    align-items: center;
+    gap: 10px;
+    margin: 0 !important;
+    min-height: 36px;
+}
+#ism-settings label.ism-set-row { grid-template-columns: minmax(96px, 38%) 1fr; }
+#ism-settings label.ism-set-toggle { grid-template-columns: 1fr auto; cursor: pointer; }
+#ism-settings .ism-set-row > span,
+#ism-settings .ism-set-toggle > span { font-size: 14px; line-height: 1.3; }
+#ism-settings .ism-set-toggle small { display: block; margin: 2px 0 0; font-size: 12px; opacity: .65; }
+#ism-settings .ism-set-row select,
+#ism-settings .ism-set-row input[type="number"] {
+    width: 100% !important; max-width: none !important; min-width: 0 !important;
+    height: 36px !important; box-sizing: border-box !important; margin: 0 !important;
+}
+#ism-settings .ism-set-toggle input[type="checkbox"] { width: 20px; height: 20px; margin: 0 !important; }
+#ism-settings .ism-sec { margin: 6px 0 0 !important; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+#ism-settings .ism-sec small { display: inline; margin: 0; font-weight: 400; font-size: 12px; opacity: .6; }
+#ism-settings #ism_chars, #ism-settings #ism_npcs { display: flex; flex-direction: column; gap: 10px; }
+#ism-settings .ism-npc { margin: 0 !important; }
+#ism-settings .ism-npc-top input,
+#ism-settings .ism-npc select { height: 36px !important; box-sizing: border-box !important; }
+#ism-settings .ism-npc-img { width: 52px !important; height: 52px !important; flex: 0 0 52px !important; }
