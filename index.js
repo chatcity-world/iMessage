@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.4.0';
+const ISM_VERSION = '3.4.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -580,6 +580,7 @@ const HUMAN_RULES = [
     '  * Don\'t be uniformly enthusiastic. People are tired, distracted, sarcastic, dry, busy, petty, mid-something. Mention mundane specifics of what they\'re doing right now.',
     '  * Emoji sparingly and not on every line; never the same emoji pattern repeatedly. No exclamation marks on everything.',
     '  * Vary length wildly: one-word bubbles next to a longer rambling one.',
+    '  * NEVER try to wrap up or close the conversation. No goodbyes, no "gtg", "ttyl", "talk later", "see you then", "anyway gotta go", no summing-up lines — unless the story truly forces them off the phone right now. Real chats just stop mid-flow or keep going; leave it open so the user can keep texting.',
     '  * Never sound polished, balanced or "written". If a line reads like a caption or a greeting card, rewrite it lazier.',
 ];
 
