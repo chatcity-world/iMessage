@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.13.6';
+const ISM_VERSION = '3.13.7';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3426,7 +3426,17 @@ jQuery(async () => {
         clearTimeout(window.__ismGenGuard);
         window.__ismGenGuard = setTimeout(() => { mainGenerating = false; }, 180000);
     });
-    ev.on(T.GENERATION_ENDED, () => { if (mainGenerating) storyTick(); mainGenerating = false; scheduleDetect(); retryPending(); rerender(); setTimeout(() => scanNpcs(), 4000); });
+    ev.on(T.GENERATION_ENDED, () => {
+        const wasMain = mainGenerating;
+        if (wasMain) storyTick();
+        mainGenerating = false;
+        scheduleDetect();
+        // 답장 보류한 대화 재시도는 메인 이야기가 실제로 진행됐을 때만
+        // (메시지 앱 자체 생성이 끝날 때도 이 이벤트가 와서, [NO_REPLY]면 무한 재시도 → 입력 중 표시가 깜빡였음)
+        if (wasMain) retryPending();
+        rerender();
+        setTimeout(() => scanNpcs(), 4000);
+    });
     if (T.GENERATION_STOPPED) ev.on(T.GENERATION_STOPPED, () => { mainGenerating = false; });
     ev.on(T.MESSAGE_RECEIVED, scheduleDetect);
     if (T.CHARACTER_MESSAGE_RENDERED) ev.on(T.CHARACTER_MESSAGE_RENDERED, scheduleDetect);
