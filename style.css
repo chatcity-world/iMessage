@@ -1748,3 +1748,16 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 
 /* 대화 화면 이름 알약 조금 얇게 */
 #ism-root .ism-name { padding: 6px 15px !important; }
+
+/* 검색창 아이콘·글자: 실제 iOS (얇은 선, 진한 회색 안내문구) */
+#ism-root .ism-lbottom .ism-search { padding: 0 18px 0 20px !important; gap: 10px !important; }
+#ism-root .ism-lbottom .ism-search > svg { width: 25px !important; height: 25px !important; }
+#ism-root .ism-lbottom .ism-search > svg circle { stroke-width: 1.9 !important; }
+#ism-root .ism-lbottom .ism-search > svg path { stroke-width: 2 !important; }
+#ism-root .ism-mic svg { width: 24px !important; height: 24px !important; }
+#ism-root .ism-mic svg rect, #ism-root .ism-mic svg path { stroke-width: 1.7 !important; }
+#ism-root .ism-lbottom .ism-compose svg { width: 27px !important; height: 27px !important; }
+#ism-root .ism-lbottom .ism-compose svg path:first-child { stroke-width: 1.8 !important; }
+#ism-root .ism-lbottom .ism-compose svg path:last-child { stroke-width: 1.6 !important; }
+#ism-root.ism-light .ism-lbottom .ism-search input::placeholder { color: #6e6e73 !important; }
+#ism-root.ism-dark .ism-lbottom .ism-search input::placeholder { color: #98989f !important; }
