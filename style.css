@@ -1820,3 +1820,51 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root.ism-noframe.ism-kb .ism-v-thread .ism-thread { padding-bottom: 64px !important; }
 #ism-root .ism-v-list .ism-lscroll { padding-bottom: 0 !important; }
 #ism-root .ism-lbottom, #ism-root .ism-lbottom::before, #ism-root .ism-lbottom::after { background: none !important; box-shadow: none !important; }
+
+/* ================= 탭백 반응 ================= */
+#ism-root .ism-row.has-tb { margin-top: 24px !important; }
+#ism-root .ism-bubble.ism-photo { overflow: visible !important; }
+#ism-root .ism-tbs { position: absolute; top: -25px; display: flex; flex-direction: row-reverse; z-index: 2; pointer-events: none; }
+#ism-root .ism-row.them .ism-tbs { right: -22px; }
+#ism-root .ism-row.me .ism-tbs { left: -22px; flex-direction: row; }
+#ism-root .ism-tb {
+    position: relative;
+    width: 30px; height: 30px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 16px; line-height: 1;
+    background: var(--ism-them);
+    border: 2px solid var(--ism-bg);
+    margin-left: calc(var(--k) * -10px);
+}
+#ism-root .ism-tb.mine { background: var(--ism-me); }
+#ism-root .ism-tb i { position: absolute; border-radius: 50%; background: inherit; border: 2px solid var(--ism-bg); }
+#ism-root .ism-tb i:nth-of-type(1) { width: 9px; height: 9px; bottom: -5px; }
+#ism-root .ism-tb i:nth-of-type(2) { width: 5px; height: 5px; bottom: -11px; }
+#ism-root .ism-row.them .ism-tb i:nth-of-type(1) { left: 1px; }
+#ism-root .ism-row.them .ism-tb i:nth-of-type(2) { left: -4px; }
+#ism-root .ism-row.me .ism-tb i:nth-of-type(1) { right: 1px; }
+#ism-root .ism-row.me .ism-tb i:nth-of-type(2) { right: -4px; }
+#ism-root .ism-haha { font: 800 10px/1 var(--ism-font); letter-spacing: -.5px; color: #FF2D55; }
+#ism-root .ism-tb.mine .ism-haha { color: #fff; }
+
+/* 꾹 누르기 메뉴 */
+#ism-root .ism-ctx { position: absolute; inset: 0; z-index: 40; }
+#ism-root .ism-ctx-bg { position: absolute; inset: 0; background: rgba(0,0,0,.18); opacity: 0; transition: opacity .18s; -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+#ism-root .ism-ctx.show .ism-ctx-bg { opacity: 1; }
+#ism-root .ism-row.ism-lift { position: relative; z-index: 41; }
+#ism-root .ism-ctx-bar, #ism-root .ism-ctx-menu {
+    position: absolute; z-index: 42;
+    background: var(--ism-chip); box-shadow: 0 10px 40px rgba(0,0,0,.2);
+    opacity: 0; transform: scale(.9); transition: opacity .16s, transform .16s;
+}
+#ism-root .ism-ctx.show .ism-ctx-bar, #ism-root .ism-ctx.show .ism-ctx-menu { opacity: 1; transform: none; }
+#ism-root .ism-ctx-bar { display: flex; gap: 2px; padding: 6px 8px; border-radius: 26px; height: 52px; box-sizing: border-box; align-items: center; }
+#ism-root .ism-ctx-bar button { width: 40px; height: 40px; border-radius: 50%; display: flex !important; align-items: center; justify-content: center; font-size: 26px; line-height: 1; }
+#ism-root .ism-ctx-bar button.on { background: var(--ism-me) !important; }
+#ism-root .ism-ctx-bar .ism-haha { font-size: 13px; }
+#ism-root .ism-ctx-bar button.on .ism-haha { color: #fff; }
+#ism-root .ism-ctx-menu { min-width: 220px; border-radius: 22px; padding: 6px 0; overflow: hidden; }
+#ism-root .ism-ctx-menu button { display: flex !important; align-items: center; justify-content: space-between; width: 100%; box-sizing: border-box; padding: 12px 18px; font: 400 17px var(--ism-font); color: var(--ism-text); }
+#ism-root .ism-ctx-menu button + button { border-top: .5px solid var(--ism-line); }
+#ism-root .ism-ctx-menu button.danger { color: #FF3B30; }
+#ism-root .ism-ctx-menu button svg { width: 20px; height: 20px; flex: 0 0 auto; }
