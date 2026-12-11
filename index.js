@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.8.9';
+const ISM_VERSION = '3.9.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2189,7 +2189,11 @@ function fixedOffset() {
         document.documentElement.appendChild($probe[0]);
     }
     const r = $probe[0].getBoundingClientRect();
-    return { x: r.left, y: r.top };
+    // 정상(화면 기준)이면 0 또는 -화면이동량(iOS 키보드 때 visualViewport 기준 좌표)으로 나옴 → 보정 없음
+    const v = window.visualViewport;
+    const normalY = Math.abs(r.top) < 1 || Math.abs(r.top + (v?.offsetTop || 0)) < 1;
+    const normalX = Math.abs(r.left) < 1 || Math.abs(r.left + (v?.offsetLeft || 0)) < 1;
+    return { x: normalX ? 0 : r.left, y: normalY ? 0 : r.top };
 }
 
 function updateViewport() {
