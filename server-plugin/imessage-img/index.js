@@ -74,6 +74,7 @@ async function generate(prompt, refs = []) {
         '',
         'Reference images are attached: ' + refFiles.map((r, i) => `image ${i + 1} = ${r.name || 'a person'}'s profile picture`).join('; ') + '.',
         'If the photo shows any of these people, they MUST look like their reference (same face, hair, features, overall look) so they are clearly the same person.',
+        'Take their face, hair and body ONLY from the reference image — ignore any facial/body description in the text for them, and keep natural, realistic proportions (no exaggerated or distorted features).',
         'But make a NEW photo exactly as described (pose, outfit, place, framing) — do not copy the reference picture itself. If the reference is a drawing, keep the person recognizable but render them as described.',
     ] : [];
     const task = [

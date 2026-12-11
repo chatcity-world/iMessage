@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.19.0';
+const ISM_VERSION = '3.19.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -671,7 +671,7 @@ function buildQuietPrompt(tid, task) {
         ...langRules(tc?.type === 'group'),
         `- Reactions: like on a real iPhone, a sender can also put a tapback reaction on ${user}'s LAST message as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[REACT: haha or one emoji, e.g. ❤️ 👍 👎 ‼️ ❓ 😂 🤣 😭 😋 🔥 🔫]. Use it sometimes instead of (or together with) a reply — e.g. a heart for something sweet, haha for a joke, ❓ for confusion. At most one per person.`,
         ...(picReady() ? [
-            `- Photos: when it is natural (a selfie, what they're eating, where they are, something they want to show) or when ${user} asks for one, a sender can send a PHOTO as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | detailed English description for an image generator], where WHO = the names of the people visible in the photo (comma-separated, e.g. "Mia" or "Mia, ${user}") or "none" if no person is in it (food, a place, an object, a pet, a screenshot). The description: what is in the photo, any visible person's appearance exactly as in their character card/profile (age, hair, eyes, face, build, clothes), the setting, lighting, phone-camera angle. Keep it rare — most replies have no photo. Never describe a photo in words instead of sending it.`,
+            `- Photos: when it is natural (a selfie, what they're eating, where they are, something they want to show) or when ${user} asks for one, a sender can send a PHOTO as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | detailed English description for an image generator], where WHO = the names of the people visible in the photo (comma-separated, e.g. "Mia" or "Mia, ${user}") or "none" if no person is in it (food, a place, an object, a pet, a screenshot). The description: what is in the photo, the setting, lighting, phone-camera angle, and for each visible person their clothes, pose and expression. ${picAppearanceRule(tid)} Keep it rare — most replies have no photo. Never describe a photo in words instead of sending it.`,
         ] : []),
         s.extraInstruction ? `- ${s.extraInstruction}` : '',
     ];
@@ -950,7 +950,7 @@ function fullAvatarSrc(src) {
 
 /** 레퍼런스용으로 줄인 JPEG data URL (최대 768px). 이니셜 기본 프사·실패는 null */
 async function refImage(src) {
-    if (!src || /^data:image\/svg/.test(src) || /img\/ai4\.png$/.test(src)) return null;
+    if (!hasRealAvatar(src)) return null;
     const load = u => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = u; });
     let img;
     try { img = await load(fullAvatarSrc(src)); } catch { try { img = await load(src); } catch { return null; } }
@@ -961,6 +961,21 @@ async function refImage(src) {
     g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
     g.drawImage(img, 0, 0, cv.width, cv.height);
     try { return cv.toDataURL('image/jpeg', 0.85); } catch { return null; }
+}
+
+/** 프사(레퍼런스)가 있는 사람은 사진 설명에 얼굴·체형 묘사를 쓰지 않게 (과장돼서 얼굴이 이상해짐) — 프사가 얼굴을 대신함 */
+function hasRealAvatar(src) { return !!src && !/^data:image\/svg/.test(src) && !/img\/ai4\.png$/.test(src); }
+function picAppearanceRule(tid) {
+    const tc = contactById(tid);
+    const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
+    const withPhoto = people.filter(p => hasRealAvatar(p.avatar)).map(p => p.name);
+    if (hasRealAvatar(userAvatarUrl())) withPhoto.push(userName());
+    const without = people.filter(p => !hasRealAvatar(p.avatar)).map(p => p.name);
+    if (!hasRealAvatar(userAvatarUrl())) without.push(userName());
+    return [
+        withPhoto.length ? `Do NOT describe the face, facial features, hair, skin, body or build of ${withPhoto.join(', ')} — their profile picture is used as the appearance reference, so just name them.` : '',
+        without.length ? `For ${without.join(', ')} (no profile picture), briefly describe their appearance as in their character card/profile (age, hair, build), plainly and without exaggeration.` : '',
+    ].filter(Boolean).join(' ');
 }
 
 /** 사진 속 인물 외모 참고용 프사: 사진에 나오는 사람만 (음식·풍경·물건 사진엔 안 붙임)
