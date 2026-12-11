@@ -1844,10 +1844,11 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-tb i { position: absolute; border-radius: 50%; background: inherit; box-shadow: 0 0 0 2px var(--ism-bg); }
 #ism-root .ism-tb i:nth-of-type(1) { width: 10px; height: 10px; bottom: -2px; }
 #ism-root .ism-tb i:nth-of-type(2) { width: 5px; height: 5px; bottom: -8px; }
-#ism-root .ism-row.them .ism-tb i:nth-of-type(1) { left: 0; }
-#ism-root .ism-row.them .ism-tb i:nth-of-type(2) { left: -5px; }
-#ism-root .ism-row.me .ism-tb i:nth-of-type(1) { right: 0; }
-#ism-root .ism-row.me .ism-tb i:nth-of-type(2) { right: -5px; }
+/* 꼬리 점은 말풍선 반대쪽(바깥)으로: 상대 말풍선 배지는 오른쪽 아래, 내 말풍선 배지는 왼쪽 아래 */
+#ism-root .ism-row.them .ism-tb i:nth-of-type(1) { right: 0; }
+#ism-root .ism-row.them .ism-tb i:nth-of-type(2) { right: -5px; }
+#ism-root .ism-row.me .ism-tb i:nth-of-type(1) { left: 0; }
+#ism-root .ism-row.me .ism-tb i:nth-of-type(2) { left: -5px; }
 #ism-root .ism-tb i:nth-of-type(1) { z-index: -1; }
 #ism-root .ism-haha { font: 800 11px/1 var(--ism-font); letter-spacing: -.5px; color: #FF2D55; }
 #ism-root .ism-tb.mine .ism-haha { color: #fff; }
@@ -1888,3 +1889,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-who-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #ism-root .ism-who-row em { font-style: normal; font-size: 20px; line-height: 1; }
 #ism-root .ism-tbn { position: absolute; right: -4px; top: -4px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--ism-text); color: var(--ism-bg); font: 700 10px/16px var(--ism-font); text-align: center; }
+
+/* 꾹 누를 때 띄운 말풍선은 꼬리 없이 (꼬리 가림용 흰 조각이 보이던 문제) */
+#ism-root .ism-ctx-lift .ism-bubble::before,
+#ism-root .ism-ctx-lift .ism-bubble::after { display: none !important; content: none !important; }
