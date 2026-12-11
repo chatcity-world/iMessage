@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.15.0';
+const ISM_VERSION = '3.15.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -605,6 +605,7 @@ function crossContext(tid) {
     if (!st) return [];
     const mine = new Set(threadPeople(tid));
     const lines = [];
+    const sums = [];
     for (const [oid, th] of Object.entries(st.threads)) {
         if (oid === tid || !contactById(oid)) continue;
         if (!threadPeople(oid).some(p => mine.has(p))) continue;
@@ -612,13 +613,16 @@ function crossContext(tid) {
         const label = tc.type === 'group'
             ? `group chat "${tc.name}" — only its members know this`
             : `private chat between ${userName()} and ${tc.name} — ONLY ${tc.name} knows this, nobody else may mention or react to it`;
-        for (const m of (th.messages || []).slice(-10)) lines.push({ t: String(m.time || ''), s: `(${label}) ${lineForPrompt(m, oid)}` });
+        // 오래된 내용은 요약으로, 최근은 원문으로 (단톡처럼 많이 쌓인 방도 앞부분 사실을 잊지 않게)
+        if (th.summary) sums.push(`(${label}) earlier: ${th.summary}`);
+        for (const m of (th.messages || []).slice(-25)) lines.push({ t: String(m.time || ''), s: `(${label}) ${lineForPrompt(m, oid)}` });
     }
-    if (!lines.length) return [];
+    if (!lines.length && !sums.length) return [];
     lines.sort((a, b) => a.t.localeCompare(b.t));
     return [
-        `Other recent chats on ${userName()}'s phone that involve the same people (oldest → newest). Everyone must stay CONSISTENT with what they said there — where they are, who they are with, what they are doing, what was agreed. Each person only knows the chats they are in — never let someone know, hint at or react to a chat they are not part of (${userName()}'s other conversations are private):`,
-        lines.slice(-24).map(x => x.s).join('\n'),
+        `Other chats on ${userName()}'s phone that involve the same people. These are FACTS that already happened — everyone must stay 100% CONSISTENT with them: the exact details (what someone ordered/has/is wearing/eating/drinking, flavors, names, places, times, plans, who is with whom) must be repeated exactly, never changed or invented differently. Before writing, check these chats for any detail you are about to mention. Each person only knows the chats they are in — never let someone know, hint at or react to a chat they are not part of (${userName()}'s other conversations are private):`,
+        ...(sums.length ? ['Summaries of older messages:', sums.join('\n'), 'Recent messages (oldest → newest):'] : []),
+        lines.slice(-60).map(x => x.s).join('\n'),
         '',
     ];
 }
