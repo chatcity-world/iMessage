@@ -1893,3 +1893,26 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 /* 꾹 누를 때 띄운 말풍선은 꼬리 없이 (꼬리 가림용 흰 조각이 보이던 문제) */
 #ism-root .ism-ctx-lift .ism-bubble::before,
 #ism-root .ism-ctx-lift .ism-bubble::after { display: none !important; content: none !important; }
+
+/* 반응 바: 가로 스크롤 + 끝에 다른 이모지 버튼 (v3.13.0) */
+#ism-root .ism-ctx-bar { max-width: calc(100% - 16px); padding: 5px 4px 5px 6px; }
+#ism-root .ism-ctx-scroll { display: flex; align-items: center; overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; scrollbar-width: none; min-width: 0; height: 100%;
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 14px), transparent); }
+#ism-root .ism-ctx-scroll::-webkit-scrollbar { display: none; }
+#ism-root .ism-ctx-scroll button { flex: 0 0 42px; }
+#ism-root .ism-ctx-bar .ism-ctx-more { flex: 0 0 42px; color: #8e8e93; }
+#ism-root .ism-ctx-bar .ism-haha { font-size: 13px; letter-spacing: -.3px; }
+#ism-root .ism-tb .ism-haha { font-size: 10px; letter-spacing: -.4px; }
+
+/* 다른 이모지 고르기: 웃는 얼굴 말풍선 + X, 키보드로 입력 */
+#ism-root .ism-ctx-pick { position: absolute; z-index: 43; width: 84px; height: 84px; border-radius: 50%; background: var(--ism-chip); box-shadow: 0 8px 30px rgba(0,0,0,.18);
+    display: flex; align-items: center; justify-content: center; color: #b4b4b9; opacity: 0; transform: scale(.6); pointer-events: none; transition: opacity .16s, transform .16s; }
+#ism-root .ism-ctx-pick-face svg { width: 50px; height: 50px; }
+#ism-root .ism-ctx-pick > i { position: absolute; border-radius: 50%; background: inherit; }
+#ism-root .ism-ctx-pick > i:nth-of-type(1) { width: 16px; height: 16px; bottom: -4px; right: 14px; }
+#ism-root .ism-ctx-pick > i:nth-of-type(2) { width: 8px; height: 8px; bottom: -16px; right: 8px; }
+#ism-root .ism-ctx-pick-x { position: absolute; top: -6px; right: -6px; width: 30px; height: 30px; border-radius: 50%; background: var(--ism-chip) !important; box-shadow: 0 2px 8px rgba(0,0,0,.15);
+    display: flex !important; align-items: center; justify-content: center; color: var(--ism-text); }
+#ism-root .ism-ctx-pick-in { position: absolute; left: 50%; top: 50%; width: 1px; height: 1px; opacity: 0; font-size: 16px; border: 0; padding: 0; background: transparent; caret-color: transparent; }
+#ism-root .ism-ctx.picking .ism-ctx-pick { opacity: 1; transform: none; pointer-events: auto; }
+#ism-root .ism-ctx.picking .ism-ctx-bar, #ism-root .ism-ctx.picking .ism-ctx-menu, #ism-root .ism-ctx.picking .ism-ctx-who { opacity: 0 !important; pointer-events: none; transform: scale(.92); }
