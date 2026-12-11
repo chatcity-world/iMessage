@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.5.5';
+const ISM_VERSION = '3.5.6';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1911,6 +1911,12 @@ function bindUI() {
             if (g && v) { g.name = v; persist(); updateInjection(); rerender(); }
             return;
         }
+        if (a === 'time') { setTimeout(() => openTimeSheet(id), 260); return; }
+        if (a === 'settime') {
+            const v = String($root.find('.ism-time-in').val() || '').slice(0, 16);
+            if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)) shiftTimeFrom(id, v);
+            return;
+        }
         if (a === 'photo') { $root.find('.ism-file')[0]?.click(); return; }
         if (a === 'first') { if (currentThread) generateTexts(currentThread, initiateTask(currentThread), { notify: false }); return; }
         if (a === 'regen') regenerateLast();
@@ -2135,11 +2141,46 @@ function openSheet(id) {
     <div class="ism-sheet-preview">${m.img || m.pic ? '사진' : esc(m.text)}</div>
     ${lastRun && !ourGenerating ? '<button data-a="regen">답장 다시 받기</button>' : ''}
     ${m.img || m.pic ? '' : '<button data-a="copy">복사</button>'}
+    <button data-a="time">시간 바꾸기</button>
     <button data-a="del" class="danger">삭제</button>
   </div>
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
 </div>`);
     requestAnimationFrame(() => $root.find('.ism-sheet').addClass('show'));
+}
+
+/** 이 문자 시간 바꾸기 (이 문자부터 아래 문자들도 같은 만큼 같이 이동) */
+function openTimeSheet(id) {
+    const m = threadMessages(currentThread).find(x => x.id === id);
+    if (!m) return;
+    $root.find('.ism-sheet').remove();
+    $root.find('.ism-screen').append(`
+<div class="ism-sheet ism-rename" data-id="${esc(id)}">
+  <div class="ism-sheet-box">
+    <div class="ism-sheet-preview">시간 바꾸기 · 이 문자부터 아래 문자들도 같이 옮겨져요</div>
+    <input class="ism-rename-in ism-time-in" type="datetime-local" value="${esc(m.time)}">
+    <button data-a="settime">완료</button>
+  </div>
+  <button class="ism-sheet-cancel" data-a="cancel">취소</button>
+</div>`);
+    requestAnimationFrame(() => $root.find('.ism-sheet').addClass('show'));
+}
+
+function shiftTimeFrom(id, newStamp) {
+    const th = thread(currentThread);
+    const to = fromStamp(newStamp);
+    if (!th || !to) return;
+    const idx = th.messages.findIndex(x => x.id === id);
+    const from = fromStamp(th.messages[idx]?.time);
+    if (idx < 0 || !from) return;
+    const delta = to.getTime() - from.getTime();
+    for (let i = idx; i < th.messages.length; i++) {
+        const d = fromStamp(th.messages[i].time);
+        if (d) th.messages[i].time = toStamp(new Date(d.getTime() + delta));
+    }
+    if (th.seenAt) { const d = fromStamp(th.seenAt); if (d && d >= from) th.seenAt = toStamp(new Date(d.getTime() + delta)); }
+    persist();
+    rerender();
 }
 
 function showDebug() {
