@@ -1761,3 +1761,14 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-lbottom .ism-compose svg path:last-child { stroke-width: 1.6 !important; }
 #ism-root.ism-light .ism-lbottom .ism-search input::placeholder { color: #6e6e73 !important; }
 #ism-root.ism-dark .ism-lbottom .ism-search input::placeholder { color: #98989f !important; }
+
+/* 실리태번 입력창 옆 iMessage 아이콘 */
+#ism_inbtn { position: relative; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+#ism_inbtn .ism-inbtn-badge {
+    display: none;
+    position: absolute; top: -4px; right: -6px;
+    min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box;
+    border-radius: 8px; background: #FF3B30; color: #fff;
+    font: 600 10px/16px -apple-system, BlinkMacSystemFont, sans-serif; text-align: center;
+    pointer-events: none;
+}
