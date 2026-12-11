@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.8.1';
+const ISM_VERSION = '3.8.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2195,14 +2195,18 @@ function applyLauncher() {
                 top: Math.min(window.innerHeight - sz - 4, s.launcherPosPC.top * window.innerHeight),
                 right: 'auto', bottom: 'auto',
             });
+            healLauncher();
             return;
         }
         // 기본: 메인 입력창 오른쪽 위에 딱 붙여서 (입력창·리롤 버튼 안 가리게, 채팅 하단 여백도 같이 늘림)
         const form = document.querySelector('#send_form') || document.querySelector('#form_sheld');
         const r = form?.getBoundingClientRect();
-        if (r && r.width) {
+        if (r && r.width && r.top - sz - 12 > 0 && r.right - sz > 0) {
             $launcher.css({ left: Math.round(r.right - sz), top: Math.round(r.top - sz - 12), right: 'auto', bottom: 'auto' });
+        } else {
+            $launcher.css({ left: 'auto', top: 'auto', right: 16, bottom: 110 });
         }
+        healLauncher();
         return;
     }
     if (s.launcherPos) {
@@ -2211,7 +2215,24 @@ function applyLauncher() {
             top: Math.min(window.innerHeight - sz - 4, s.launcherPos.top * window.innerHeight),
             right: 'auto', bottom: 'auto',
         });
+    } else {
+        $launcher.css({ left: 'auto', top: 'auto', right: 16, bottom: 110 });
     }
+    healLauncher();
+}
+
+/** 버튼이 화면 밖에 있으면 기본 자리(오른쪽 아래)로 되돌림 */
+function healLauncher() {
+    if (!$launcher?.is(':visible')) return;
+    const r = $launcher[0].getBoundingClientRect();
+    const W = window.innerWidth, H = window.innerHeight;
+    const off = !r.width || r.right < 20 || r.bottom < 20 || r.left > W - 20 || r.top > H - 20 || r.top < 0;
+    if (!off) return;
+    dlog('launcher off-screen → reset', { l: Math.round(r.left), t: Math.round(r.top), W, H });
+    const s = settings();
+    delete s.launcherPos; delete s.launcherPosPC;
+    save();
+    $launcher.css({ left: 'auto', top: 'auto', right: 16, bottom: 110 });
 }
 
 function openSheet(id) {
@@ -2964,8 +2985,17 @@ function updateTimePreview() {
 /* ------------------------------------------------------- wand menu item */
 
 /** 실리태번 입력창 옆 아이콘 버튼 (설정: 열기 버튼 = 입력창 아이콘일 때) */
-// 테마가 버튼을 옮기거나 다시 그려도 열리게: 문서 전체에서 받음
-$(document).on('click', '#ism_inbtn', (e) => { e.preventDefault(); e.stopPropagation(); openPhone(); });
+// 테마가 버튼을 옮기거나 클릭을 가로채도 열리게: 캡처 단계에서 먼저 받음
+let inbtnAt = 0;
+['pointerup', 'click'].forEach(type => document.addEventListener(type, (e) => {
+    if (!e.target?.closest?.('#ism_inbtn')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.stopImmediatePropagation?.();
+    if (Date.now() - inbtnAt < 600) return;
+    inbtnAt = Date.now();
+    openPhone();
+}, true));
 
 function addInputButton() {
     const make = () => {
