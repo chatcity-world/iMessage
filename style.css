@@ -1975,3 +1975,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-v-list.searching .ism-scancel { display: inline-flex !important; margin-left: auto; }
 #ism-root .ism-scancel svg { width: 22px; height: 22px; }
 #ism-root .ism-search input::-webkit-search-cancel-button { -webkit-appearance: none; display: none; }
+/* 문자 16px, 번역 12px (v3.19.0) */
+#ism-root .ism-tr,
+#ism-root .ism-row.me .ism-tr { font-size: 12px !important; line-height: 16px !important; }
+#ism-root .ism-thread { overflow-anchor: none; }

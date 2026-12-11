@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.18.0';
+const ISM_VERSION = '3.19.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1312,6 +1312,11 @@ async function runQueue() {
             await persist();
             renderBadge();
             summaryPending.add(job.tid);
+            // 단톡 등에서 방금 문자한 사람 = 지금 폰 보는 중 → 그 사람과의 개인 대화에 내 문자가 답 없이 남아 있으면 답장하게
+            if (contactById(job.tid)?.type === 'group') {
+                const active = [...new Set(items.filter(x => x.sender !== 'user').map(x => x.sender))];
+                for (const who of active) nudgeUnansweredDm(who, job.tid);
+            }
         }
     } finally {
         ourGenerating = false;
@@ -1489,6 +1494,25 @@ function initiateTask(tid) {
     const tc = contactById(tid);
     if (tc?.type === 'group') return 'Someone in the group starts a conversation (or continues it) on their own initiative, based on the current story situation and time of day. Write those messages.';
     return `${tc?.name} decides to text ${userName()} on their own initiative, based on the current story situation, time of day and their relationship. Write that text.`;
+}
+
+/** 개인 대화에 내 문자가 답 없이 남아 있는데 그 사람이 다른 방(단톡)에서 문자 중이면 → 개인 대화에도 답장 */
+const dmNudged = {};
+function nudgeUnansweredDm(who, fromTid) {
+    const tc = contactById(who);
+    if (!tc || tc.type === 'group') return;
+    const msgs = threadMessages(who);
+    const last = msgs[msgs.length - 1];
+    if (!last || last.sender !== 'user') return;
+    if (queue.some(j => j.tid === who)) return;
+    if (dmNudged[who] === last.id) return; // 같은 문자로 계속 재촉하지 않음
+    dmNudged[who] = last.id;
+    dlog('nudge dm', tc.name);
+    const g = contactById(fromTid)?.name || 'the group chat';
+    generateTexts(who,
+        `${userName()} texted ${tc.name} privately (last message(s) in this thread) and it is still unanswered. ${tc.name} is clearly on their phone right now — they were just texting in "${g}". ` +
+        `So ${tc.name} has seen it: write ${tc.name}'s reply in this private chat now (it can naturally acknowledge the late reply). Only if ${tc.name} would deliberately ignore it (upset, sulking), output ONLY [SEEN].`,
+        { allowNoReply: true });
 }
 
 /** 답장 안 했던 대화: 메인 스토리가 진행되면 이제 답장할 수 있는지 다시 확인 */
@@ -1985,7 +2009,7 @@ function applyLook() {
     }
     if ($root) {
         $root.toggleClass('ism-noframe', noFrame());
-        $root[0].style.setProperty('--ism-fs', `${Math.max(12, Math.min(26, +s.fontSize || 17))}px`);
+        $root[0].style.setProperty('--ism-fs', '16px');
     }
 }
 
@@ -2652,10 +2676,6 @@ function openViewer(id, imgEl) {
     <button class="ism-circle ism-vw-back" aria-label="닫기"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 4.5L7.5 12l7.5 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <div class="ism-vw-title"><b>${esc(who)}</b><span>${esc(when)}</span></div>
     <span class="ism-vw-sp"></span>
-  </div>
-  <div class="ism-vw-bot">
-    <button class="ism-circle ism-vw-share" aria-label="공유">${SVG_SHARE}</button>
-    <button class="ism-circle ism-vw-del" aria-label="삭제">${SVG_TRASH}</button>
   </div>
 </div>`);
     $v.data('id', id);
@@ -3358,11 +3378,15 @@ function renderThread() {
     const el = $t[0];
     const stick = forceBottom || renderedTid !== tid || !el || (el.scrollHeight - el.scrollTop - el.clientHeight < 120);
     const keepTop = el ? el.scrollTop : 0;
+    const sameRoom = renderedTid === tid, forced = forceBottom;
     $t.html(html);
+    // 다시 그리면 스크롤 위치가 맨 위로 리셋되며 튀는 것 방지: 원래 위치 복원 후 부드럽게 내림
+    if (el && sameRoom) el.scrollTop = keepTop;
     renderedTid = tid;
     forceBottom = false;
     if (typingThread === tid) setTyping(tid, true, stick);
-    if (stick) scrollBottom(false);
+    // 같은 방에 새 문자가 붙을 땐 부드럽게, 방에 들어올 땐 바로
+    if (stick) scrollBottom(sameRoom && !forced && Date.now() > pinBottomUntil);
     else if (el) el.scrollTop = keepTop;
 }
 
