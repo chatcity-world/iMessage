@@ -1419,7 +1419,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
     background: var(--ism-chip) !important;
     box-shadow: var(--ism-chip-shadow) !important;
     color: var(--ism-text) !important;
-    font: 600 17px/1 var(--ism-font) !important;
+    font: 400 17px/1 var(--ism-font) !important;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
     flex: 0 0 auto;
@@ -1642,3 +1642,17 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-field.has-text .ism-fmic { display: none; }
 #ism-root .ism-send { margin: 0 0 7px 4px !important; }
 #ism-root .ism-send svg { width: 34px; height: 34px; }
+
+/* 단톡 헤더 프사 (스크롤해도 유지) + 5명 이상은 +N */
+#ism-root .ism-header .ism-gav,
+#ism-root .ism-header.compact .ism-gav { --s: 60px !important; width: 60px !important; height: 60px !important; }
+#ism-root .ism-gmore {
+    position: absolute; right: 0; bottom: 0;
+    width: 52%; height: 52%;
+    border-radius: 50%; border: 1.5px solid var(--ism-bg); box-sizing: border-box;
+    background: #8e8e93; color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font: 600 calc(var(--s) * .2)/1 var(--ism-font);
+}
+#ism-root .ism-header .ism-contact { max-width: calc(100% - 190px) !important; }
+#ism-root .ism-pill.ism-done { font-weight: 400 !important; }
