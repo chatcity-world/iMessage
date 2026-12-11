@@ -1918,3 +1918,17 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-ctx.picking .ism-ctx-bar, #ism-root .ism-ctx.picking .ism-ctx-menu, #ism-root .ism-ctx.picking .ism-ctx-who { opacity: 0 !important; pointer-events: none; transform: scale(.92); }
 #ism-root .ism-ctx-bar .ism-ctx-more { color: #a2a2a7; }
 #ism-root .ism-ctx-bar .ism-ctx-more svg { width: 32px; height: 32px; }
+
+/* PC: 아이폰 이모지 키보드처럼 생긴 고르기 창 (v3.13.2) */
+#ism-root .ism-ctx-grid { position: absolute; z-index: 43; left: 0; right: 0; bottom: 0; height: 46%; box-sizing: border-box; padding: 12px 10px 10px;
+    background: var(--ism-chip); border-radius: 26px 26px 0 0; box-shadow: 0 -6px 30px rgba(0,0,0,.14);
+    display: flex; flex-direction: column; transform: translateY(105%); transition: transform .22s ease; pointer-events: none; }
+#ism-root .ism-ctx.picking.pc .ism-ctx-grid { transform: none; pointer-events: auto; }
+#ism-root .ism-ctx-search { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border-radius: 19px; background: rgba(118,118,128,.14); color: #8e8e93; flex: 0 0 auto; }
+#ism-root .ism-ctx-q { flex: 1; min-width: 0; border: 0 !important; outline: 0 !important; background: transparent !important; box-shadow: none !important; font: 400 16px var(--ism-font); color: var(--ism-text); padding: 0; margin: 0; height: 100%; }
+#ism-root .ism-ctx-q::placeholder { color: #8e8e93; }
+#ism-root .ism-ctx-emojis { flex: 1; overflow-y: auto; margin-top: 10px; display: grid; grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); align-content: start; scrollbar-width: none; }
+#ism-root .ism-ctx-emojis::-webkit-scrollbar { display: none; }
+#ism-root .ism-ctx-emojis button { height: 46px; font-size: 32px; line-height: 1; display: flex !important; align-items: center; justify-content: center; border-radius: 10px; background: none !important; }
+#ism-root .ism-ctx-emojis button:hover { background: rgba(118,118,128,.14) !important; }
+#ism-root .ism-ctx-none { grid-column: 1 / -1; text-align: center; color: #8e8e93; font: 400 15px var(--ism-font); padding: 24px 0; }

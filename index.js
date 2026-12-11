@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.13.1';
+const ISM_VERSION = '3.13.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2039,24 +2039,53 @@ function bindUI() {
         closeContext();
     });
     // 다른 이모지: 키보드(이모지 키보드)로 아무 이모지나 입력 → 그걸로 반응
+    const isPC = () => matchMedia('(hover: hover) and (pointer: fine)').matches;
+    const fillEmojis = q => {
+        q = String(q || '').trim().toLowerCase();
+        const list = q ? EMOJI_PICK.filter(([e, k]) => k.toLowerCase().includes(q) || e === q) : EMOJI_PICK;
+        $root.find('.ism-ctx-emojis').html(list.map(([e]) => `<button data-e="${esc(e)}">${e}</button>`).join('') || '<div class="ism-ctx-none">결과 없음</div>');
+    };
+    const pickReaction = r => {
+        const id = $root.find('.ism-ctx').data('id');
+        if (setReaction(currentThread, id, 'user', r, false)) { persist(); rerender(); }
+        closeContext();
+    };
     $root.on('click', '.ism-ctx-more', function () {
         const $c = $root.find('.ism-ctx').addClass('picking');
+        if (isPC()) {
+            // PC는 이모지 키보드가 없으니 아이폰 이모지 키보드처럼 생긴 고르기 창을 띄움
+            $c.addClass('pc');
+            fillEmojis('');
+            const q = $c.find('.ism-ctx-q')[0];
+            q.value = '';
+            q.focus();
+            return;
+        }
         const inp = $c.find('.ism-ctx-pick-in')[0];
         inp.value = '';
         inp.focus();
     });
-    $root.on('click', '.ism-ctx-pick-x', function () {
-        const $c = $root.find('.ism-ctx').removeClass('picking');
-        $c.find('.ism-ctx-pick-in').trigger('blur');
+    $root.on('input', '.ism-ctx-q', function () {
+        // 윈도우 Win+. / 맥 Ctrl+Cmd+Space 이모지 창으로 넣어도 바로 반응
+        const r = firstEmoji(this.value);
+        if (r && !/[a-z0-9가-힣ㄱ-ㅎ]/i.test(this.value.replace(r, ''))) { pickReaction(r); return; }
+        fillEmojis(this.value);
     });
-    $root.on('click', '.ism-ctx-pick', function (e) { if (!$(e.target).closest('.ism-ctx-pick-x').length) $(this).find('input')[0].focus(); });
+    $root.on('keydown', '.ism-ctx-q', function (e) {
+        if (e.key === 'Enter') { const b = $root.find('.ism-ctx-emojis [data-e]')[0]; if (b) pickReaction(b.dataset.e); }
+        else if (e.key === 'Escape') $root.find('.ism-ctx-pick-x').trigger('click');
+    });
+    $root.on('click', '.ism-ctx-emojis [data-e]', function () { pickReaction(this.dataset.e); });
+    $root.on('click', '.ism-ctx-pick-x', function () {
+        const $c = $root.find('.ism-ctx').removeClass('picking pc');
+        $c.find('.ism-ctx-pick-in, .ism-ctx-q').trigger('blur');
+    });
+    $root.on('click', '.ism-ctx-pick', function (e) { if (!$(e.target).closest('.ism-ctx-pick-x').length) $root.find($root.find('.ism-ctx').hasClass('pc') ? '.ism-ctx-q' : '.ism-ctx-pick-in')[0]?.focus(); });
     $root.on('input', '.ism-ctx-pick-in', function () {
         const r = firstEmoji(this.value);
         if (!r) { this.value = ''; return; }
-        const id = $root.find('.ism-ctx').data('id');
         this.blur();
-        if (setReaction(currentThread, id, 'user', r, false)) { persist(); rerender(); }
-        closeContext();
+        pickReaction(r);
     });
     $root.on('click', '.ism-ctx-menu [data-a]', function () {
         const a = this.dataset.a;
@@ -2393,6 +2422,8 @@ function healLauncher() {
 const REACTIONS = ['❤️', '👍', '👎', 'haha', '‼️', '❓', '😂', '🤣', '😭', '😋', '🔥', '🔫', '🥹', '😍', '🥺', '🙏', '💀', '👀', '😡', '🫶'];
 const reactLabel = r => r === 'haha' ? '<b class="ism-haha">haha</b>' : esc(r);
 const reactText = r => r;
+/** PC용 이모지 고르기 목록 (이모지 + 검색어) */
+const EMOJI_PICK = `😀 웃음 smile grin|😃 웃음 smile|😄 웃음 smile happy|😁 히죽 grin|😆 깔깔 laugh|😅 땀 sweat|🤣 빵터짐 rofl laugh|😂 웃겨 lol joy cry laugh|🙂 미소 smile|🙃 거꾸로 upside|🫠 녹음 melt|😉 윙크 wink|😊 수줍 blush smile|😇 천사 angel|🥰 사랑 love hearts|😍 하트눈 love heart eyes|🤩 반함 star|😘 뽀뽀 kiss|😗 뽀뽀 kiss|😚 뽀뽀 kiss|😙 뽀뽀 kiss|🥲 웃픔 tear smile|😋 맛있 yum tongue|😛 메롱 tongue|😜 메롱 윙크 tongue wink|🤪 미침 crazy zany|😝 메롱 tongue|🤑 돈 money|🤗 포옹 hug|🤭 쉿 웃음 giggle|🫢 헉 gasp|🫣 엿봄 peek|🤫 쉿 shh quiet|🤔 생각 think|🫡 경례 salute|🤐 입막 zip|🤨 의심 suspicious|😐 무표정 neutral|😑 무표정 expressionless|😶 말없음 silent|🫥 점선 dotted|😏 씩 smirk|😒 못마땅 unamused|🙄 눈굴림 eyeroll|😬 이크 grimace|😮‍💨 한숨 sigh exhale|🤥 거짓말 lie|😌 안도 relieved|😔 시무룩 pensive sad|😪 졸림 sleepy|🤤 침 drool|😴 잠 sleep zzz|😷 마스크 mask sick|🤒 아픔 sick fever|🤕 다침 hurt|🤢 메스꺼움 nausea|🤮 토 vomit|🥵 더움 hot|🥶 추움 cold|🥴 어지러움 woozy drunk|😵 어질 dizzy|😵‍💫 빙글 dizzy|🤯 충격 mind blown|🤠 카우보이 cowboy|🥳 파티 party|🥸 변장 disguise|😎 선글 cool|🤓 범생 nerd|🧐 관찰 monocle|😕 갸웃 confused|🫤 애매 meh|😟 걱정 worried|🙁 슬픔 frown|☹️ 슬픔 sad frown|😮 놀람 wow|😯 놀람 hushed|😲 깜놀 astonished|😳 당황 flushed|🥺 애원 pleading puppy|🥹 감동 울먹 holding tears|😦 헐 frown|😧 괴로움 anguish|😨 무서움 fear|😰 식은땀 anxious|😥 실망 sad|😢 눈물 cry tear|😭 엉엉 sob cry|😱 비명 scream|😖 괴로움 confounded|😣 끙 persevere|😞 실망 disappointed|😓 땀 sweat|😩 지침 weary|😫 피곤 tired|🥱 하품 yawn|😤 흥 huff|😡 화남 angry mad|😠 화 angry|🤬 욕 curse|😈 악마 devil|👿 악마 devil|💀 죽음 해골 skull dead|☠️ 해골 skull|💩 똥 poop|🤡 광대 clown|👻 유령 ghost|👽 외계인 alien|🤖 로봇 robot|😺 고양이 cat|😹 고양이 웃음 cat|😻 고양이 하트 cat love|🙈 안봄 monkey see|🙉 안들음 monkey|🙊 말안함 monkey|💋 키스 kiss lips|💌 편지 letter love|💘 큐피드 heart|💝 선물 heart|💖 반짝하트 heart|💗 하트 heart|💓 두근 heart|💞 하트 hearts|💕 하트 hearts|💟 하트 heart|❣️ 하트 heart|💔 상처 broken heart|❤️‍🔥 불하트 heart fire|❤️‍🩹 회복 heart|❤️ 빨강 하트 red heart love|🩷 분홍 pink heart|🧡 주황 orange heart|💛 노랑 yellow heart|💚 초록 green heart|💙 파랑 blue heart|🩵 하늘 light blue heart|💜 보라 purple heart|🤎 갈색 brown heart|🖤 검정 black heart|🩶 회색 grey heart|🤍 하양 white heart|💯 백점 100|💢 화 anger|💥 쾅 boom|💫 어질 dizzy|💦 물 땀 sweat drops|💨 휙 dash|💬 말 speech|💭 생각 thought|💤 잠 zzz|👋 안녕 wave hi|🤚 손 hand|✋ 손 stop hand|🖖 vulcan|👌 오케이 ok|🤌 이탈리아 pinched|🤏 조금 pinch|✌️ 브이 peace victory|🤞 행운 crossed|🫰 손하트 finger heart|🤟 사랑해 love you|🤘 락 rock|🤙 전화 call|👈 왼쪽 left|👉 오른쪽 right|👆 위 up|👇 아래 down|☝️ 하나 one|🫵 너 you|👍 좋아 like thumbs up|👎 싫어 dislike thumbs down|✊ 주먹 fist|👊 주먹 punch|🤛 주먹 fist|🤜 주먹 fist|👏 박수 clap|🙌 만세 hooray|🫶 하트손 heart hands|👐 손 hands|🤲 손 palms|🤝 악수 handshake|🙏 제발 감사 please pray thanks|✍️ 쓰기 write|💅 네일 nail|💪 힘 muscle strong|👀 눈 eyes look|👁️ 눈 eye|👅 혀 tongue|👄 입 mouth|🫦 입술 bite lip|🧠 뇌 brain|🫀 심장 heart|👶 아기 baby|🧒 아이 child|👦 소년 boy|👧 소녀 girl|🙇 꾸벅 bow sorry|🤦 이마짚 facepalm|🤷 몰라 shrug|🙆 오케이 ok|🙅 안돼 no|💁 정보 tipping|🙋 손들기 raise|🏃 달리기 run|💃 춤 dance|🕺 춤 dance|🐶 강아지 dog puppy|🐱 고양이 cat|🐭 쥐 mouse|🐰 토끼 rabbit|🦊 여우 fox|🐻 곰 bear|🐼 판다 panda|🐨 코알라 koala|🐯 호랑이 tiger|🦁 사자 lion|🐷 돼지 pig|🐸 개구리 frog|🐵 원숭이 monkey|🐔 닭 chicken|🐧 펭귄 penguin|🐤 병아리 chick|🦋 나비 butterfly|🐍 뱀 snake|🐢 거북 turtle|🐳 고래 whale|🐬 돌고래 dolphin|🦈 상어 shark|🌸 벚꽃 꽃 flower|🌹 장미 rose|🌻 해바라기 sunflower|🌷 튤립 tulip|🍀 행운 clover|🌈 무지개 rainbow|☀️ 해 sun|🌙 달 moon|⭐ 별 star|🌟 별 star|✨ 반짝 sparkle|⚡ 번개 lightning|🔥 불 fire hot lit|💧 물방울 drop|🌊 파도 wave|❄️ 눈 snow|☃️ 눈사람 snowman|🍎 사과 apple|🍓 딸기 strawberry|🍑 복숭아 peach|🍒 체리 cherry|🍉 수박 watermelon|🍋 레몬 lemon|🍌 바나나 banana|🥑 아보카도 avocado|🍆 가지 eggplant|🌶️ 고추 pepper|🍕 피자 pizza|🍔 햄버거 burger|🍟 감자튀김 fries|🌭 핫도그 hotdog|🍜 라면 ramen noodle|🍣 초밥 sushi|🍚 밥 rice|🍗 치킨 chicken|🥩 고기 meat|🍰 케이크 cake|🎂 생일 birthday cake|🍩 도넛 donut|🍪 쿠키 cookie|🍫 초콜릿 chocolate|🍦 아이스크림 icecream|☕ 커피 coffee|🧋 버블티 boba|🍺 맥주 beer|🍻 건배 cheers beer|🥂 건배 cheers|🍷 와인 wine|🍸 칵테일 cocktail|🍾 샴페인 champagne|🎉 축하 party tada|🎊 축하 confetti|🎁 선물 gift|🎈 풍선 balloon|🏆 트로피 trophy|🥇 금메달 gold|⚽ 축구 soccer|🏀 농구 basketball|🎮 게임 game|🎧 음악 headphone|🎵 음표 music|🎶 노래 music|🎤 마이크 mic|📱 폰 phone|💻 노트북 laptop|📸 사진 camera|💰 돈 money bag|💸 돈 money|💎 다이아 diamond gem|🔫 총 gun|💣 폭탄 bomb|🔪 칼 knife|🗡️ 칼 dagger|💊 약 pill|💉 주사 syringe|🚬 담배 cigarette|⚰️ 관 coffin|🚗 차 car|✈️ 비행기 plane|🚀 로켓 rocket|🏠 집 home house|⏰ 알람 alarm|⌛ 시간 time|📌 핀 pin|✅ 체크 check yes|❌ 엑스 x no|⭕ 동그라미 o|❗ 느낌표 exclamation|‼️ 느낌표 exclamation|❓ 물음표 question|⁉️ 물음표 interrobang|⚠️ 경고 warning|🚫 금지 no|🆗 ok|🆒 cool|🆕 new|🔞 19 adult|💤 졸림 zzz`.split('|').map(x => { const i = x.indexOf(' '); return [x.slice(0, i), x.slice(i + 1)]; });
 /** 입력값에서 첫 이모지 하나만 꺼냄 (아무 이모지나 반응으로 쓰기) */
 function firstEmoji(t) {
     t = String(t || '').trim();
@@ -2461,6 +2492,7 @@ function openContext(id, $bubble) {
   ${contactById(currentThread)?.type === 'group' ? reactorsHtml(m) : ''}
   <div class="ism-ctx-bar"><div class="ism-ctx-scroll">${(mine && !REACTIONS.includes(mine) ? [mine, ...REACTIONS] : REACTIONS).map(r => `<button data-r="${esc(r)}" class="${mine === r ? 'on' : ''}">${reactLabel(r)}</button>`).join('')}</div><button class="ism-ctx-more" aria-label="다른 이모지">${SVG_SMILEY}</button></div>
   <div class="ism-ctx-pick"><span class="ism-ctx-pick-face">${SVG_SMILEY}</span><button class="ism-ctx-pick-x" aria-label="닫기"><svg viewBox="0 0 24 24" width="14" height="14"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button><input class="ism-ctx-pick-in" type="text" enterkeyhint="done" autocomplete="off" autocorrect="off" spellcheck="false"><i></i><i></i></div>
+  <div class="ism-ctx-grid"><div class="ism-ctx-search"><svg viewBox="0 0 24 24" width="18" height="18"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input class="ism-ctx-q" type="text" placeholder="이모지 검색" autocomplete="off" spellcheck="false"></div><div class="ism-ctx-emojis"></div></div>
   <div class="ism-ctx-menu">
     ${lastRun && !ourGenerating ? '<button data-a="regen"><span>답장 다시 받기</span>' + SVG_REFRESH + '</button>' : ''}
     ${m.img || m.pic ? '' : '<button data-a="copy"><span>복사</span><svg viewBox="0 0 24 24" width="20" height="20"><rect x="8" y="8" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button>'}
