@@ -1672,3 +1672,42 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-lbottom .ism-search > svg path { stroke-width: 1.9; }
 #ism-root .ism-mic svg { width: 19px; height: 19px; }
 #ism-root .ism-trash svg { width: 22px; height: 22px; }
+
+/* ---- 실제 iOS 26 치수: 입력줄 / 뒤로 / 검색 아이콘 ---- */
+/* 뒤로: 숫자 없으면 44px 동그라미, 있으면 알약 */
+#ism-root .ism-back { height: 44px !important; min-width: 44px; padding: 0 !important; justify-content: center; gap: 6px !important; border-radius: 22px !important; }
+#ism-root .ism-back.has-badge { padding: 0 9px 0 15px !important; }
+#ism-root .ism-back svg { width: 10px; height: 18px; }
+#ism-root .ism-back svg path { stroke-width: 2.2; }
+#ism-root .ism-back:not(.has-badge) svg { margin-left: -2px; }
+
+/* + 버튼 40px, 아이콘 15px 얇게 */
+#ism-root .ism-plus { width: 40px !important; height: 40px !important; }
+#ism-root .ism-plus svg { width: 17px; height: 17px; }
+#ism-root .ism-plus svg path { stroke-width: 1.9; }
+
+/* 입력창 40px */
+#ism-root .ism-inputbar { gap: 9px !important; padding: 8px 16px 10px !important; }
+#ism-root .ism-field { min-height: 40px !important; border-radius: 20px !important; padding: 0 5px 0 16px !important; }
+#ism-root .ism-field textarea { padding: 9px 0 !important; min-height: 40px !important; line-height: 22px !important; }
+#ism-root .ism-fmic { height: 40px !important; padding: 0 7px !important; }
+#ism-root .ism-fmic svg { width: 19px; height: 19px; }
+
+/* 보내기: 파란 알약(38×28) + 얇은 화살표 */
+#ism-root .ism-send {
+    width: 38px !important; height: 28px !important;
+    margin: 0 0 6px 4px !important;
+    border-radius: 14px !important;
+    background: var(--ism-me) !important;
+    display: none;
+    align-items: center; justify-content: center;
+}
+#ism-root .ism-field.has-text .ism-send { display: inline-flex !important; }
+#ism-root .ism-send svg { width: 14px !important; height: 16px !important; }
+
+/* 목록 검색창: 돋보기와 마이크 같은 크기로 */
+#ism-root .ism-lbottom .ism-search > svg { width: 16px !important; height: 16px !important; }
+#ism-root .ism-lbottom .ism-search > svg circle,
+#ism-root .ism-lbottom .ism-search > svg path { stroke-width: 1.7 !important; }
+#ism-root .ism-mic svg { width: 20px !important; height: 20px !important; }
+#ism-root .ism-mic svg rect, #ism-root .ism-mic svg path { stroke-width: 2 !important; }
