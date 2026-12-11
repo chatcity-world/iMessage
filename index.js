@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.8.3';
+const ISM_VERSION = '3.8.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2144,9 +2144,10 @@ function bindUI() {
         if (!drag.moved && Math.hypot(dx, dy) < 6) return;
         drag.moved = true;
         const sz = 52;
+        const off = fixedOffset();
         $launcher.css({
-            left: Math.min(window.innerWidth - sz - 4, Math.max(4, drag.rect.left + dx)),
-            top: Math.min(window.innerHeight - sz - 4, Math.max(4, drag.rect.top + dy)),
+            left: Math.min(window.innerWidth - sz - 4, Math.max(4, drag.rect.left + dx)) - off.x,
+            top: Math.min(window.innerHeight - sz - 4, Math.max(4, drag.rect.top + dy)) - off.y,
             right: 'auto', bottom: 'auto',
         });
     });
@@ -2154,7 +2155,9 @@ function bindUI() {
         if (!drag) return;
         if (drag.moved) {
             const r = $launcher[0].getBoundingClientRect();
-            settings()[noFrame() ? 'launcherPos' : 'launcherPosPC'] = { left: r.left / window.innerWidth, top: r.top / window.innerHeight };
+            const vv = window.visualViewport;
+            const W = vv?.width || window.innerWidth, H = vv?.height || window.innerHeight;
+            settings()[noFrame() ? 'launcherPos' : 'launcherPosPC'] = { left: (r.left - (vv?.offsetLeft || 0)) / W, top: (r.top - (vv?.offsetTop || 0)) / H };
             applyLauncher();
             save();
         } else {
@@ -2168,13 +2171,30 @@ function bindUI() {
 }
 
 /** iOS: 실제 보이는 화면 높이(주소창·키보드 제외)를 CSS 변수로 */
+/**
+ * position:fixed 기준점 보정. 테마가 <html>에 transform/filter 등을 걸면 fixed가 화면이 아니라
+ * <html> 상자 기준이 됨 → 화면 기준 (0,0)이 실제로 어디 찍히는지 재서 빼줌
+ */
+let $probe = null;
+function fixedOffset() {
+    if (!$probe || !document.documentElement.contains($probe[0])) {
+        $probe = $('<div class="slk-no-theme" data-slk-no-theme aria-hidden="true"></div>');
+        $probe[0].style.cssText = 'position:fixed!important;left:0!important;top:0!important;width:1px!important;height:1px!important;visibility:hidden!important;pointer-events:none!important;transform:none!important;margin:0!important;';
+        document.documentElement.appendChild($probe[0]);
+    }
+    const r = $probe[0].getBoundingClientRect();
+    return { x: r.left, y: r.top };
+}
+
 function updateViewport() {
     if (!$root) return;
     const v = window.visualViewport;
+    const off = fixedOffset();
     const h = Math.round(v?.height || window.innerHeight);
-    const top = Math.round(v?.offsetTop || 0);
+    const top = Math.round((v?.offsetTop || 0) - off.y);
     $root[0].style.setProperty('--ism-vh', `${h}px`);
     $root[0].style.setProperty('--ism-vt', `${top}px`);
+    $root[0].style.setProperty('--ism-vl', `${Math.round(-off.x)}px`);
     const focused = document.activeElement && $root[0].contains(document.activeElement) && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName);
     $root.toggleClass('ism-kb', focused || (!!v && window.innerHeight - v.height > 150));
 }
@@ -2189,51 +2209,39 @@ function applyLauncher() {
     $('#ism_inbtn').toggle(!!(s.enabled && available() && !floating));
     const pc = !noFrame();
     document.documentElement.classList.toggle('ism-pc-launch', pc && !s.launcherPosPC && $launcher.is(':visible'));
-    if (pc) {
-        if (s.launcherPosPC) {
-            $launcher.css({
-                left: Math.min(window.innerWidth - sz - 4, s.launcherPosPC.left * window.innerWidth),
-                top: Math.min(window.innerHeight - sz - 4, s.launcherPosPC.top * window.innerHeight),
-                right: 'auto', bottom: 'auto',
-            });
-            healLauncher();
-            return;
-        }
-        // 기본: 메인 입력창 오른쪽 위에 딱 붙여서 (입력창·리롤 버튼 안 가리게, 채팅 하단 여백도 같이 늘림)
+    const v = window.visualViewport;
+    const W = v?.width || window.innerWidth, H = v?.height || window.innerHeight;
+    const vx = v?.offsetLeft || 0, vy = v?.offsetTop || 0;
+    const off = fixedOffset();
+    const place = (x, y) => {
+        x = Math.min(W - sz - 4, Math.max(4, x));
+        y = Math.min(H - sz - 4, Math.max(4, y));
+        $launcher.css({ left: Math.round(vx + x - off.x), top: Math.round(vy + y - off.y), right: 'auto', bottom: 'auto' });
+    };
+    const saved = pc ? s.launcherPosPC : s.launcherPos;
+    if (saved) place(saved.left * W, saved.top * H);
+    else if (pc) {
+        // 기본: 메인 입력창 오른쪽 위 (입력창·리롤 버튼 안 가리게, 채팅 하단 여백도 같이 늘림)
         const form = document.querySelector('#send_form') || document.querySelector('#form_sheld');
         const r = form?.getBoundingClientRect();
-        if (r && r.width && r.top - sz - 12 > 0 && r.right - sz > 0) {
-            $launcher.css({ left: Math.round(r.right - sz), top: Math.round(r.top - sz - 12), right: 'auto', bottom: 'auto' });
-        } else {
-            $launcher.css({ left: 'auto', top: 'auto', right: 16, bottom: 110 });
-        }
-        healLauncher();
-        return;
-    }
-    if (s.launcherPos) {
-        $launcher.css({
-            left: Math.min(window.innerWidth - sz - 4, s.launcherPos.left * window.innerWidth),
-            top: Math.min(window.innerHeight - sz - 4, s.launcherPos.top * window.innerHeight),
-            right: 'auto', bottom: 'auto',
-        });
-    } else {
-        $launcher.css({ left: 'auto', top: 'auto', right: 16, bottom: 110 });
-    }
+        if (r && r.width && r.top - sz - 12 > 0) place(r.right - sz, r.top - sz - 12);
+        else place(W - 16 - sz, H - 110 - sz);
+    } else place(W - 16 - sz, H - 110 - sz);
     healLauncher();
 }
 
-/** 버튼이 화면 밖에 있으면 기본 자리(오른쪽 아래)로 되돌림 */
+/** 버튼이 화면 밖이면 저장된 위치 지우고 기본 자리로 */
 function healLauncher() {
-    if (!$launcher?.is(':visible')) return;
+    if (!$launcher || $launcher[0].style.display === 'none') return;
     const r = $launcher[0].getBoundingClientRect();
     const W = window.innerWidth, H = window.innerHeight;
-    const off = !r.width || r.right < 20 || r.bottom < 20 || r.left > W - 20 || r.top > H - 20 || r.top < 0;
-    if (!off) return;
+    if (r.width && r.right > 20 && r.bottom > 20 && r.left < W - 20 && r.top < H - 20 && r.top >= 0) return;
     dlog('launcher off-screen → reset', { l: Math.round(r.left), t: Math.round(r.top), W, H });
     const s = settings();
+    if (!s.launcherPos && !s.launcherPosPC) return;
     delete s.launcherPos; delete s.launcherPosPC;
     save();
-    $launcher.css({ left: 'auto', top: 'auto', right: 16, bottom: 110 });
+    applyLauncher();
 }
 
 function openSheet(id) {
@@ -3002,7 +3010,6 @@ document.addEventListener('click', (e) => {
     inbtnAt = Date.now();
     dlog('input icon tapped');
     // 실리태번 입력창 키보드를 먼저 내리고, 탭이 다 끝난 뒤에 열기 (바로 열면 같은 탭이 배경을 눌러 닫힘)
-    try { document.activeElement?.blur?.(); } catch { /* ignore */ }
     setTimeout(() => openPhone(), 120);
 }, true);
 
@@ -3089,6 +3096,11 @@ jQuery(async () => {
     setInterval(() => { if (!noFrame()) applyLauncher(); }, 2000);
     window.visualViewport?.addEventListener('resize', updateViewport);
     window.visualViewport?.addEventListener('scroll', updateViewport);
+    let scrollRaf = 0;
+    window.addEventListener('scroll', () => {
+        if (scrollRaf) return;
+        scrollRaf = requestAnimationFrame(() => { scrollRaf = 0; updateViewport(); if (!phoneOpen) applyLauncher(); });
+    }, { passive: true });
 
     updateInjection();
     console.log('[iMessage] loaded');
