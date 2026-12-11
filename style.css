@@ -1763,3 +1763,11 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root.ism-dark .ism-lbottom .ism-search input::placeholder { color: #98989f !important; }
 
 /* 실리태번 입력창 옆 iMessage 아이콘: 모양·크기는 테마/실리태번 기본 버튼 스타일을 그대로 따름 */
+
+/* 입력줄은 다시 화면 흐름 안에(키보드 올라올 때 같이 올라오게), 배경만 투명 */
+#ism-root .ism-inputbar { position: relative !important; left: auto; right: auto; bottom: auto; flex: 0 0 auto; }
+#ism-root .ism-thread { padding-bottom: 8px !important; }
+#ism-root.ism-noframe .ism-thread,
+#ism-root.ism-noframe.ism-kb .ism-thread { padding-bottom: 8px !important; }
+/* 떠 있는 버튼은 항상 보이는 크기·층 */
+#ism-launcher { visibility: visible !important; opacity: 1 !important; }
