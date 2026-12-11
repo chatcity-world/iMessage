@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.20.0';
+const ISM_VERSION = '3.20.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -655,7 +655,6 @@ function buildQuietPrompt(tid, task) {
     const lines = [];
     const common = [
         `- It's ${user}'s phone: only texts exchanged with ${user} (never texts between other people).`,
-        ...HUMAN_RULES,
         TIME_RULE,
         ...langRules(tc?.type === 'group'),
         `- Optional tapback on ${user}'s last message, as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[REACT: haha or one emoji]. Sometimes, at most one per person.`,
@@ -674,6 +673,7 @@ function buildQuietPrompt(tid, task) {
             ...members.map(m => m.type === 'char'
                 ? `- ${m.name}: the main character (character card).`
                 : `- ${m.name}: NPC in this story.${m.desc ? ' Profile: ' + m.desc : ''}`),
+            ...HUMAN_RULES,
             timeContext(tid, now),
             ...crossContext(tid),
             'Group chat so far (oldest → newest):', history, '',
@@ -696,6 +696,7 @@ function buildQuietPrompt(tid, task) {
                 `${name} is an NPC (not the main character).${tc.desc ? ` Profile: ${tc.desc}` : ''}`,
             );
         }
+        lines.push(...HUMAN_RULES);
         lines.push(
             timeContext(tid, now),
             ...crossContext(tid),
