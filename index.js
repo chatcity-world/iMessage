@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.2';
+const ISM_VERSION = '3.31.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -980,9 +980,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null } = {}) {
     if (!available() || !contactById(tid)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, origin: currentOrigin });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, origin: currentOrigin });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -1346,6 +1346,11 @@ async function runQueue() {
         while (queue.length) {
             const job = queue.shift();
             await waitMainIdle();
+            // 내 메인 메시지에서 나온 작업인데 그 사이 AI 답이 나왔으면 건너뜀 (그 답에 문자가 있으면 그쪽에서 옮김 → 두 번 들어가는 것 방지)
+            if (Number.isInteger(job.fromUserIdx) && (ctx().chat || []).slice(job.fromUserIdx + 1).some(m => !m.is_user && !m.is_system && looksLikeTexting(m.mes))) {
+                dlog('skip job (AI replied after my message)', threadName(job.tid));
+                continue;
+            }
             setTyping(job.tid, true);
             updateInjection(true);
             let items = [];
@@ -1955,6 +1960,13 @@ function pickSender(text, pos, msg) {
     return isMultiCard(mainContact()) ? null : mainContact();
 }
 
+/** 메인 메시지에 문자 장면이 있나 (키워드 / "이름: 내용" 줄 2개 이상) */
+function looksLikeTexting(text) {
+    const lower = String(text || '').toLowerCase();
+    if (keywordList().some(k => lower.includes(k.toLowerCase()))) return true;
+    return extractNamedLines(text, peopleContacts()).length >= 2;
+}
+
 async function checkMainChat(atIndex) {
     const s = settings();
     if (!s.enabled || !s.autoDetect || !available()) return;
@@ -2024,7 +2036,7 @@ async function checkMainChat(atIndex) {
             `The latest story message shows activity in the group chat "${g.name}" on ${userName()}'s phone (members: ${groupMembers(g).map(m => m.name).join(', ')}). ` +
             'Transcribe the group chat messages that appear in the story, in order, one bubble per line as "Name: message". If the story quotes the exact words, use them; if it only describes them, write the natural messages. ' +
             `If ${userName()} sent something to the group in this scene, put it on lines starting with ">> ". Do not invent messages the story does not imply.`,
-            { allowSkip: true, allowUserLines: !!msg.is_user });
+            { allowSkip: true, allowUserLines: !!msg.is_user, fromUserIdx: msg.is_user ? idx : null });
         return;
     }
 
@@ -2056,7 +2068,7 @@ async function checkMainChat(atIndex) {
         `If the story already states or quotes what the text says, use that content (you may split it into bubbles). ` +
         `If the narration actually describes ${userName()} texting ${who.name}: FIRST output ${userName()}'s text exactly as the story gives it (or a natural version of what the story says was sent), one bubble per line, each line starting with ">> ". THEN write ${who.name}'s reply (or [NO_REPLY]/[SEEN] if ${who.name} realistically wouldn't reply now). ` +
         `IMPORTANT: this is ${userName()}'s phone. If the text in the story was sent to someone OTHER than ${userName()} (e.g. to another character), or was exchanged between other characters, ${userName()} cannot see it: output ONLY [NOT_FOR_USER].`,
-        { allowSkip: true, allowUserLines: true },
+        { allowSkip: true, allowUserLines: true, fromUserIdx: msg.is_user ? idx : null },
     );
 }
 
