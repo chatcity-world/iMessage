@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.16.1';
+const ISM_VERSION = '3.17.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2215,12 +2215,19 @@ function bindUI() {
 </div>`);
         requestAnimationFrame(() => $root.find('.ism-sheet').addClass('show'));
     });
-    // 단톡 헤더(이름) 탭 → 그룹 이름 바꾸기
-    $root.on('click', '.ism-v-thread .ism-contact', () => {
+    // 헤더(프사·이름) 탭 → 메뉴: 단톡이면 이름 바꾸기 + 대화 전체 삭제
+    const showSheet = (html, focusRename) => {
+        $root.find('.ism-sheet').remove();
+        $root.find('.ism-screen').append(html);
+        requestAnimationFrame(() => {
+            $root.find('.ism-sheet').addClass('show');
+            if (focusRename) { const i = $root.find('.ism-rename-in')[0]; i?.focus(); i?.select(); }
+        });
+    };
+    const openRenameGroup = () => {
         const tc = contactById(currentThread);
         if (tc?.type !== 'group') return;
-        $root.find('.ism-sheet').remove();
-        $root.find('.ism-screen').append(`
+        showSheet(`
 <div class="ism-sheet ism-rename">
   <div class="ism-sheet-box">
     <div class="ism-sheet-preview">그룹 이름</div>
@@ -2228,8 +2235,47 @@ function bindUI() {
     <button data-a="rename">완료</button>
   </div>
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
+</div>`, true);
+    };
+    $root.on('click', '.ism-v-thread .ism-contact', () => {
+        const tc = contactById(currentThread);
+        if (!tc) return;
+        showSheet(`
+<div class="ism-sheet ism-headmenu">
+  <div class="ism-sheet-box">
+    <div class="ism-sheet-preview">${esc(tc.name)}</div>
+    ${tc.type === 'group' ? '<button data-h="rename">그룹 이름 변경</button>' : ''}
+    <button data-h="clear" class="danger">대화 내용 전체 삭제</button>
+  </div>
+  <button class="ism-sheet-cancel" data-a="cancel">취소</button>
 </div>`);
-        requestAnimationFrame(() => { $root.find('.ism-sheet').addClass('show'); const i = $root.find('.ism-rename-in')[0]; i?.focus(); i?.select(); });
+    });
+    $root.on('click', '.ism-sheet [data-h]', function () {
+        const h = this.dataset.h;
+        if (h === 'rename') { closeSheet(); setTimeout(openRenameGroup, 260); return; }
+        if (h === 'clear') {
+            closeSheet();
+            setTimeout(() => showSheet(`
+<div class="ism-sheet ism-headmenu">
+  <div class="ism-sheet-box">
+    <div class="ism-sheet-preview">이 대화의 모든 메시지가 삭제돼요. 되돌릴 수 없어요.</div>
+    <button data-h="clearok" class="danger">전체 삭제</button>
+  </div>
+  <button class="ism-sheet-cancel" data-a="cancel">취소</button>
+</div>`), 260);
+            return;
+        }
+        if (h === 'clearok') {
+            closeSheet();
+            const th = thread(currentThread);
+            if (th) {
+                th.messages = [];
+                th.summary = '';
+                delete th.pending; delete th.seenAt; delete th.seenId;
+                delete drafts?.[currentThread];
+            }
+            persist(); updateInjection(); renderBadge(); rerender();
+        }
     });
     $root.on('keydown', '.ism-rename-in', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $root.find('.ism-sheet [data-a=rename]').trigger('click'); } });
     $root.on('click', '[data-retry]', function () {
