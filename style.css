@@ -1822,49 +1822,55 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-lbottom, #ism-root .ism-lbottom::before, #ism-root .ism-lbottom::after { background: none !important; box-shadow: none !important; }
 
 /* ================= 탭백 반응 ================= */
-#ism-root .ism-row.has-tb { margin-top: 24px !important; }
+#ism-root .ism-row.has-tb { margin-top: 22px !important; }
 #ism-root .ism-bubble.ism-photo { overflow: visible !important; }
-#ism-root .ism-tbs { position: absolute; top: -25px; display: flex; flex-direction: row-reverse; z-index: 2; pointer-events: none; }
-#ism-root .ism-row.them .ism-tbs { right: -22px; }
-#ism-root .ism-row.me .ism-tbs { left: -22px; flex-direction: row; }
+/* 길게 누를 때 아이폰 기본 글자 선택·복사 팝업이 뜨지 않게 */
+#ism-root .ism-bubble, #ism-root .ism-bubble * { -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important; }
+#ism-root .ism-tbs { position: absolute; top: -22px; display: flex; z-index: 2; pointer-events: none; }
+#ism-root .ism-row.them .ism-tbs { right: -16px; flex-direction: row-reverse; }
+#ism-root .ism-row.me .ism-tbs { left: -16px; flex-direction: row; }
 #ism-root .ism-tb {
     position: relative;
-    width: 30px; height: 30px; border-radius: 50%;
+    width: 34px; height: 34px; box-sizing: border-box; border-radius: 50%;
     display: flex; align-items: center; justify-content: center;
-    font-size: 16px; line-height: 1;
-    background: var(--ism-them);
-    border: 2px solid var(--ism-bg);
-    margin-left: calc(var(--k) * -10px);
+    font-size: 19px; line-height: 1;
+    background: var(--ism-tb-them, #E9E9EB);
+    box-shadow: 0 0 0 2px var(--ism-bg);
+    margin-left: calc(var(--k) * -12px);
 }
+#ism-root.ism-dark .ism-tb { --ism-tb-them: #3a3a3c; }
 #ism-root .ism-tb.mine { background: var(--ism-me); }
-#ism-root .ism-tb i { position: absolute; border-radius: 50%; background: inherit; border: 2px solid var(--ism-bg); }
-#ism-root .ism-tb i:nth-of-type(1) { width: 9px; height: 9px; bottom: -5px; }
-#ism-root .ism-tb i:nth-of-type(2) { width: 5px; height: 5px; bottom: -11px; }
-#ism-root .ism-row.them .ism-tb i:nth-of-type(1) { left: 1px; }
-#ism-root .ism-row.them .ism-tb i:nth-of-type(2) { left: -4px; }
-#ism-root .ism-row.me .ism-tb i:nth-of-type(1) { right: 1px; }
-#ism-root .ism-row.me .ism-tb i:nth-of-type(2) { right: -4px; }
-#ism-root .ism-haha { font: 800 10px/1 var(--ism-font); letter-spacing: -.5px; color: #FF2D55; }
+/* 말 꼬리 점 두 개 (말풍선 쪽 아래로) */
+#ism-root .ism-tb i { position: absolute; border-radius: 50%; background: inherit; box-shadow: 0 0 0 2px var(--ism-bg); }
+#ism-root .ism-tb i:nth-of-type(1) { width: 10px; height: 10px; bottom: -2px; }
+#ism-root .ism-tb i:nth-of-type(2) { width: 5px; height: 5px; bottom: -8px; }
+#ism-root .ism-row.them .ism-tb i:nth-of-type(1) { left: 0; }
+#ism-root .ism-row.them .ism-tb i:nth-of-type(2) { left: -5px; }
+#ism-root .ism-row.me .ism-tb i:nth-of-type(1) { right: 0; }
+#ism-root .ism-row.me .ism-tb i:nth-of-type(2) { right: -5px; }
+#ism-root .ism-tb i:nth-of-type(1) { z-index: -1; }
+#ism-root .ism-haha { font: 800 11px/1 var(--ism-font); letter-spacing: -.5px; color: #FF2D55; }
 #ism-root .ism-tb.mine .ism-haha { color: #fff; }
 
-/* 꾹 누르기 메뉴 */
+/* 꾹 누르기: 흐린 배경 + 띄운 말풍선 + 반응 바 + 메뉴 */
 #ism-root .ism-ctx { position: absolute; inset: 0; z-index: 40; }
-#ism-root .ism-ctx-bg { position: absolute; inset: 0; background: rgba(0,0,0,.18); opacity: 0; transition: opacity .18s; -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+#ism-root .ism-ctx-bg { position: absolute; inset: 0; background: rgba(0,0,0,.12); opacity: 0; transition: opacity .18s; -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
 #ism-root .ism-ctx.show .ism-ctx-bg { opacity: 1; }
-#ism-root .ism-row.ism-lift { position: relative; z-index: 41; }
+#ism-root .ism-ctx-lift { position: absolute !important; z-index: 41; margin: 0 !important; display: block !important; pointer-events: none; }
+#ism-root .ism-ctx-lift .ism-bubble { box-sizing: border-box; }
 #ism-root .ism-ctx-bar, #ism-root .ism-ctx-menu {
     position: absolute; z-index: 42;
-    background: var(--ism-chip); box-shadow: 0 10px 40px rgba(0,0,0,.2);
-    opacity: 0; transform: scale(.9); transition: opacity .16s, transform .16s;
+    background: var(--ism-chip); box-shadow: 0 8px 30px rgba(0,0,0,.18);
+    opacity: 0; transform: scale(.92); transition: opacity .16s, transform .16s;
 }
 #ism-root .ism-ctx.show .ism-ctx-bar, #ism-root .ism-ctx.show .ism-ctx-menu { opacity: 1; transform: none; }
-#ism-root .ism-ctx-bar { display: flex; gap: 2px; padding: 6px 8px; border-radius: 26px; height: 52px; box-sizing: border-box; align-items: center; }
-#ism-root .ism-ctx-bar button { width: 40px; height: 40px; border-radius: 50%; display: flex !important; align-items: center; justify-content: center; font-size: 26px; line-height: 1; }
+#ism-root .ism-ctx-bar { display: flex; gap: 0; padding: 5px 6px; border-radius: 28px; height: 52px; box-sizing: border-box; align-items: center; }
+#ism-root .ism-ctx-bar button { width: 42px; height: 42px; border-radius: 50%; display: flex !important; align-items: center; justify-content: center; font-size: 26px; line-height: 1; }
 #ism-root .ism-ctx-bar button.on { background: var(--ism-me) !important; }
-#ism-root .ism-ctx-bar .ism-haha { font-size: 13px; }
+#ism-root .ism-ctx-bar .ism-haha { font-size: 14px; }
 #ism-root .ism-ctx-bar button.on .ism-haha { color: #fff; }
-#ism-root .ism-ctx-menu { min-width: 220px; border-radius: 22px; padding: 6px 0; overflow: hidden; }
-#ism-root .ism-ctx-menu button { display: flex !important; align-items: center; justify-content: space-between; width: 100%; box-sizing: border-box; padding: 12px 18px; font: 400 17px var(--ism-font); color: var(--ism-text); }
+#ism-root .ism-ctx-menu { min-width: 230px; border-radius: 24px; padding: 4px 0; overflow: hidden; }
+#ism-root .ism-ctx-menu button { display: flex !important; align-items: center; justify-content: space-between; width: 100%; box-sizing: border-box; padding: 13px 20px; font: 400 17px var(--ism-font); color: var(--ism-text); }
 #ism-root .ism-ctx-menu button + button { border-top: .5px solid var(--ism-line); }
 #ism-root .ism-ctx-menu button.danger { color: #FF3B30; }
 #ism-root .ism-ctx-menu button svg { width: 20px; height: 20px; flex: 0 0 auto; }

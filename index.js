@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.12.0';
+const ISM_VERSION = '3.12.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2420,7 +2420,16 @@ function openContext(id, $bubble) {
   </div>
 </div>`);
     $screen.append($c);
-    $bubble.closest('.ism-row').addClass('ism-lift');
+    // 누른 말풍선을 복제해서 흐린 배경 위 같은 자리에 띄움 (원본은 스크롤 영역 안이라 위로 못 올림)
+    try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+    const $clone = $bubble.clone();
+    $clone.find('.ism-tbs').remove();
+    const $lift = $(`<div class="ism-ctx-lift ism-row ${isMe ? 'me' : 'them'}"></div>`).append($clone);
+    $lift.css({ left: (br.left - sr.left) + 'px', top: (br.top - sr.top) + 'px', width: br.width + 'px' });
+    const bcs = getComputedStyle($bubble[0]);
+    $clone.css({ maxWidth: 'none', width: Math.ceil(br.width) + 1 + 'px', height: Math.ceil(br.height) + 'px', margin: 0, fontSize: bcs.fontSize, lineHeight: bcs.lineHeight, fontFamily: bcs.fontFamily, letterSpacing: bcs.letterSpacing });
+    $clone.find('.ism-tr').each(function (k) { const o = $bubble.find('.ism-tr')[k]; if (o) { const cs2 = getComputedStyle(o); $(this).css({ fontSize: cs2.fontSize, lineHeight: cs2.lineHeight }); } });
+    $c.append($lift);
     // 위치: 반응 바는 말풍선 바로 위, 메뉴는 아래 (공간 없으면 위로)
     const $bar = $c.find('.ism-ctx-bar'), $menu = $c.find('.ism-ctx-menu');
     const H = sr.height, barH = 52, menuH = $menu.outerHeight() || 200;
