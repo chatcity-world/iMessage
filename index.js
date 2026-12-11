@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.4';
+const ISM_VERSION = '3.31.5';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -623,6 +623,7 @@ function langRules(group) {
 
 const HUMAN_RULES = [
     '- VOICE: each person texts exactly like themselves — their personality, vocabulary, humor and attitude toward the user from the character card/profile and the story decide the tone and wording (vocabulary, slang, emoji, punctuation, how warm or cold). A serious person texts properly; a chaotic one texts messy. Nobody sounds like an AI, and nobody sounds like anyone else.',
+    '- EMOJI: most bubbles have no emoji at all. At most one now and then, and only if it suits that person.',
     '- BUBBLES ARE SHORT: most are 2–10 words, max ~12. One thought per bubble — never two sentences in one bubble. More to say = more bubbles (a chatty person sends many short ones).',
     '- Real texting: no narration/actions/*asterisks*/quotes, don\'t echo or summarize what was said, don\'t wrap up or say goodbye — leave the chat open.',
     '- FACTS: never change anything already established in the messages or the story (places, times, numbers, names, plans, who did what) — what the user said is final. Don\'t invent new specific details that aren\'t established.',
