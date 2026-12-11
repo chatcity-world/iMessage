@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.19.3';
+const ISM_VERSION = '3.20.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -571,28 +571,18 @@ const queue = [];
 function langRules(group) {
     if (settings().outputLang === 'en') {
         return [
-            '- Write the text messages in natural, casual ENGLISH (how a native speaker actually texts).',
-            '- After each English message, on the SAME line, add " ||| " and its Korean translation. the Korean translation must be FAITHFUL: same meaning, same length, nothing added or removed or explained (keep slang/nicknames/jargon as-is, e.g. rugby "locks" → "록"), and copy every emoji EXACTLY in the same place (never replace an emoji with ㅋㅋ/ㅠㅠ or drop it). Only the wording should feel like natural Korean texting (반말/존댓말은 관계대로, 번역투 금지).',
-            group ? '  Format per line: <Name>: <English message> ||| <한국어 번역>' : '  Format per line: <English message> ||| <한국어 번역>',
+            `- Language: casual English texting. After each message, on the SAME line: " ||| " + a FAITHFUL Korean translation (same meaning and length, nothing added, emoji kept exactly in place, natural Korean texting, 반말/존댓말은 관계대로). Line format: ${group ? '<Name>: ' : ''}<English> ||| <한국어>`,
         ];
     }
-    return ['- Write the text messages in KOREAN (한국어) the way Koreans actually text: 반말/존댓말은 관계대로, ㅋㅋ/ㅠㅠ/줄임말·마침표 생략은 가벼운 성격일 때만 (진지한 성격은 맞춤법 지킨 짧은 문장), 번역투·문어체 금지 ("~하는 것 같아요!" "정말 기뻐요 😊" 같은 AI 말투 금지).'];
+    return ['- Language: 한국어로, 실제 한국 사람이 문자하듯 (반말/존댓말은 관계대로, 번역투·AI 말투 금지).'];
 }
 
 const HUMAN_RULES = [
-    '- VOICE FIRST: each sender must sound unmistakably like THEMSELVES — the same person the story shows. Before writing, silently recall how this person actually talks in the story and character card: their vocabulary, catchphrases, sentence length, humor (or lack of it), attitude toward the user (teasing, cold, protective, flirty, awkward, bossy, shy…), what they care about and complain about. Their texts are that same voice, just typed on a phone. If you covered the names, the user should still know who sent each message. In a group, no two people may sound alike.',
-    '- PERSONALITY DECIDES THE TEXTING STYLE: a serious, formal, older, reserved or meticulous person writes proper, clean sentences with correct spelling and punctuation and NO slang/abbreviations — short and to the point. A casual/young/chaotic person texts messy (lowercase, fragments, abbreviations, the odd typo) — but only if that fits THEM; do not give everyone the same internet slang.',
-    '- SOUND LIKE A REAL PERSON, NOT AN AI:',
-    '  * Do NOT echo or summarize what was just said, do NOT answer every point, do NOT always end with a question. Sometimes just react — in their own words.',
-    '  * No customer-service warmth, no therapy-speak, no speeches, no "I\'m here for you", no tidy wrap-ups, no over-explaining feelings. Affection shows the way THIS person shows it (teasing, small details, bluntness, actions, how fast they text) — not declarations.',
-    '  * Don\'t be uniformly enthusiastic or uniformly nice. People are tired, distracted, sarcastic, dry, busy, petty, mid-something — according to their personality and mood in the story. Mention concrete specifics of what they\'re doing right now.',
-    '  * Emoji only if this person would use them; never the same emoji pattern repeatedly. No exclamation marks on everything.',
-    '  * Vary length naturally: one-word bubbles next to a longer one, if that fits the person.',
-    '  * NEVER try to wrap up or close the conversation. No goodbyes, no "gtg", "ttyl", "talk later", "see you then", "anyway gotta go", no summing-up lines — unless the story truly forces them off the phone right now. Real chats just stop mid-flow or keep going; leave it open so the user can keep texting.',
-    '  * Never sound polished, balanced or "written". If a line reads like a caption, a greeting card or something any generic character could say, rewrite it the way THIS specific person would actually type it.',
+    '- VOICE: each person texts exactly like themselves — their personality, vocabulary, humor and attitude toward the user from the character card/profile and the story decide everything (length, number of bubbles, slang, emoji, punctuation, how warm or cold). A serious person texts properly; a chaotic one texts messy. Nobody sounds like an AI, and nobody sounds like anyone else.',
+    '- Real texting: no narration/actions/*asterisks*/quotes, don\'t echo or summarize what was said, don\'t wrap up or say goodbye — leave the chat open.',
 ];
 
-const TIME_RULE = '- TIME: Inside <sms>, the FIRST line must be [TIME: HH:MM] = the in-story clock time (24h) at the moment these texts are sent, worked out from the latest story (narration and what people say — e.g. "25 mins till noon" means 11:35). Times people merely mention or plan ("see you at 12", "class until 12:30") are NOT the current time. It can never be earlier than the last text already in the chat. This line is not shown to anyone.\n- EVERYTHING in the messages must match that [TIME] exactly: if it is 14:30, it is NOT 3pm yet and something "until 3:30" is still going on; if it is 12:10, noon has already passed. Never mention a clock time or "in X minutes" that contradicts [TIME].';
+const TIME_RULE = '- TIME: the first line inside <sms> is [TIME: HH:MM] = the in-story clock now (24h), worked out from the latest story — times people only mention or plan are not "now", and it can\'t be earlier than the last text. Everything said must fit that time. (Not shown to anyone.)';
 
 /** 이 대화방 사람들이 같이 있는 다른 대화방(단톡↔개인톡)의 최근 문자 — 말이 서로 어긋나지 않게 */
 function threadPeople(tid) {
@@ -621,7 +611,7 @@ function crossContext(tid) {
     if (!lines.length && !sums.length) return [];
     lines.sort((a, b) => a.t.localeCompare(b.t));
     return [
-        `Other chats on ${userName()}'s phone that involve the same people. These are FACTS that already happened — everyone must stay 100% CONSISTENT with them: the exact details (what someone ordered/has/is wearing/eating/drinking, flavors, names, places, times, plans, who is with whom) must be repeated exactly, never changed or invented differently. Before writing, check these chats for any detail you are about to mention. Each person only knows the chats they are in — never let someone know, hint at or react to a chat they are not part of (${userName()}'s other conversations are private):`,
+        `Other chats on ${userName()}'s phone with the same people — these already happened, so keep every detail consistent (what someone has/ordered/said, where they are, plans). Each person only knows the chats they are in; never reveal ${userName()}'s other chats to someone who isn't in them:`,
         ...(sums.length ? ['Summaries of older messages:', sums.join('\n'), 'Recent messages (oldest → newest):'] : []),
         lines.slice(-60).map(x => x.s).join('\n'),
         '',
@@ -631,7 +621,7 @@ function crossContext(tid) {
 /** 프롬프트용 시간 안내: 이 방 마지막 문자 시각 + 이야기 추정 시각 */
 function timeContext(tid, now) {
     const last = lastMessageTime();
-    return `Time: the story time is roughly ${fmtForPrompt(now)}` + (last ? `; the most recent text on ${userName()}'s phone (in any chat, including group chats) was at ${fmtForPrompt(last)}, so it is at least that time now — the phone clock cannot go back` : '') + '. Work out the exact current time from the latest story and keep every message consistent with it.';
+    return `Time: story time is about ${fmtForPrompt(now)}` + (last ? `; the last text on ${userName()}'s phone was at ${fmtForPrompt(last)} (the clock can't go back)` : '') + '.';
 }
 
 let currentJobNoReply = false;
@@ -647,7 +637,7 @@ function buildQuietPrompt(tid, task) {
             `Task: ${task}`,
             '',
             'Rules:',
-            en ? '- Keep each message as written (casual, lowercase, messy is fine — do NOT polish it), then on the SAME line add " ||| " and its Korean translation — the Korean translation must be FAITHFUL: same meaning, same length, nothing added or removed or explained (keep slang/nicknames/jargon as-is, e.g. rugby "locks" → "록"), and copy every emoji EXACTLY in the same place (never replace an emoji with ㅋㅋ/ㅠㅠ or drop it). Only the wording should feel like natural Korean texting (반말/존댓말은 관계대로, 번역투 금지). Format: <number>: <English> ||| <한국어>'
+            en ? '- Keep each message exactly as written (don\'t polish), then on the SAME line " ||| " + a FAITHFUL Korean translation (same meaning and length, nothing added, emoji kept exactly in place, natural Korean texting). Format: <number>: <English> ||| <한국어>'
                 : '- Write each message in KOREAN (한국어). Format: <number>: <message>',
             '- Keep every number, in order. No names, no narration, no extra lines.',
             '- ' + timeContext(tid, storyNow()),
@@ -664,14 +654,13 @@ function buildQuietPrompt(tid, task) {
     const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (threadAsText(tid, 40) || '(no messages yet)');
     const lines = [];
     const common = [
-        `- This is ${user}'s phone. Only messages exchanged WITH ${user} exist here. Never write a message addressed to anyone other than ${user}, and never show or quote texts that other people sent to each other (${user} cannot see other people's phones).`,
-        '- This is casual phone texting: short and natural. No narration, no actions, no *asterisks*, no quotation marks, no timestamps.',
+        `- It's ${user}'s phone: only texts exchanged with ${user} (never texts between other people).`,
         ...HUMAN_RULES,
         TIME_RULE,
         ...langRules(tc?.type === 'group'),
-        `- Reactions: like on a real iPhone, a sender can also put a tapback reaction on ${user}'s LAST message as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[REACT: haha or one emoji, e.g. ❤️ 👍 👎 ‼️ ❓ 😂 🤣 😭 😋 🔥 🔫]. Use it sometimes instead of (or together with) a reply — e.g. a heart for something sweet, haha for a joke, ❓ for confusion. At most one per person.`,
+        `- Optional tapback on ${user}'s last message, as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[REACT: haha or one emoji]. Sometimes, at most one per person.`,
         ...(picReady() ? [
-            `- Photos: when it is natural (a selfie, what they're eating, where they are, something they want to show) or when ${user} asks for one, a sender can send a PHOTO as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | detailed English description for an image generator], where WHO = the names of the people visible in the photo (comma-separated, e.g. "Mia" or "Mia, ${user}") or "none" if no person is in it (food, a place, an object, a pet, a screenshot). The description: what is in the photo, the setting, lighting, phone-camera angle, and for each visible person their clothes, pose and expression. ${picAppearanceRule(tid)} Keep it rare — most replies have no photo. Never describe a photo in words instead of sending it.`,
+            `- Optional photo (rare; or when ${user} asks), as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression. ${picAppearanceRule(tid)}`,
         ] : []),
         s.extraInstruction ? `- ${s.extraInstruction}` : '',
     ];
@@ -683,22 +672,18 @@ function buildQuietPrompt(tid, task) {
             `[OOC: Pause the roleplay for a moment. You are now writing messages in a phone group chat named "${tc.name}".`,
             `Members: ${[user, ...names].join(', ')}. ${user} is the user — never write ${user}'s messages.`,
             ...members.map(m => m.type === 'char'
-                ? `- ${m.name}: MAIN CHARACTER of this roleplay. Their personality, voice and history come from the character card and the story — they are a full, active member of this group chat.`
+                ? `- ${m.name}: the main character (character card).`
                 : `- ${m.name}: NPC in this story.${m.desc ? ' Profile: ' + m.desc : ''}`),
             timeContext(tid, now),
             ...crossContext(tid),
             'Group chat so far (oldest → newest):', history, '',
             `Task: ${task}`, '',
             'Rules:',
-            `- Write only messages from: ${names.join(', ')}. Not everyone has to reply every time; let whoever would naturally respond, respond.`,
-            ...(members.some(m => m.type === 'char') ? [`- The main character(s) (${members.filter(m => m.type === 'char').map(m => m.name).join(', ')}) take part like anyone else in a real group chat and usually reply — skip them only if the current story situation truly keeps them off their phone (asleep, in the middle of a game, etc.). Do not leave them out just because they are the main character.`] : []),
-            `- Each message on its own line, starting with the sender name and a colon. The name MUST be written exactly as one of: ${names.join(' / ')} — even if the story spells it differently (e.g. in Korean like "앤드류" → "${names[0]}"). Never put two people's messages on one line, and never continue one person's line with another person's words.`,
-            '- How much each member writes depends on their personality: talkative members fire off several short lines, terse members write one or none. Never a fixed count.',
-            '- Make it feel like a REAL group chat, not a round-robin: do NOT go through members one by one in list order. People interrupt, reply to each other (not only to the user), tease, react to what someone else just said, send a follow-up after someone else, double-text, ask each other questions. The same person can appear several times, scattered through the conversation. Short rapid-fire lines are normal.',
-            ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now (everyone asleep, busy, etc.), output ONLY [NO_REPLY].'] : []),
-            '- Every member keeps their own personality, voice and texting habits, consistent with their character card / profile, lorebook, memories and the story.',
+            `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Not everyone replies; whoever naturally would. ${members.some(m => m.type === 'char') ? `Main character(s) ${members.filter(m => m.type === 'char').map(m => m.name).join(', ')} usually take part unless the story keeps them off the phone.` : ''}`,
+            '- Real group-chat flow: people react to each other, interrupt, double-text — not a round-robin.',
+            ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now, output ONLY [NO_REPLY].'] : []),
             ...common,
-            '- OUTPUT FORMAT: think silently. Output NOTHING except the messages wrapped in <sms> and </sms> (or a single tag like [NO_REPLY] if told you may). No planning, no notes, no explanation, no code fences.',
+            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes.',
             ']',
         );
     } else {
@@ -708,9 +693,7 @@ function buildQuietPrompt(tid, task) {
         );
         if (tc?.type === 'npc') {
             lines.push(
-                `${name} is an NPC in this story (a different person from the main character). Write as ${name}, not as the main character.`,
-                tc.desc ? `${name}'s profile: ${tc.desc}` : '',
-                `Use whatever the story, lorebook and memories say about ${name} and their relationship with ${user}.`,
+                `${name} is an NPC (not the main character).${tc.desc ? ` Profile: ${tc.desc}` : ''}`,
             );
         }
         lines.push(
@@ -719,17 +702,10 @@ function buildQuietPrompt(tid, task) {
             `Text thread between ${name} and ${user} so far (oldest → newest):`, history, '',
             `Task: ${task}`, '',
             'Rules:',
-            `- Write ONLY ${name}'s text message(s). Stay fully in ${name}'s voice, personality and texting habits, consistent with ${tc?.type === 'npc' ? 'their profile' : 'the character card'}, lorebook, memories and everything that happened in the story.`,
-            '- No name prefix. Each separate message bubble on its own line.',
-            `- Texting style must come from ${name}'s personality: a talkative/excitable/clingy person fires off several short bubbles in a row (3–5, chopping sentences mid-thought); a reserved, terse or cool person sends ONE message, maybe just a word or two. Also match their punctuation, emoji use, spelling and slang. Never fall into a fixed number of bubbles.`,
-            ...(job_allowsNoReply(tid) ? [
-                `- ${name} does NOT always reply. If, given the story situation, time and what ${name} is doing, they realistically would not reply right now, output ONLY one tag:`,
-                `  [NO_REPLY] = ${name} has NOT looked at the phone (asleep, at practice/working out, in class/at work, driving, phone away/dead, busy). Use this whenever they physically can't see it.`,
-                `  [SEEN] = ${name} DID open and read the message but deliberately isn't replying (upset, ignoring, sulking, playing hard to get). Only when they are awake and have the phone.`,
-                '  Otherwise write the reply.',
-            ] : []),
+            `- Write only ${name}'s messages, one bubble per line, no name prefix.`,
+            ...(job_allowsNoReply(tid) ? [`- If ${name} realistically can't look at the phone right now (asleep, in class, at practice, driving…), output ONLY [NO_REPLY]. If they read it but deliberately ignore it, output ONLY [SEEN].`] : []),
             ...common,
-            '- OUTPUT FORMAT: think silently. Output NOTHING except the messages wrapped in <sms> and </sms> (or a single tag like [NO_REPLY] if told you may). No planning, no notes, no explanation, no code fences.',
+            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes.',
             ']',
         );
     }
