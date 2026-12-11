@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.20.2';
+const ISM_VERSION = '3.20.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -492,7 +492,13 @@ function lineForPrompt(m, tid) {
     const t = d ? fmtForPrompt(d) : '';
     const sender = m.sender === 'user' ? userName() : threadName(m.sender);
     const tc = contactById(tid);
-    if (m.img || m.pic) m = { ...m, text: `[sent a photo${(m.cap || m.pic) ? ': ' + (m.cap || m.pic) : ''}]${m.text ? ' ' + m.text : ''}` };
+    if (m.img || m.pic) {
+        const desc = String(m.cap || m.pic || '').replace(/^\s*[^|]{1,120}\|\s*/, '');
+        // 캐릭터가 보낸 사진 설명은 이미지용으로 지어낸 묘사 → 사실로 쓰지 않게 표시
+        const tag = m.sender === 'user' ? (desc ? `[sent a photo: ${desc}]` : '[sent a photo]')
+            : (desc ? `[sent a photo (made-up image description, NOT established facts): ${desc}]` : '[sent a photo]');
+        m = { ...m, text: tag + (m.text ? ' ' + m.text : '') };
+    }
     if (m.reactions) m = { ...m, text: `${m.text} (reacted: ${Object.entries(m.reactions).map(([w, r]) => `${w === 'user' ? userName() : threadName(w)} ${reactText(r)}`).join(', ')})` };
     if (tc?.type === 'group') return `[${t}] ${sender} (in group chat "${tc.name}"): ${m.text}`;
     const other = m.sender === 'user' ? threadName(tid) : userName();
@@ -580,6 +586,7 @@ function langRules(group) {
 const HUMAN_RULES = [
     '- VOICE: each person texts exactly like themselves — their personality, vocabulary, humor and attitude toward the user from the character card/profile and the story decide everything (length, number of bubbles, slang, emoji, punctuation, how warm or cold). A serious person texts properly; a chaotic one texts messy. Nobody sounds like an AI, and nobody sounds like anyone else.',
     '- Real texting: no narration/actions/*asterisks*/quotes, don\'t echo or summarize what was said, don\'t wrap up or say goodbye — leave the chat open.',
+    '- FACTS: never change anything already established in the messages or the story (places, times, numbers, names, plans, who did what) — what the user said is final. Don\'t invent new specific details that aren\'t established.',
 ];
 
 const TIME_RULE = '- TIME: the first line inside <sms> is [TIME: HH:MM] = the in-story clock now (24h), worked out from the latest story — times people only mention or plan are not "now", and it can\'t be earlier than the last text. Everything said must fit that time. (Not shown to anyone.)';
@@ -659,7 +666,7 @@ function buildQuietPrompt(tid, task) {
         ...langRules(tc?.type === 'group'),
         `- Optional tapback on ${user}'s last message, as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[REACT: haha or one emoji]. Sometimes, at most one per person.`,
         ...(picReady() ? [
-            `- Optional photo (rare; or when ${user} asks), as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression. ${picAppearanceRule(tid)}`,
+            `- Optional photo (rare; or when ${user} asks), as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression — consistent with established facts, no invented specifics (numbers, signs, names). ${picAppearanceRule(tid)}`,
         ] : []),
         s.extraInstruction ? `- ${s.extraInstruction}` : '',
     ];
