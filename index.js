@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.7.0';
+const ISM_VERSION = '3.7.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -602,13 +602,15 @@ function crossContext(tid) {
         if (oid === tid || !contactById(oid)) continue;
         if (!threadPeople(oid).some(p => mine.has(p))) continue;
         const tc = contactById(oid);
-        const label = tc.type === 'group' ? `group chat "${tc.name}"` : `private chat with ${tc.name}`;
+        const label = tc.type === 'group'
+            ? `group chat "${tc.name}" — only its members know this`
+            : `private chat between ${userName()} and ${tc.name} — ONLY ${tc.name} knows this, nobody else may mention or react to it`;
         for (const m of (th.messages || []).slice(-10)) lines.push({ t: String(m.time || ''), s: `(${label}) ${lineForPrompt(m, oid)}` });
     }
     if (!lines.length) return [];
     lines.sort((a, b) => a.t.localeCompare(b.t));
     return [
-        `Other recent chats on ${userName()}'s phone that involve the same people (oldest → newest). Everyone must stay CONSISTENT with what they said there — where they are, who they are with, what they are doing, what was agreed. Each person only knows the chats they are in:`,
+        `Other recent chats on ${userName()}'s phone that involve the same people (oldest → newest). Everyone must stay CONSISTENT with what they said there — where they are, who they are with, what they are doing, what was agreed. Each person only knows the chats they are in — never let someone know, hint at or react to a chat they are not part of (${userName()}'s other conversations are private):`,
         lines.slice(-24).map(x => x.s).join('\n'),
         '',
     ];
