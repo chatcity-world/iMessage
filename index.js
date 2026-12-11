@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.10.4';
+const ISM_VERSION = '3.11.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -664,7 +664,7 @@ function buildQuietPrompt(tid, task) {
         ...HUMAN_RULES,
         TIME_RULE,
         ...langRules(tc?.type === 'group'),
-        ...(picAvailable ? [
+        ...(picReady() ? [
             `- Photos: when it is natural (a selfie, what they're eating, where they are, something they want to show) or when ${user} asks for one, a sender can send a PHOTO as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: detailed English description for an image generator — who/what is in the photo, the person's appearance exactly as in their character card/profile (age, hair, eyes, face, build, clothes), the setting, lighting, phone-camera angle]. Keep it rare — most replies have no photo. Never describe a photo in words instead of sending it.`,
         ] : []),
         s.extraInstruction ? `- ${s.extraInstruction}` : '',
@@ -908,15 +908,57 @@ function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSk
     if (!ourGenerating) runQueue();
 }
 
-/* ---------- 캐릭터가 보내는 사진 (서버 플러그인 imessage-img: Codex CLI image_gen) ---------- */
-let picAvailable = false;
+/* ---------- 캐릭터가 보내는 사진 ----------
+ * 1순위: 서버 플러그인 imessage-img (Codex CLI image_gen, ChatGPT 로그인)
+ * 2순위: 실리태번 기본 '이미지 생성' 확장 (/sd 명령, 그 확장에서 고른 소스로 생성)
+ */
+let picPlugin = false;
 async function checkPicPlugin() {
     try {
         const r = await fetch('/api/plugins/imessage-img/ping');
         const j = r.ok ? await r.json() : null;
-        picAvailable = !!j?.ok;
-        dlog('pic plugin', picAvailable ? (j.version || 'ok') : `없음 (${r.status})`);
-    } catch { picAvailable = false; }
+        picPlugin = !!j?.ok;
+        dlog('pic plugin', picPlugin ? (j.version || 'ok') : `없음 (${r.status})`, '· 이미지 생성 확장', sdAvailable() ? '있음' : '없음');
+    } catch { picPlugin = false; }
+}
+
+/** 실리태번 이미지 생성 확장의 /sd 명령이 있는지 */
+function sdAvailable() {
+    try {
+        const c = ctx();
+        const cmds = c.SlashCommandParser?.commands || window.SlashCommandParser?.commands;
+        if (cmds) return !!(cmds.sd || cmds.imagine);
+        return !!(c.executeSlashCommandsWithOptions || c.executeSlashCommands) && !!document.getElementById('sd_gen');
+    } catch { return false; }
+}
+
+/** 사진 기능을 쓸 수 있나 (프롬프트에 사진 안내를 넣을지) */
+function picReady() { return picPlugin || sdAvailable(); }
+
+async function picViaPlugin(prompt) {
+    const c = ctx();
+    const headers = typeof c.getRequestHeaders === 'function' ? c.getRequestHeaders() : { 'Content-Type': 'application/json' };
+    const r = await fetch('/api/plugins/imessage-img/generate', { method: 'POST', headers, body: JSON.stringify({ prompt }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j?.data) throw new Error(j?.error || `HTTP ${r.status}`);
+    const bin = atob(j.data);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return await prepPhoto(new Blob([arr], { type: j.mime || 'image/png' }));
+}
+
+async function picViaSd(prompt) {
+    const c = ctx();
+    const run = c.executeSlashCommandsWithOptions || c.executeSlashCommands;
+    if (typeof run !== 'function') throw new Error('이미지 생성 확장을 쓸 수 없어요');
+    // 명령 문법을 깨는 문자 정리, 채팅엔 안 올리고 이미지 주소만 받음
+    const clean = String(prompt).replace(/[|{}]/g, ' ').replace(/\s+/g, ' ').trim();
+    const res = await run.call(c, `/sd quiet=true ${clean}`);
+    let url = String(res?.pipe ?? res ?? '').trim();
+    if (!url || /error|fail/i.test(url) && !/\.(png|jpe?g|webp)/i.test(url)) throw new Error('이미지 생성 확장에서 사진을 못 받았어요 (확장 설정의 소스를 확인해 주세요)');
+    if (!/^(https?:|data:|\/)/.test(url)) url = '/' + url;
+    const size = await new Promise(res2 => { const i = new Image(); i.onload = () => res2({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = () => res2({ w: 0, h: 0 }); i.src = url; });
+    return { src: url, w: size.w, h: size.h };
 }
 
 const picRunning = new Set();
@@ -927,15 +969,14 @@ async function generatePic(tid, id) {
     try {
         const m = find();
         if (!m?.pic) return;
-        const c = ctx();
-        const headers = typeof c.getRequestHeaders === 'function' ? c.getRequestHeaders() : { 'Content-Type': 'application/json' };
-        const r = await fetch('/api/plugins/imessage-img/generate', { method: 'POST', headers, body: JSON.stringify({ prompt: m.pic }) });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok || !j?.data) throw new Error(j?.error || `HTTP ${r.status}`);
-        const bin = atob(j.data);
-        const arr = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-        const p = await prepPhoto(new Blob([arr], { type: j.mime || 'image/png' }));
+        let p = null, err = null;
+        if (picPlugin) {
+            try { p = await picViaPlugin(m.pic); } catch (e) { err = e; dlog('pic plugin fail', String(e?.message || e).slice(0, 150)); }
+        }
+        if (!p && sdAvailable()) {
+            try { p = await picViaSd(m.pic); err = null; } catch (e) { err = e; dlog('pic sd fail', String(e?.message || e).slice(0, 150)); }
+        }
+        if (!p) throw err || new Error('사진을 만들 수 있는 방법이 없어요');
         const m2 = find();
         if (!m2) return;
         m2.img = p.src; m2.iw = p.w; m2.ih = p.h; m2.cap = m2.pic;
@@ -954,7 +995,7 @@ async function generatePic(tid, id) {
 
 /** 새로고침 등으로 멈춘 사진 생성 다시 */
 function resumePics() {
-    if (!picAvailable) return;
+    if (!picReady()) return;
     for (const [tid, th] of Object.entries(store()?.threads || {})) {
         for (const m of th.messages || []) if (m.pic && !m.img && !m.picFail) generatePic(tid, m.id);
     }
@@ -2025,8 +2066,8 @@ function bindUI() {
         const m = threadMessages(currentThread).find(x => x.id === id);
         if (!m) return;
         delete m.picFail; rerender();
-        if (picAvailable) generatePic(currentThread, id);
-        else checkPicPlugin().then(() => picAvailable ? generatePic(currentThread, id) : (m.picFail = true, rerender(), window.toastr?.error?.('사진 플러그인(imessage-img)이 연결 안 됐어요', 'iMessage')));
+        if (picReady()) generatePic(currentThread, id);
+        else checkPicPlugin().then(() => picReady() ? generatePic(currentThread, id) : (m.picFail = true, rerender(), window.toastr?.error?.('사진을 만들 방법이 없어요. 이미지 생성 확장을 켜거나 imessage-img 플러그인을 설치해 주세요.', 'iMessage')));
     });
     $root.on('change', '.ism-file', function () {
         const f = this.files?.[0];
