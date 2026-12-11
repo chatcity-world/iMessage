@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.4.4';
+const ISM_VERSION = '3.4.5';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2421,7 +2421,14 @@ function hideBanner() { $banner?.removeClass('show'); }
 
 let audioCtx = null;
 /** iOS: 사용자 터치 때 오디오를 미리 깨워 둬야 나중에 알림음이 남 */
+// iOS: 'ambient' 이면 무음(벨소리 스위치/집중 모드 무음)일 때 소리 안 남
+function respectSilentMode() {
+    try { if (navigator.audioSession && navigator.audioSession.type !== 'ambient') navigator.audioSession.type = 'ambient'; } catch { /* ignore */ }
+}
+respectSilentMode();
+
 function unlockAudio() {
+    respectSilentMode();
     try {
         audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
         if (audioCtx.state !== 'running') audioCtx.resume();
@@ -2435,6 +2442,8 @@ function unlockAudio() {
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') unlockAudio(); });
 
 function playChime() {
+    respectSilentMode();
+    try { navigator.vibrate?.([30, 60, 30]); } catch { /* 아이폰 사파리는 진동 미지원 */ }
     try {
         audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
         if (audioCtx.state !== 'running') audioCtx.resume();
