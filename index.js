@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.28.3';
+const ISM_VERSION = '3.29.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -707,8 +707,8 @@ function buildQuietPrompt(tid, task) {
             `[OOC: Pause the roleplay for a moment. You are now writing messages in a phone group chat named "${tc.name}".`,
             `Members: ${[user, ...names].join(', ')}. ${user} is the user — never write ${user}'s messages.`,
             ...members.map(m => m.type === 'char'
-                ? `- ${m.name}: character card.`
-                : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}`),
+                ? `- ${m.name}: character card.${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`
+                : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`),
             ...HUMAN_RULES,
             timeContext(tid, now),
             ...crossContext(tid),
@@ -732,6 +732,7 @@ function buildQuietPrompt(tid, task) {
                 `${name}:${tc.desc ? ` ${tc.desc}` : ''}${tc.voice ? ` Voice: ${tc.voice}` : ''}`,
             );
         }
+        if (relOf(tc?.id)) lines.push(`${name}'s relationship with ${user} right now: ${relOf(tc.id)}`);
         lines.push(...HUMAN_RULES);
         lines.push(
             timeContext(tid, now),
@@ -1287,6 +1288,44 @@ async function ensureVoices(tid) {
     } catch (e) { noteApiError(e); }
 }
 
+/** 사람마다 나와의 관계 한 줄 (연인/친구/썸/혐관 등, 화면엔 안 보임): 없거나 스토리가 20개 넘게 진행되면 갱신 */
+const relTried = {};
+function relOf(id) { return store()?.rel?.[id]?.text || ''; }
+async function ensureRelations(tid) {
+    const st = store();
+    if (!st || apiPaused()) return;
+    st.rel ||= {};
+    const c = ctx();
+    const n = (c.chat || []).length;
+    const tc = contactById(tid);
+    const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
+    const need = people.filter(p => {
+        const r = st.rel[p.id];
+        return (!r || n - (r.at || 0) >= 20) && Date.now() - (relTried[p.id] || 0) > 10 * 60 * 1000;
+    });
+    if (!need.length) return;
+    need.forEach(p => { relTried[p.id] = Date.now(); });
+    const user = userName();
+    const cards = need.filter(p => p.type === 'char').map(p => { const ch = c.characters?.[p.chId]; return ch ? `[${p.name}]\n${String(ch.description || '').slice(0, 3000)}` : ''; }).filter(Boolean).join('\n\n');
+    const story = (c.chat || []).filter(m => !m.is_system && m.mes).slice(-10).map(m => `${m.is_user ? user : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(-2000)}`).join('\n\n');
+    const prompt = [
+        cards ? `Character info:\n${cards}\n` : '',
+        'Recent story:', story, '',
+        `For each person below, write ONE short line (max 15 words, English) describing their CURRENT relationship with ${user} as of the latest story: what they are to each other (e.g. dating, married, crush, situationship, best friends, siblings, rivals, enemies, coworkers, strangers) and the current mood/dynamic between them. Use the latest story; if it changed, describe how it is now.`,
+        ...need.map(p => `- ${p.name}${st.rel[p.id]?.text ? ` (before: ${st.rel[p.id].text})` : ''}`),
+        'Output ONLY lines in the form "Name: relationship", one per person.',
+    ].filter(Boolean).join('\n');
+    try {
+        const r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        let changed = false;
+        for (const p of need) {
+            const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(p.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
+            if (m && m[1].trim()) { st.rel[p.id] = { text: m[1].trim().slice(0, 160), at: n }; changed = true; dlog('relation', p.name, st.rel[p.id].text.slice(0, 60)); }
+        }
+        if (changed) await persist();
+    } catch (e) { noteApiError(e); }
+}
+
 async function runQueue() {
     ourGenerating = true;
     try {
@@ -1303,7 +1342,7 @@ async function runQueue() {
                 const photo = job.fixedLines ? null : pendingPhoto(job.tid);
                 let photoData = null;
                 if (photo) { try { photoData = await imageAsDataUrl(photo.img); } catch (e) { dlog('photo load fail', String(e?.message || e)); } }
-                if (!job.fixedLines) { try { await ensureVoices(job.tid); } catch { /* ignore */ } }
+                if (!job.fixedLines) { try { await ensureVoices(job.tid); } catch { /* ignore */ } try { await ensureRelations(job.tid); } catch { /* ignore */ } }
                 let prompt = buildQuietPrompt(job.tid, job.task);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
