@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.5.3';
+const ISM_VERSION = '3.5.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -433,12 +433,11 @@ function nextStamp(tid, sender, hint = null) {
     let last = lastMessageTime();
     if (hint) {
         // 모델이 알려준 '지금 이야기 속 시각' 우선. 날짜는 기존 기준 유지
-        const tl = threadMessages(tid).map(m => fromStamp(m.time)).filter(Boolean).pop() || null;
-        const ref = tl || t;
+        // 폰 시계는 하나: 모든 대화방(단톡·개인톡)을 통틀어 마지막 문자보다 과거로 못 감
+        const ref = last || t;
         let c = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), hint.h, hint.min);
-        if (tl && c < tl && tl - c > 6 * 3600 * 1000) c = new Date(c.getTime() + 24 * 3600 * 1000); // 자정 넘김
+        if (last && c < last && last - c > 6 * 3600 * 1000) c = new Date(c.getTime() + 24 * 3600 * 1000); // 자정 넘김
         t = c;
-        last = tl; // 같은 방 안에서만 과거로 안 가게
     }
     if (last && t <= last) {
         const msgs = tid ? threadMessages(tid) : [];
@@ -589,8 +588,8 @@ const TIME_RULE = '- TIME: Inside <sms>, the FIRST line must be [TIME: HH:MM] = 
 
 /** 프롬프트용 시간 안내: 이 방 마지막 문자 시각 + 이야기 추정 시각 */
 function timeContext(tid, now) {
-    const last = threadMessages(tid).map(m => fromStamp(m.time)).filter(Boolean).pop();
-    return `Time: the story time is roughly ${fmtForPrompt(now)}` + (last ? `; the last text in this chat was sent at ${fmtForPrompt(last)} (the phone clock cannot go back before this)` : '') + '. Work out the exact current time from the latest story and keep every message consistent with it.';
+    const last = lastMessageTime();
+    return `Time: the story time is roughly ${fmtForPrompt(now)}` + (last ? `; the most recent text on ${userName()}'s phone (in any chat, including group chats) was at ${fmtForPrompt(last)}, so it is at least that time now — the phone clock cannot go back` : '') + '. Work out the exact current time from the latest story and keep every message consistent with it.';
 }
 
 let currentJobNoReply = false;
