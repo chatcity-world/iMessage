@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.20.3';
+const ISM_VERSION = '3.21.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -664,7 +664,7 @@ function buildQuietPrompt(tid, task) {
         `- It's ${user}'s phone: only texts exchanged with ${user} (never texts between other people).`,
         TIME_RULE,
         ...langRules(tc?.type === 'group'),
-        `- Optional tapback on ${user}'s last message, as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[REACT: haha or one emoji]. Sometimes, at most one per person.`,
+        reactRule(tid, tc?.type === 'group'),
         ...(picReady() ? [
             `- Optional photo (rare; or when ${user} asks), as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression — consistent with established facts, no invented specifics (numbers, signs, names). ${picAppearanceRule(tid)}`,
         ] : []),
@@ -947,6 +947,25 @@ async function refImage(src) {
     try { return cv.toDataURL('image/jpeg', 0.85); } catch { return null; }
 }
 
+/** 답 안 받은 내 연속 문자들 (마지막 상대 문자 이후) — 반응을 그중 하나에 달 수 있게 */
+function myRecentRun(tid) {
+    const msgs = threadMessages(tid);
+    const run = [];
+    for (let i = msgs.length - 1; i >= 0 && run.length < 8; i--) {
+        if (msgs[i].sender !== 'user') break;
+        run.unshift(msgs[i]);
+    }
+    return run;
+}
+function reactRule(tid, group) {
+    const user = userName();
+    const run = myRecentRun(tid);
+    const pre = group ? '<Name>: ' : '';
+    if (run.length < 2) return `- Optional tapback on ${user}'s last message, as its own line: ${pre}[REACT: haha or one emoji]. Sometimes, at most one per person.`;
+    const list = run.map((m, i) => `${i + 1}) ${(m.img ? '[photo] ' : '') + String(m.text || '').replace(/\s+/g, ' ').slice(0, 50)}`).join('  ');
+    return `- Optional tapback on one of ${user}'s latest messages (${list}), as its own line: ${pre}[REACT: <number> haha or one emoji] — pick the message it fits. Sometimes, at most one per person.`;
+}
+
 /** 프사(레퍼런스)가 있는 사람은 사진 설명에 얼굴·체형 묘사를 쓰지 않게 (과장돼서 얼굴이 이상해짐) — 프사가 얼굴을 대신함 */
 function hasRealAvatar(src) { return !!src && !/^data:image\/svg/.test(src) && !/img\/ai4\.png$/.test(src); }
 function picAppearanceRule(tid) {
@@ -1200,8 +1219,10 @@ async function runQueue() {
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
                 if (!job.fixedLines) {
                     const tcx = contactById(job.tid);
-                    const lastMine = [...threadMessages(job.tid)].reverse().find(x => x.sender === 'user');
-                    raw = raw.replace(/^[ \t]*(?:([^:\n\[]{1,40}):[ \t]*)?\[REACT:\s*([^\]\n]{1,10})\][ \t]*$/gim, (all, nm, r) => {
+                    const run = myRecentRun(job.tid);
+                    const lastAny = [...threadMessages(job.tid)].reverse().find(x => x.sender === 'user');
+                    raw = raw.replace(/^[ \t]*(?:([^:\n\[]{1,40}):[ \t]*)?\[REACT:\s*(?:#?(\d{1,2})[.):]?\s+)?([^\]\n]{1,10})\][ \t]*$/gim, (all, nm, num, r) => {
+                        const lastMine = (num && run[+num - 1]) || run[run.length - 1] || lastAny;
                         r = r.trim().toLowerCase() === 'haha' || /^(ha ?ha|하하|ㅋㅋ+)$/i.test(r.trim()) ? 'haha' : r.trim();
                         if (r !== 'haha') r = REACTIONS.includes(r) ? r : firstEmoji(r);
                         if (!r || !lastMine) return '';
