@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.3.0';
+const ISM_VERSION = '3.3.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1798,6 +1798,12 @@ function bindUI() {
         const a = this.dataset.a;
         const id = $root.find('.ism-sheet').data('id');
         closeSheet();
+        if (a === 'rename') {
+            const v = String($root.find('.ism-rename-in').val() || '').trim();
+            const g = store()?.groups?.find(x => 'grp:' + x.id === currentThread);
+            if (g && v) { g.name = v; persist(); updateInjection(); rerender(); }
+            return;
+        }
         if (a === 'photo') { $root.find('.ism-file')[0]?.click(); return; }
         if (a === 'first') { if (currentThread) generateTexts(currentThread, initiateTask(currentThread), { notify: false }); return; }
         if (a === 'regen') regenerateLast();
@@ -1818,6 +1824,23 @@ function bindUI() {
 </div>`);
         requestAnimationFrame(() => $root.find('.ism-sheet').addClass('show'));
     });
+    // 단톡 헤더(이름) 탭 → 그룹 이름 바꾸기
+    $root.on('click', '.ism-v-thread .ism-contact', () => {
+        const tc = contactById(currentThread);
+        if (tc?.type !== 'group') return;
+        $root.find('.ism-sheet').remove();
+        $root.find('.ism-screen').append(`
+<div class="ism-sheet ism-rename">
+  <div class="ism-sheet-box">
+    <div class="ism-sheet-preview">그룹 이름</div>
+    <input class="ism-rename-in" type="text" maxlength="40" value="${esc(tc.name)}">
+    <button data-a="rename">완료</button>
+  </div>
+  <button class="ism-sheet-cancel" data-a="cancel">취소</button>
+</div>`);
+        requestAnimationFrame(() => { $root.find('.ism-sheet').addClass('show'); const i = $root.find('.ism-rename-in')[0]; i?.focus(); i?.select(); });
+    });
+    $root.on('keydown', '.ism-rename-in', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $root.find('.ism-sheet [data-a=rename]').trigger('click'); } });
     $root.on('click', '[data-retry]', function () {
         const id = this.dataset.retry;
         const m = threadMessages(currentThread).find(x => x.id === id);
