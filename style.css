@@ -1654,7 +1654,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
     display: flex; align-items: center; justify-content: center;
     font: 600 calc(var(--s) * .2)/1 var(--ism-font);
 }
-#ism-root .ism-header .ism-contact { max-width: calc(100% - 190px) !important; }
+#ism-root .ism-header .ism-contact { max-width: calc(100% - 136px) !important; }
 #ism-root .ism-pill.ism-done { font-weight: 400 !important; }
 
 /* 실제 iOS 26 메시지 앱 치수에 맞춤 */
