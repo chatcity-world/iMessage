@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.8.5';
+const ISM_VERSION = '3.8.6';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3048,6 +3048,17 @@ let inbtnAt = 0;
     openPhone(); // 같은 탭이 배경을 눌러 닫히는 건 closePhone에서 막음
 }, true));
 
+/** 옆 확장 아이콘들과 같은 크기로 (슬랙 테마는 아이콘이 더 작음). 테마 CSS보다 우선하게 인라인 !important */
+function sizeInputIcon() {
+    const svg = document.querySelector('#ism_inbtn svg');
+    if (!svg) return;
+    const slack = document.body.classList.contains('slk-ui');
+    const px = slack ? 16 : 20;
+    for (const k of ['width', 'height', 'min-width', 'min-height', 'max-width', 'max-height']) svg.style.setProperty(k, px + 'px', 'important');
+    svg.style.setProperty('border-radius', Math.round(px * 0.225) + 'px', 'important');
+}
+setInterval(sizeInputIcon, 3000); // 테마를 바꿔도 맞춤
+
 function addInputButton() {
     const make = () => {
         if ($('#ism_inbtn').length) return true;
@@ -3056,6 +3067,7 @@ function addInputButton() {
         // 다른 확장 버튼과 똑같은 모양(아이콘 클래스만 있는 div)으로 넣어서 테마가 같은 크기·위치로 맞춤
         const $b = $(`<div id="ism_inbtn" class="interactable" tabindex="0" title="iMessage">${ICON_MESSAGES}</div>`);
         $host.append($b);
+        sizeInputIcon();
         applyLauncher();
         renderBadge();
         return true;
