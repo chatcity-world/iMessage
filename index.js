@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.5.0';
+const ISM_VERSION = '3.5.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1327,7 +1327,7 @@ function storyTick() {
 
 setInterval(() => {
     if (phoneOpen && Date.now() - lastUserTextAt < 15 * 60 * 1000) maybeInitiate('texting');
-}, 90 * 1000);
+}, 30 * 1000);
 
 async function maybeInitiate(reason) {
     if (autoBusy || !settings().enabled || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
