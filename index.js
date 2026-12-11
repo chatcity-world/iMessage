@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.4.5';
+const ISM_VERSION = '3.5.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1235,6 +1235,7 @@ async function sendUserText(tid, text) {
     const msg = { id: uid(), sender: 'user', text, time: nextStamp(tid, 'user'), read: false };
     th.messages.push(msg);
     delete th.seenAt; delete th.seenId;
+    lastUserTextAt = Date.now();
     forceBottom = true;
     rerender();
     renderBadge();
@@ -1309,6 +1310,68 @@ function retryPending() {
                 { allowNoReply: true });
         }
     }, 1500);
+}
+
+/* ------------------------------------------------- 캐릭터가 먼저 문자 */
+// 기준: ① 메인 이야기가 어느 정도 진행됨(AI 답 4번) ② 메시지 앱에서 한창 문자 중(최근 15분 안에 보냄)
+//       → 지금 같은 장소에 없는 사람 중 자연스럽게 연락할 사람이 있는지 모델이 판단
+let lastUserTextAt = 0;
+let autoBusy = false;
+
+function storyTick() {
+    const st = store();
+    if (!st) return;
+    st.autoTick = (st.autoTick || 0) + 1;
+    if (st.autoTick >= 4) setTimeout(() => maybeInitiate('story'), 9000);
+}
+
+setInterval(() => {
+    if (phoneOpen && Date.now() - lastUserTextAt < 15 * 60 * 1000) maybeInitiate('texting');
+}, 90 * 1000);
+
+async function maybeInitiate(reason) {
+    if (autoBusy || !settings().enabled || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
+    const st = store();
+    if (!st) return;
+    const gap = (reason === 'texting' ? 6 : 10) * 60 * 1000;
+    if (Date.now() - (st.autoAt || 0) < gap) return;
+    if (reason === 'texting' && Math.random() < 0.5) return; // 너무 자주 안 오게
+    const cands = [...peopleContacts(), ...groupThreads()].filter(c => !(reason === 'texting' && c.id === currentThread));
+    if (!cands.length) return;
+    autoBusy = true;
+    st.autoAt = Date.now();
+    st.autoTick = 0;
+    try {
+        const now = storyNow();
+        const list = cands.map(c => {
+            const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
+            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}`;
+        }).join('\n');
+        const prompt = [
+            `[OOC: Pause the roleplay for a moment — do not continue the story. A question about ${userName()}'s phone.`,
+            `Story time is about ${fmtForPrompt(now)}.`,
+            `Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`,
+            list,
+            reason === 'texting' ? `${userName()} is on their phone texting right now.` : '',
+            `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone only if it is genuinely natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, are bored, it has been a while). If nobody would, say NONE — that is often the right answer.`,
+            'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.]',
+        ].filter(Boolean).join('\n');
+        const raw = String(await callQuiet(prompt, forceChIdFor(mainContact().id)) || '');
+        const pk = (raw.match(/<pick>([\s\S]*?)<\/pick>/i)?.[1] || '').trim();
+        dlog('auto pick', reason, pk || '(none)');
+        if (!pk || /^none$/i.test(pk)) { await persist(); return; }
+        const c = cands.find(x => x.name.toLowerCase() === pk.toLowerCase()) || cands.find(x => nameMatches(x.name, pk));
+        if (!c) { await persist(); return; }
+        await persist();
+        generateTexts(c.id,
+            initiateTask(c.id) + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
+            { notify: true, allowNoReply: true });
+    } catch (e) {
+        dlog('auto error', String(e?.message || e).slice(0, 120));
+        noteApiError(e);
+    } finally {
+        autoBusy = false;
+    }
 }
 
 /* ------------------------------------------------- main chat trigger detection */
@@ -2754,7 +2817,7 @@ jQuery(async () => {
         clearTimeout(window.__ismGenGuard);
         window.__ismGenGuard = setTimeout(() => { mainGenerating = false; }, 180000);
     });
-    ev.on(T.GENERATION_ENDED, () => { mainGenerating = false; scheduleDetect(); retryPending(); rerender(); setTimeout(() => scanNpcs(), 4000); });
+    ev.on(T.GENERATION_ENDED, () => { if (mainGenerating) storyTick(); mainGenerating = false; scheduleDetect(); retryPending(); rerender(); setTimeout(() => scanNpcs(), 4000); });
     if (T.GENERATION_STOPPED) ev.on(T.GENERATION_STOPPED, () => { mainGenerating = false; });
     ev.on(T.MESSAGE_RECEIVED, scheduleDetect);
     if (T.CHARACTER_MESSAGE_RENDERED) ev.on(T.CHARACTER_MESSAGE_RENDERED, scheduleDetect);
