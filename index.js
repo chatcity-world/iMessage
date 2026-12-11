@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.6.1';
+const ISM_VERSION = '3.6.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1785,8 +1785,11 @@ function avatarHtml(c, size = 40) {
     if (!c) return '';
     if (c.type === 'group') {
         // 단톡 프사: 나 + 멤버 전원(최대 4명)을 모아서 표시
-        const pics = [userAvatarUrl(), ...groupMembers(c).map(m => m.avatar)].filter(Boolean).slice(0, 4);
-        return `<span class="ism-gav n${pics.length}" style="--s:${size}px">${pics.map(src => `<img src="${esc(src)}">`).join('')}</span>`;
+        const all = [userAvatarUrl(), ...groupMembers(c).map(m => m.avatar)].filter(Boolean);
+        // 4명까지는 전부, 5명 이상이면 3명 + "+나머지 수"
+        const pics = all.length > 4 ? all.slice(0, 3) : all;
+        const more = all.length > 4 ? `<b class="ism-gmore">+${all.length - 3}</b>` : '';
+        return `<span class="ism-gav n${all.length > 4 ? 4 : pics.length}" style="--s:${size}px">${pics.map(src => `<img src="${esc(src)}">`).join('')}${more}</span>`;
     }
     return `<img class="ism-av" style="width:${size}px;height:${size}px" src="${esc(c.avatar)}">`;
 }
@@ -2644,10 +2647,9 @@ function hideBanner() { $banner?.removeClass('show'); }
 let audioCtx = null;
 /** iOS: 사용자 터치 때 오디오를 미리 깨워 둬야 나중에 알림음이 남 */
 // iOS: 'ambient' 이면 무음(벨소리 스위치/집중 모드 무음)일 때 소리 안 남
-function respectSilentMode() {
-    try { if (navigator.audioSession && navigator.audioSession.type !== 'ambient') navigator.audioSession.type = 'ambient'; } catch { /* ignore */ }
-}
-respectSilentMode();
+// (audioSession 'ambient' 설정은 다른 확장(백그라운드 재생·Now Playing)을 끊어서 쓰지 않음)
+function respectSilentMode() { /* no-op */ }
+try { if (navigator.audioSession?.type === 'ambient') navigator.audioSession.type = 'auto'; } catch { /* ignore */ }
 
 function unlockAudio() {
     respectSilentMode();
