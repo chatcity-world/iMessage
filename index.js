@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.15.3';
+const ISM_VERSION = '3.15.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1921,6 +1921,7 @@ const SVG_CHECK = `<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="1
 let $root, $launcher, $banner;
 let phoneOpen = false;
 let view = 'list'; // list | thread | compose
+let resumeThread = null; // 대화방 안에서 앱을 닫았으면 다시 열 때 그 방으로
 let currentThread = null;
 let typingThread = null;
 let composeSel = [];
@@ -2936,7 +2937,12 @@ function openPhone(tid) {
     $('body').addClass('ism-lock');
     hideBanner();
     scanNpcs();
+    // 목록 편집(선택/고정) 상태는 항상 풀고 열기
+    if (listMode !== 'normal') setListMode('normal');
+    // 대화방 안에서 닫았으면 그 방으로, 목록에서 닫았으면 목록으로
+    const resume = !tid && resumeThread && contactById(resumeThread) ? resumeThread : null;
     if (tid && contactById(tid)) openThread(tid);
+    else if (resume) openThread(resume);
     else setView('list');
     setTimeout(() => {
         const ph = $root.find('.ism-phone')[0];
@@ -2962,7 +2968,10 @@ function closePhone(e) {
     if (e?.type === 'click' && Date.now() - openedAt < 600) { dlog('close ignored (just opened)'); return; }
     dlog('close phone', e?.type || 'code', e?.target?.className?.toString?.().slice(0, 40) || '');
     phoneOpen = false;
+    resumeThread = view === 'thread' && currentThread ? currentThread : null;
     closeSheet();
+    closeContext();
+    closeViewer();
     hideForeignBars(false);
     $root?.removeClass('open').attr('aria-hidden', 'true');
     $('body').removeClass('ism-lock');
@@ -3634,6 +3643,7 @@ jQuery(async () => {
 
     ev.on(T.CHAT_CHANGED, () => {
         closePhone();
+        resumeThread = null;
         mainGenerating = false;
         view = 'list';
         currentThread = null;
