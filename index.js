@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.13.0';
+const ISM_VERSION = '3.13.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2400,7 +2400,7 @@ function firstEmoji(t) {
     const segs = typeof Intl !== 'undefined' && Intl.Segmenter ? [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(t)].map(x => x.segment) : Array.from(t);
     return segs.find(g => /\p{Extended_Pictographic}|\p{Regional_Indicator}|[\u203C\u2049]/u.test(g)) || '';
 }
-const SVG_SMILEY = '<svg viewBox="0 0 24 24" width="28" height="28"><circle cx="12" cy="12" r="9.2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="9.6" r="1.25" fill="currentColor"/><circle cx="15" cy="9.6" r="1.25" fill="currentColor"/><path d="M7.4 13.2h9.2a4.6 4.6 0 0 1-9.2 0z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+const SVG_SMILEY = '<svg viewBox="0 0 24 24" width="32" height="32"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="1.7"/><ellipse cx="8.7" cy="9" rx="1.25" ry="1.75" fill="currentColor"/><ellipse cx="15.3" cy="9" rx="1.25" ry="1.75" fill="currentColor"/><path d="M6.6 12.9h10.8a5.4 5.4 0 0 1-10.8 0z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>';
 
 function setReaction(tid, id, who, r, toggle = true) {
     const m = threadMessages(tid).find(x => x.id === id);
