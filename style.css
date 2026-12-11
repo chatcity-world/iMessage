@@ -1783,7 +1783,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism_inbtn { align-items: center !important; justify-content: center !important; }
 
 /* ================= 확장 탭 설정 정리 ================= */
-#ism-settings .inline-drawer-content { display: flex; flex-direction: column; gap: 12px; padding-top: 8px; }
+#ism-settings .ism-set-body { display: flex; flex-direction: column; gap: 12px; padding-top: 8px; }
 #ism-settings .ism-set-group {
     display: flex; flex-direction: column; gap: 10px;
     padding: 12px; border-radius: 12px;
