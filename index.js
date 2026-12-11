@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.10.2';
+const ISM_VERSION = '3.10.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -61,6 +61,7 @@ const defaultSettings = {
 
 const FIXED_SETTINGS = {
     fontSize: 15,
+    scanDepth: 40,
     autoDetect: true,
     detectUserMessages: true, // 캐릭터 메시지·내 메시지 둘 다 감지
     keywords: DEFAULT_KEYWORDS,
@@ -2839,7 +2840,6 @@ function buildSettings() {
           <option value="floating">떠 있는 버튼</option>
           <option value="input">입력창 아이콘</option>
         </select></label>
-      <label class="ism-set-row"><span>감지할 최근 메시지 수</span><input type="number" data-k="scanDepth" class="text_pole" min="1" max="500"></label>
     </div>
 
     <div class="ism-sec">캐릭터 <small>이름·사진은 iMessage 안에서만 바뀌어요</small></div>
