@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.12.2';
+const ISM_VERSION = '3.12.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2386,10 +2386,22 @@ function setReaction(tid, id, who, r, toggle = true) {
 function reactionsHtml(m) {
     const rs = m.reactions ? Object.entries(m.reactions) : [];
     if (!rs.length) return '';
-    // 내 반응을 맨 앞(가장 위)에
-    rs.sort((a, b) => (a[0] === 'user' ? -1 : 0) - (b[0] === 'user' ? -1 : 0));
-    return `<span class="ism-tbs">${rs.slice(0, 3).map(([who, r], k) =>
-        `<span class="ism-tb${who === 'user' ? ' mine' : ''}" style="--k:${k}">${reactLabel(r)}<i></i><i></i></span>`).join('')}</span>`;
+    // 같은 이모지는 하나로 묶고 2명 이상이면 숫자. 내가 누른 이모지를 맨 앞에
+    const by = new Map();
+    for (const [who, r] of rs) { if (!by.has(r)) by.set(r, []); by.get(r).push(who); }
+    const list = [...by.entries()].sort((a, b) => (b[1].includes('user') ? 1 : 0) - (a[1].includes('user') ? 1 : 0));
+    return `<span class="ism-tbs">${list.slice(0, 3).map(([r, whos], k) =>
+        `<span class="ism-tb${whos.includes('user') ? ' mine' : ''}" style="--k:${k}">${reactLabel(r)}${whos.length > 1 ? `<b class="ism-tbn">${whos.length}</b>` : ''}<i></i><i></i></span>`).join('')}</span>`;
+}
+
+/** 단톡: 누가 어떤 반응을 했는지 목록 */
+function reactorsHtml(m) {
+    const rs = m.reactions ? Object.entries(m.reactions) : [];
+    if (!rs.length) return '';
+    return `<div class="ism-ctx-who">${rs.map(([who, r]) => {
+        const c = who === 'user' ? { name: userName() + ' (나)', avatar: userAvatarUrl() } : contactById(who);
+        return `<div class="ism-who-row"><img src="${esc(c?.avatar || '')}"><span>${esc(c?.name || '알 수 없음')}</span><em>${reactLabel(r)}</em></div>`;
+    }).join('')}</div>`;
 }
 
 function closeContext() {
@@ -2417,6 +2429,7 @@ function openContext(id, $bubble) {
     const $c = $(`
 <div class="ism-ctx" data-id="${esc(id)}">
   <div class="ism-ctx-bg"></div>
+  ${contactById(currentThread)?.type === 'group' ? reactorsHtml(m) : ''}
   <div class="ism-ctx-bar">${REACTIONS.map(r => `<button data-r="${esc(r)}" class="${mine === r ? 'on' : ''}">${reactLabel(r)}</button>`).join('')}</div>
   <div class="ism-ctx-menu">
     ${lastRun && !ourGenerating ? '<button data-a="regen"><span>답장 다시 받기</span>' + SVG_REFRESH + '</button>' : ''}
@@ -2445,6 +2458,14 @@ function openContext(id, $bubble) {
     barTop = Math.max(16, barTop);
     const side = isMe ? { right: Math.max(8, sr.right - br.right) + 'px', left: 'auto' } : { left: Math.max(8, br.left - sr.left) + 'px', right: 'auto' };
     $bar.css({ top: barTop + 'px', ...(isMe ? { right: '8px', left: 'auto' } : { left: '8px', right: 'auto' }) });
+    // 누가 반응했는지 목록: 반응 바 바로 위 (공간 없으면 메뉴 아래)
+    const $who = $c.find('.ism-ctx-who');
+    if ($who.length) {
+        const wh = $who.outerHeight() || 0;
+        let whoTop = barTop - wh - 8;
+        if (whoTop < 16) whoTop = Math.min(H - wh - 16, Math.max(menuTop, br.bottom - sr.top + 8) + menuH + 8);
+        $who.css({ top: Math.max(16, whoTop) + 'px', ...(isMe ? { right: '8px', left: 'auto' } : { left: '8px', right: 'auto' }) });
+    }
     $menu.css({ top: menuTop + 'px', ...side });
     requestAnimationFrame(() => $c.addClass('show'));
 }
