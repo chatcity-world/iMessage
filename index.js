@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.12.1';
+const ISM_VERSION = '3.12.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2026,6 +2026,12 @@ function bindUI() {
     $root.on('click', '.ism-back', () => setView('list'));
     // 말풍선 길게 누르기 메뉴
     $root.on('click', '.ism-ctx-bg', () => closeContext());
+    // 말풍선 모서리 반응 배지를 누르면 반응 고르기 다시 열기
+    $root.on('click', '.ism-thread .ism-tbs', function (e) {
+        e.stopPropagation();
+        const $b = $(this).closest('.ism-bubble');
+        openContext($b.closest('.ism-row').data('id'), $b);
+    });
     $root.on('click', '.ism-ctx-bar [data-r]', function () {
         const id = $root.find('.ism-ctx').data('id');
         if (setReaction(currentThread, id, 'user', this.dataset.r)) { persist(); rerender(); }
