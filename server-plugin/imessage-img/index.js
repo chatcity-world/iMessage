@@ -58,10 +58,24 @@ function newestGenerated(since) {
 
 let chain = Promise.resolve();
 
-async function generate(prompt) {
+async function generate(prompt, refs = []) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ism-img-'));
     const outFile = path.join(tmp, 'out.png');
     const started = Date.now() - 1000;
+    // 레퍼런스(프사) 이미지 → 임시 파일로 저장해서 codex에 첨부
+    const refFiles = [];
+    for (const [i, r] of (Array.isArray(refs) ? refs : []).slice(0, 3).entries()) {
+        const m = String(r?.data || '').match(/^data:image\/(png|jpe?g|webp);base64,(.+)$/);
+        if (!m) continue;
+        const f = path.join(tmp, `ref${i + 1}.${m[1].replace('jpeg', 'jpg')}`);
+        try { fs.writeFileSync(f, Buffer.from(m[2], 'base64')); refFiles.push({ f, name: String(r.name || '').slice(0, 60) }); } catch { /* ignore */ }
+    }
+    const refText = refFiles.length ? [
+        '',
+        'Reference images are attached: ' + refFiles.map((r, i) => `image ${i + 1} = ${r.name || 'a person'}'s profile picture`).join('; ') + '.',
+        'If the photo shows any of these people, they MUST look like their reference (same face, hair, features, overall look) so they are clearly the same person.',
+        'But make a NEW photo exactly as described (pose, outfit, place, framing) — do not copy the reference picture itself. If the reference is a drawing, keep the person recognizable but render them as described.',
+    ] : [];
     const task = [
         'Use your built-in image_gen tool to generate exactly ONE image from the description below.',
         `Then copy the generated image file to ${outFile} . Do not ask questions, do not edit anything else, do not explain.`,
@@ -69,9 +83,13 @@ async function generate(prompt) {
         `Image description: ${prompt}`,
         '',
         'Default look (unless the description says otherwise): a candid, realistic photo taken on a smartphone and sent in a text message — natural light, casual framing, not a studio shot, no text overlays, no borders.',
+        ...refText,
     ].join('\n');
     try {
-        const r = await run(['exec', '--skip-git-repo-check', '-s', 'workspace-write', '-C', tmp, '-c', 'model_reasoning_effort="low"', task], { cwd: tmp });
+        const args = ['exec', '--skip-git-repo-check', '-s', 'workspace-write', '-C', tmp, '-c', 'model_reasoning_effort="low"'];
+        for (const r of refFiles) args.push(`--image=${r.f}`);
+        args.push('--', task);
+        const r = await run(args, { cwd: tmp });
         let file = fs.existsSync(outFile) ? outFile : newestGenerated(started);
         if (!file) throw new Error('이미지가 만들어지지 않았어요: ' + r.out.trim().split('\n').slice(-6).join(' | ').slice(0, 400));
         const buf = fs.readFileSync(file);
@@ -99,7 +117,8 @@ export async function init(router) {
         const body = await readJson(req);
         const prompt = String(body?.prompt || '').trim().slice(0, 2000);
         if (!prompt) { res.status(400).json({ error: 'prompt is empty' }); return; }
-        const job = chain.then(() => generate(prompt));
+        const refs = Array.isArray(body?.refs) ? body.refs : [];
+        const job = chain.then(() => generate(prompt, refs));
         chain = job.catch(() => {});
         try {
             res.json(await job);
