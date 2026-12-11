@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.13.5';
+const ISM_VERSION = '3.13.6';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2518,32 +2518,32 @@ function openContext(id, $bubble) {
     const $clone = $bubble.clone();
     $clone.find('.ism-tbs').remove();
     const $lift = $(`<div class="ism-ctx-lift ism-row ${isMe ? 'me' : 'them'}"></div>`).append($clone);
-    $lift.css({ left: (br.left - sr.left) + 'px', top: (br.top - sr.top) + 'px', width: br.width + 'px' });
+    $lift.css({ left: (br.left - sr.left) + 'px', width: br.width + 'px' });
     const bcs = getComputedStyle($bubble[0]);
     $clone.css({ maxWidth: 'none', width: Math.ceil(br.width) + 1 + 'px', height: Math.ceil(br.height) + 'px', margin: 0, fontSize: bcs.fontSize, lineHeight: bcs.lineHeight, fontFamily: bcs.fontFamily, letterSpacing: bcs.letterSpacing });
     $clone.find('.ism-tr').each(function (k) { const o = $bubble.find('.ism-tr')[k]; if (o) { const cs2 = getComputedStyle(o); $(this).css({ fontSize: cs2.fontSize, lineHeight: cs2.lineHeight }); } });
     $c.append($lift);
-    // 위치: 반응 바는 말풍선 바로 위, 메뉴는 아래 (공간 없으면 위로)
-    const $bar = $c.find('.ism-ctx-bar'), $menu = $c.find('.ism-ctx-menu');
-    const H = sr.height, barH = 52, menuH = $menu.outerHeight() || 200;
-    let barTop = br.top - sr.top - barH - 8;
-    let menuTop = br.bottom - sr.top + 8;
-    if (menuTop + menuH > H - 16) menuTop = Math.max(16, barTop - menuH - 8);
-    barTop = Math.max(16, barTop);
+    // 위치 (아이폰처럼): 위로 [누가 반응했는지] [반응 바] / 말풍선 / 아래로 [메뉴]
+    // 자리가 모자라면 말풍선 자체를 위아래로 옮겨서 절대 안 겹치게
+    const $bar = $c.find('.ism-ctx-bar'), $menu = $c.find('.ism-ctx-menu'), $who = $c.find('.ism-ctx-who');
+    const H = sr.height, barH = 52, gap = 8, pad = 16;
+    const menuH = $menu.outerHeight() || 200, wh = $who.length ? ($who.outerHeight() || 0) : 0;
+    const bH = br.height;
+    const aboveNeed = pad + (wh ? wh + gap : 0) + barH + gap;
+    const belowNeed = gap + menuH + pad;
+    let bTop = br.top - sr.top;
+    bTop = Math.min(bTop, H - belowNeed - bH);
+    bTop = Math.max(bTop, aboveNeed);
+    $lift.css('top', bTop + 'px');
+    const barTop = bTop - gap - barH;
+    const menuTop = Math.min(bTop + bH + gap, H - menuH - pad);
     const side = isMe ? { right: Math.max(8, sr.right - br.right) + 'px', left: 'auto' } : { left: Math.max(8, br.left - sr.left) + 'px', right: 'auto' };
-    $bar.css({ top: barTop + 'px', ...(isMe ? { right: '8px', left: 'auto' } : { left: '8px', right: 'auto' }) });
-    // 다른 이모지 고르기 말풍선: 누른 말풍선 위, 꼬리 반대쪽 모서리
-    const pickTop = Math.max(16, br.top - sr.top - 92);
-    $c.find('.ism-ctx-pick').css({ top: pickTop + 'px', ...(isMe ? { left: Math.max(8, br.left - sr.left - 20) + 'px' } : { left: Math.min(sr.width - 98, br.right - sr.left - 50) + 'px' }) });
-    // 누가 반응했는지 목록: 반응 바 바로 위 (공간 없으면 메뉴 아래)
-    const $who = $c.find('.ism-ctx-who');
-    if ($who.length) {
-        const wh = $who.outerHeight() || 0;
-        let whoTop = barTop - wh - 8;
-        if (whoTop < 16) whoTop = Math.min(H - wh - 16, Math.max(menuTop, br.bottom - sr.top + 8) + menuH + 8);
-        $who.css({ top: Math.max(16, whoTop) + 'px', ...(isMe ? { right: '8px', left: 'auto' } : { left: '8px', right: 'auto' }) });
-    }
+    const edge = isMe ? { right: '8px', left: 'auto' } : { left: '8px', right: 'auto' };
+    $bar.css({ top: barTop + 'px', ...edge });
+    if ($who.length) $who.css({ top: (barTop - gap - wh) + 'px', ...edge });
     $menu.css({ top: menuTop + 'px', ...side });
+    // 다른 이모지 고르기 말풍선: 누른 말풍선 위, 꼬리 반대쪽 모서리
+    $c.find('.ism-ctx-pick').css({ top: Math.max(16, bTop - 92) + 'px', ...(isMe ? { left: Math.max(8, br.left - sr.left - 20) + 'px' } : { left: Math.min(sr.width - 98, br.right - sr.left - 50) + 'px' }) });
     requestAnimationFrame(() => $c.addClass('show'));
 }
 
