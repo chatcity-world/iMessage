@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.15.4';
+const ISM_VERSION = '3.16.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2250,7 +2250,18 @@ function bindUI() {
         const id = $(this).data('id');
         if (listMode === 'select') { listSel.has(id) ? listSel.delete(id) : listSel.add(id); renderList(); return; }
         if (listMode === 'pin') { if (!$(e.target).closest('.ism-pinbtn').length) return; }
-        else return openThread(id);
+        else {
+            const hitId = this.dataset.hit;
+            openThread(id);
+            // 검색으로 찾은 문자로 스크롤하고 잠깐 강조
+            if (hitId) setTimeout(() => {
+                const $row = $root.find(`.ism-thread .ism-row[data-id="${CSS.escape(hitId)}"]`);
+                if (!$row.length) return;
+                $row[0].scrollIntoView({ block: 'center' });
+                $row.addClass('ism-found');
+                setTimeout(() => $row.removeClass('ism-found'), 1600);
+            }, 80);
+        }
     });
     $root.on('click', '.ism-pinbtn', function (e) {
         e.stopPropagation();
@@ -3054,12 +3065,21 @@ function renderList() {
     const all = [...peopleContacts(), ...groupThreads()].map(c => {
         const msgs = st?.threads?.[c.id]?.messages || [];
         const last = msgs[msgs.length - 1];
-        return { c, last, unread: msgs.filter(m => m.sender !== 'user' && !m.read).length };
+        // 검색: 대화 이름 / 모든 문자(원문·번역)에서 찾고, 찾은 문자 중 가장 최근 것을 미리보기로
+        let hit = null;
+        if (searchQ) {
+            for (let i = msgs.length - 1; i >= 0; i--) {
+                const m = msgs[i];
+                if ([m.text, m.tr, m.cap].some(t => String(t || '').toLowerCase().includes(searchQ))) { hit = m; break; }
+            }
+        }
+        return { c, last, hit, unread: msgs.filter(m => m.sender !== 'user' && !m.read).length };
     });
     // 지워진 대화 고정 정리
     for (let i = pins.length - 1; i >= 0; i--) if (!all.some(e => e.c.id === pins[i])) pins.splice(i, 1);
 
-    const entries = all.filter(e => !searchQ || e.c.name.toLowerCase().includes(searchQ) || (e.last?.text || '').toLowerCase().includes(searchQ))
+    const entries = all.filter(e => !searchQ || e.c.name.toLowerCase().includes(searchQ) || e.hit
+        || (e.c.type === 'group' && groupMembers(e.c).some(m => String(m.name).toLowerCase().includes(searchQ))))
         .filter(e => searchQ || listMode === 'select' || !pins.includes(e.c.id));
     entries.sort((a, b) => {
         if (a.last && b.last) return String(b.last.time).localeCompare(String(a.last.time));
@@ -3076,9 +3096,22 @@ function renderList() {
   <span class="ism-pin-name">${esc(c.name)}</span>
 </div>`).join(''));
 
-    $l.html(entries.map(({ c, last, unread }) => {
+    const mark = (t) => {
+        const raw = String(t || '');
+        const i = raw.toLowerCase().indexOf(searchQ);
+        if (!searchQ || i < 0) return esc(raw);
+        // 찾은 부분이 미리보기 두 줄 안에 보이게 앞을 잘라냄
+        const from = Math.max(0, i - 20);
+        return (from ? '…' : '') + esc(raw.slice(from, i)) + '<mark>' + esc(raw.slice(i, i + searchQ.length)) + '</mark>' + esc(raw.slice(i + searchQ.length));
+    };
+    $l.html(entries.map(({ c, last, hit, unread }) => {
         let preview = '';
-        if (typingThread === c.id) preview = '<i>입력 중…</i>';
+        if (hit) {
+            const who = hit.sender === 'user' ? '나: ' : c.type === 'group' ? `${esc(threadName(hit.sender))}: ` : '';
+            const t = [hit.text, hit.tr, hit.cap].find(x => String(x || '').toLowerCase().includes(searchQ));
+            preview = who + (hit.img || hit.pic ? '사진 · ' : '') + mark(t);
+            last = hit;
+        } else if (typingThread === c.id) preview = '<i>입력 중…</i>';
         else if (last) {
             const who = c.type === 'group' && last.sender !== 'user' ? `${esc(threadName(last.sender))}: ` : '';
             preview = who + (last.img || last.pic ? '사진' : esc(last.text));
@@ -3086,7 +3119,7 @@ function renderList() {
         const right = `<span>${esc(previewTime(last ? fromStamp(last.time) : null, now))}${listMode !== 'select' ? ' ' + SVG_CHEV : ''}</span>` +
             (listMode === 'pin' ? `<button class="ism-pinbtn" data-pin="${esc(c.id)}">${SVG_PIN}</button>` : '');
         return `
-<div class="ism-lrow${listSel.has(c.id) ? ' sel' : ''}" data-id="${esc(c.id)}">
+<div class="ism-lrow${listSel.has(c.id) ? ' sel' : ''}" data-id="${esc(c.id)}"${hit ? ` data-hit="${esc(hit.id)}"` : ''}>
   ${listMode === 'select' ? `<span class="ism-selbox">${SVG_CHECK}</span>` : ''}
   <span class="ism-dot${unread ? ' on' : ''}"></span>
   ${avatarHtml(c, 60)}
