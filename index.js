@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.13.7';
+const ISM_VERSION = '3.14.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -937,10 +937,51 @@ function sdAvailable() {
 /** 사진 기능을 쓸 수 있나 (프롬프트에 사진 안내를 넣을지) */
 function picReady() { return picPlugin || sdAvailable(); }
 
-async function picViaPlugin(prompt) {
+/** 프사 주소 → 원본 크기 주소 (썸네일은 너무 작음) */
+function fullAvatarSrc(src) {
+    const m = String(src || '').match(/^\/thumbnail\?type=(avatar|persona)&file=([^&]+)/);
+    if (!m) return src;
+    return (m[1] === 'avatar' ? '/characters/' : '/User Avatars/') + m[2];
+}
+
+/** 레퍼런스용으로 줄인 JPEG data URL (최대 768px). 이니셜 기본 프사·실패는 null */
+async function refImage(src) {
+    if (!src || /^data:image\/svg/.test(src) || /img\/ai4\.png$/.test(src)) return null;
+    const load = u => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = u; });
+    let img;
+    try { img = await load(fullAvatarSrc(src)); } catch { try { img = await load(src); } catch { return null; } }
+    const k = Math.min(1, 768 / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(img.naturalWidth * k)); cv.height = Math.max(1, Math.round(img.naturalHeight * k));
+    const g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+    g.drawImage(img, 0, 0, cv.width, cv.height);
+    try { return cv.toDataURL('image/jpeg', 0.85); } catch { return null; }
+}
+
+/** 사진 속 인물 외모 참고용 프사: 보낸 사람 + 설명에 이름이 나오는 사람(나 포함) */
+async function picRefs(tid, senderId, desc) {
+    const people = [];
+    const sc = contactById(senderId);
+    if (sc) people.push({ name: sc.name, src: sc.avatar });
+    const d = String(desc || '').toLowerCase();
+    const tc = contactById(tid);
+    const others = tc?.type === 'group' ? groupMembers(tc) : [];
+    for (const o of others) if (o.id !== senderId && o.name && d.includes(String(o.name).toLowerCase())) people.push({ name: o.name, src: o.avatar });
+    const un = userName();
+    if (un && d.includes(un.toLowerCase())) people.push({ name: un, src: userAvatarUrl() });
+    const out = [];
+    for (const pp of people.slice(0, 3)) {
+        const data = await refImage(pp.src);
+        if (data) out.push({ name: pp.name, data });
+    }
+    return out;
+}
+
+async function picViaPlugin(prompt, refs) {
     const c = ctx();
     const headers = typeof c.getRequestHeaders === 'function' ? c.getRequestHeaders() : { 'Content-Type': 'application/json' };
-    const r = await fetch('/api/plugins/imessage-img/generate', { method: 'POST', headers, body: JSON.stringify({ prompt }) });
+    const r = await fetch('/api/plugins/imessage-img/generate', { method: 'POST', headers, body: JSON.stringify({ prompt, refs: refs || [] }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !j?.data) throw new Error(j?.error || `HTTP ${r.status}`);
     const bin = atob(j.data);
@@ -973,7 +1014,10 @@ async function generatePic(tid, id) {
         if (!m?.pic) return;
         let p = null, err = null;
         if (picPlugin) {
-            try { p = await picViaPlugin(m.pic); } catch (e) { err = e; dlog('pic plugin fail', String(e?.message || e).slice(0, 150)); }
+            let refs = [];
+            try { refs = await picRefs(tid, m.sender, m.pic); } catch { /* ignore */ }
+            dlog('pic refs', refs.map(r => r.name).join(', ') || 'none');
+            try { p = await picViaPlugin(m.pic, refs); } catch (e) { err = e; dlog('pic plugin fail', String(e?.message || e).slice(0, 150)); }
         }
         if (!p && sdAvailable()) {
             try { p = await picViaSd(m.pic); err = null; } catch (e) { err = e; dlog('pic sd fail', String(e?.message || e).slice(0, 150)); }
