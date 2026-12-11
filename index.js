@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.15.1';
+const ISM_VERSION = '3.15.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -580,15 +580,16 @@ function langRules(group) {
 }
 
 const HUMAN_RULES = [
-    '- SOUND LIKE A REAL PERSON TEXTING, NOT AN AI. PERSONALITY DECIDES THE STYLE: a serious, formal, older, reserved or meticulous person writes proper, clean sentences with correct spelling and punctuation and NO slang/abbreviations — just short and to the point. Casual/young/chaotic people text messy. Whatever the style, it must feel like a real human:',
-    '  * For casual types: lowercase, little punctuation, fragments, abbreviations (lol, rn, idk, ngl) and the odd typo are normal.',
-    '  * Do NOT echo or summarize what was just said, do NOT answer every point, do NOT always end with a question. Sometimes just react ("wait what", "LMAO", "ok", "fr").',
-    '  * No customer-service warmth, no therapy-speak, no speeches, no "I\'m here for you", no tidy wrap-ups, no over-explaining feelings. Affection shows through teasing, small details, and how fast/how much they text — not declarations.',
-    '  * Don\'t be uniformly enthusiastic. People are tired, distracted, sarcastic, dry, busy, petty, mid-something. Mention mundane specifics of what they\'re doing right now.',
-    '  * Emoji sparingly and not on every line; never the same emoji pattern repeatedly. No exclamation marks on everything.',
-    '  * Vary length wildly: one-word bubbles next to a longer rambling one.',
+    '- VOICE FIRST: each sender must sound unmistakably like THEMSELVES — the same person the story shows. Before writing, silently recall how this person actually talks in the story and character card: their vocabulary, catchphrases, sentence length, humor (or lack of it), attitude toward the user (teasing, cold, protective, flirty, awkward, bossy, shy…), what they care about and complain about. Their texts are that same voice, just typed on a phone. If you covered the names, the user should still know who sent each message. In a group, no two people may sound alike.',
+    '- PERSONALITY DECIDES THE TEXTING STYLE: a serious, formal, older, reserved or meticulous person writes proper, clean sentences with correct spelling and punctuation and NO slang/abbreviations — short and to the point. A casual/young/chaotic person texts messy (lowercase, fragments, abbreviations, the odd typo) — but only if that fits THEM; do not give everyone the same internet slang.',
+    '- SOUND LIKE A REAL PERSON, NOT AN AI:',
+    '  * Do NOT echo or summarize what was just said, do NOT answer every point, do NOT always end with a question. Sometimes just react — in their own words.',
+    '  * No customer-service warmth, no therapy-speak, no speeches, no "I\'m here for you", no tidy wrap-ups, no over-explaining feelings. Affection shows the way THIS person shows it (teasing, small details, bluntness, actions, how fast they text) — not declarations.',
+    '  * Don\'t be uniformly enthusiastic or uniformly nice. People are tired, distracted, sarcastic, dry, busy, petty, mid-something — according to their personality and mood in the story. Mention concrete specifics of what they\'re doing right now.',
+    '  * Emoji only if this person would use them; never the same emoji pattern repeatedly. No exclamation marks on everything.',
+    '  * Vary length naturally: one-word bubbles next to a longer one, if that fits the person.',
     '  * NEVER try to wrap up or close the conversation. No goodbyes, no "gtg", "ttyl", "talk later", "see you then", "anyway gotta go", no summing-up lines — unless the story truly forces them off the phone right now. Real chats just stop mid-flow or keep going; leave it open so the user can keep texting.',
-    '  * Never sound polished, balanced or "written". If a line reads like a caption or a greeting card, rewrite it lazier.',
+    '  * Never sound polished, balanced or "written". If a line reads like a caption, a greeting card or something any generic character could say, rewrite it the way THIS specific person would actually type it.',
 ];
 
 const TIME_RULE = '- TIME: Inside <sms>, the FIRST line must be [TIME: HH:MM] = the in-story clock time (24h) at the moment these texts are sent, worked out from the latest story (narration and what people say — e.g. "25 mins till noon" means 11:35). Times people merely mention or plan ("see you at 12", "class until 12:30") are NOT the current time. It can never be earlier than the last text already in the chat. This line is not shown to anyone.\n- EVERYTHING in the messages must match that [TIME] exactly: if it is 14:30, it is NOT 3pm yet and something "until 3:30" is still going on; if it is 12:10, noon has already passed. Never mention a clock time or "in X minutes" that contradicts [TIME].';
@@ -665,7 +666,6 @@ function buildQuietPrompt(tid, task) {
     const common = [
         `- This is ${user}'s phone. Only messages exchanged WITH ${user} exist here. Never write a message addressed to anyone other than ${user}, and never show or quote texts that other people sent to each other (${user} cannot see other people's phones).`,
         '- This is casual phone texting: short and natural. No narration, no actions, no *asterisks*, no quotation marks, no timestamps.',
-        '- Emoji / slang only if it fits the person.',
         ...HUMAN_RULES,
         TIME_RULE,
         ...langRules(tc?.type === 'group'),
