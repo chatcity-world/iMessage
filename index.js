@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.24.1';
+const ISM_VERSION = '3.25.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -737,7 +737,7 @@ async function callQuiet(prompt, forceChId, image) {
 }
 
 /* ---------- 문자 전용 가벼운 생성: 프리셋 없이 캐릭터 카드 + 최근 스토리만 직접 넣음 ---------- */
-function storyContext(tid) {
+async function storyContext(tid) {
     const c = ctx();
     const sub = t => { try { return typeof c.substituteParams === 'function' ? c.substituteParams(String(t || '')) : String(t || ''); } catch { return String(t || ''); } };
     const tc = contactById(tid);
@@ -757,6 +757,23 @@ function storyContext(tid) {
     }
     const persona = c.powerUserSettings?.persona_description;
     if (persona) parts.push(`[${userName()} (the user)]\n${sub(persona)}`);
+    // 로어북: 최근 스토리 + 이 방 문자로 키워드 검사해서 켜지는 항목만 (실리태번 로어북 설정 그대로)
+    try {
+        if (typeof c.getWorldInfoPrompt === 'function') {
+            const scan = [
+                ...(c.chat || []).filter(m => !m.is_system && m.mes).slice(-10).map(m => `${m.is_user ? userName() : (m.name || '')}: ${m.mes}`),
+                ...threadMessages(tid).slice(-15).map(m => `${m.sender === 'user' ? userName() : threadName(m.sender)}: ${m.text}`),
+            ].reverse();
+            const ch0 = chars[0] ? c.characters?.[chars[0].chId] : null;
+            const wi = await c.getWorldInfoPrompt(scan, Number(c.maxContext) || 16384, true, {
+                personaDescription: persona || '', characterDescription: ch0?.description || '', characterPersonality: ch0?.personality || '',
+                characterDepthPrompt: '', scenario: ch0?.scenario || '', creatorNotes: '', trigger: 'quiet',
+            });
+            const lore = [wi?.worldInfoBefore, ...(wi?.anBefore || []), ...(wi?.worldInfoDepth || []).flatMap(d => d.entries || []), ...(wi?.anAfter || []), wi?.worldInfoAfter]
+                .map(x => String(x || '').trim()).filter(Boolean).join('\n');
+            if (lore) parts.push(`[Lorebook]\n${sub(lore)}`);
+        }
+    } catch (e) { dlog('lorebook fail', String(e?.message || e).slice(0, 120)); }
     const story = (c.chat || []).filter(m => !m.is_system && m.mes).slice(-6)
         .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').trim().slice(-2500)}`).join('\n\n');
     if (story) parts.push(`[Latest story (most recent last)]\n${story}`);
@@ -766,7 +783,7 @@ function storyContext(tid) {
 /** 문자 생성 호출: 프리셋 없이 (generateRaw). 사진을 직접 보여줘야 할 때만 기존 방식 */
 async function callTexts(tid, prompt, image) {
     if (image) return await callQuiet(prompt, forceChIdFor(tid), image);
-    const raw = String(await callRaw(`${storyContext(tid)}\n\n${prompt}`) || '');
+    const raw = String(await callRaw(`${await storyContext(tid)}\n\n${prompt}`) || '');
     return raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
 }
 
