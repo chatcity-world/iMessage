@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.8.6';
+const ISM_VERSION = '3.8.7';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2099,13 +2099,12 @@ function bindUI() {
     };
     $ta.on('focus', () => {
         $root.addClass('ism-kb');
-        pollViewport();
         setTimeout(updateViewport, 300);
         setTimeout(() => { scrollBottom(false); refreshCaret(); }, 350);
         setTimeout(refreshCaret, 700);
     });
     window.visualViewport?.addEventListener('resize', () => setTimeout(refreshCaret, 120));
-    $ta.on('blur', () => { $root.removeClass('ism-kb'); pollViewport(); });
+    $ta.on('blur', () => { $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
     $ta.on('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
     });
@@ -2184,20 +2183,6 @@ function fixedOffset() {
     }
     const r = $probe[0].getBoundingClientRect();
     return { x: r.left, y: r.top };
-}
-
-/** 키보드가 올라오고 내려가는 동안(이벤트가 안 올 수도 있어서) 잠깐 계속 화면 크기 다시 잼 */
-let pollTimer = null;
-function pollViewport(ms = 1600) {
-    clearInterval(pollTimer);
-    const end = Date.now() + ms;
-    updateViewport();
-    pollTimer = setInterval(() => {
-        updateViewport();
-        // iOS가 입력창을 보이게 하려고 페이지를 밀어 올리면 되돌림 (앱은 화면에 고정)
-        if (phoneOpen && window.scrollY) window.scrollTo(0, 0);
-        if (Date.now() > end) clearInterval(pollTimer);
-    }, 80);
 }
 
 function updateViewport() {
@@ -2428,6 +2413,9 @@ function cleanForeignStyles() {
 function openPhone(tid) {
     if (!$root || !document.documentElement.contains($root[0])) buildUI();
     if (!available()) { window.toastr?.info?.('캐릭터 채팅(1:1 또는 그룹)을 연 뒤 사용할 수 있어요.', 'iMessage'); return; }
+    // 메인 채팅 입력창 키보드가 떠 있으면 내림 (앱이 키보드에 가려지지 않게)
+    const ae = document.activeElement;
+    if (ae && ae !== document.body && !$root[0].contains(ae) && /^(TEXTAREA|INPUT)$/.test(ae.tagName)) { try { ae.blur(); } catch { /* ignore */ } }
     phoneOpen = true;
     openedAt = Date.now();
     dlog('open phone');
