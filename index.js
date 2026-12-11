@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.9.0';
+const ISM_VERSION = '3.9.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2199,12 +2199,11 @@ function fixedOffset() {
 function updateViewport() {
     if (!$root) return;
     const v = window.visualViewport;
-    const off = fixedOffset();
+    // 앱 화면은 예전(잘 되던) 방식 그대로: 기준점 보정 없이 visualViewport만 따름
     const h = Math.round(v?.height || window.innerHeight);
-    const top = Math.round((v?.offsetTop || 0) - off.y);
+    const top = Math.round(v?.offsetTop || 0);
     $root[0].style.setProperty('--ism-vh', `${h}px`);
     $root[0].style.setProperty('--ism-vt', `${top}px`);
-    $root[0].style.setProperty('--ism-vl', `${Math.round(-off.x)}px`);
     const focused = document.activeElement && $root[0].contains(document.activeElement) && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName);
     $root.toggleClass('ism-kb', focused || (!!v && window.innerHeight - v.height > 150));
 }
@@ -2441,7 +2440,6 @@ function openPhone(tid) {
     hideBanner();
     scanNpcs();
     if (tid && contactById(tid)) openThread(tid);
-    else if (view === 'thread' && currentThread && contactById(currentThread)) openThread(currentThread);
     else setView('list');
 }
 
