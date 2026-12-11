@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.1';
+const ISM_VERSION = '3.31.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -702,7 +702,7 @@ function buildQuietPrompt(tid, task) {
         ...langRules(tc?.type === 'group'),
         reactRule(tid, tc?.type === 'group'),
         ...(picReady() ? [
-            `- Optional photo (rare; or when ${user} asks), as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression (natural, low-key everyday poses — no dramatic gestures like thumbs up or reaching at the camera) — consistent with established facts, no invented specifics (numbers, signs, names). ${picAppearanceRule(tid)}`,
+            `- Optional photo (rare; or when ${user} asks), as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression (natural, low-key everyday poses) — consistent with established facts, no invented specifics (numbers, signs, names). ${picAppearanceRule(tid)}`,
         ] : []),
         s.extraInstruction ? `- ${s.extraInstruction}` : '',
     ];
