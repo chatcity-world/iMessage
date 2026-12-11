@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.1.1';
+const ISM_VERSION = '3.2.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -470,6 +470,7 @@ function lineForPrompt(m, tid) {
     const t = d ? fmtForPrompt(d) : '';
     const sender = m.sender === 'user' ? userName() : threadName(m.sender);
     const tc = contactById(tid);
+    if (m.img) m = { ...m, text: `[sent a photo${m.cap ? ': ' + m.cap : ''}]${m.text ? ' ' + m.text : ''}` };
     if (tc?.type === 'group') return `[${t}] ${sender} (in group chat "${tc.name}"): ${m.text}`;
     const other = m.sender === 'user' ? threadName(tid) : userName();
     return `[${t}] ${sender} → ${other}: ${m.text}`;
@@ -658,7 +659,7 @@ function buildQuietPrompt(tid, task) {
     return lines.filter(x => x !== '').join('\n');
 }
 
-async function callQuiet(prompt, forceChId) {
+async function callQuiet(prompt, forceChId, image) {
     const c = ctx();
     const fn = c.generateQuietPrompt;
     if (typeof fn !== 'function') throw new Error('generateQuietPrompt not available');
@@ -667,9 +668,10 @@ async function callQuiet(prompt, forceChId) {
     if (objectStyle) {
         const args = { quietPrompt: prompt, quietToLoud: false, skipWIAN: false };
         if (forceChId !== undefined && forceChId !== null) args.forceChId = forceChId;
+        if (image) args.quietImage = image;
         return await fn(args);
     }
-    return await fn(prompt, false, false);
+    return await fn(prompt, false, false, image || null);
 }
 
 const HANGUL = /[ㄱ-ㆎ가-힣]/;
@@ -835,6 +837,65 @@ function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSk
     if (!ourGenerating) runQueue();
 }
 
+/** 상대가 마지막으로 말한 뒤에 내가 보낸 사진 중 가장 최근 것 */
+function pendingPhoto(tid) {
+    const msgs = threadMessages(tid);
+    for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].sender !== 'user') return null;
+        if (msgs[i].img) return msgs[i];
+    }
+    return null;
+}
+
+async function imageAsDataUrl(src) {
+    if (!src) return null;
+    if (src.startsWith('data:')) return src;
+    const r = await fetch(src);
+    const b = await r.blob();
+    return await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(b); });
+}
+
+/** 고른 사진을 줄여서(최대 1024px JPEG) 서버에 저장. 실패하면 data URL 그대로 */
+async function prepPhoto(file) {
+    const url = URL.createObjectURL(file);
+    try {
+        const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+        const max = 1024;
+        const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        const cv = document.createElement('canvas');
+        cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
+        const g = cv.getContext('2d');
+        g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
+        g.drawImage(img, 0, 0, cv.width, cv.height);
+        const data = cv.toDataURL('image/jpeg', 0.82);
+        try {
+            const c = ctx();
+            const headers = typeof c.getRequestHeaders === 'function' ? c.getRequestHeaders() : { 'Content-Type': 'application/json' };
+            const r = await fetch('/api/images/upload', {
+                method: 'POST', headers,
+                body: JSON.stringify({ image: data.split(',')[1], format: 'jpg', ch_name: 'iMessage', filename: `ism_${Date.now()}` }),
+            });
+            if (r.ok) { const j = await r.json(); if (j?.path) return { src: '/' + String(j.path).replace(/^\/+/, ''), w: cv.width, h: cv.height }; }
+        } catch (e) { dlog('photo upload fail', String(e?.message || e)); }
+        return { src: data, w: cv.width, h: cv.height };
+    } finally { URL.revokeObjectURL(url); }
+}
+
+async function sendUserPhoto(tid, file) {
+    currentOrigin = null;
+    const th = thread(tid);
+    if (!th || !file) return;
+    let p;
+    try { p = await prepPhoto(file); } catch (e) { window.toastr?.error?.('사진을 열 수 없어요', 'iMessage'); return; }
+    th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
+    th.messages.push({ id: uid(), sender: 'user', text: '', img: p.src, iw: p.w, ih: p.h, time: nextStamp(tid, 'user'), read: false });
+    delete th.seenAt; delete th.seenId;
+    rerender();
+    setTimeout(() => scrollBottom(true), 60);
+    await persist();
+    scheduleReply(tid);
+}
+
 async function runQueue() {
     ourGenerating = true;
     try {
@@ -847,7 +908,18 @@ async function runQueue() {
             try {
                 currentJobNoReply = !!(job.allowNoReply || job.allowUserLines);
                 currentJobFixed = !!job.fixedLines;
-                const raw = String(await callQuiet(buildQuietPrompt(job.tid, job.task), forceChIdFor(job.tid)) || '');
+                // 내가 보낸 사진(아직 답 안 받은 것) → 모델에 이미지로 같이 보냄
+                const photo = job.fixedLines ? null : pendingPhoto(job.tid);
+                let photoData = null;
+                if (photo) { try { photoData = await imageAsDataUrl(photo.img); } catch (e) { dlog('photo load fail', String(e?.message || e)); } }
+                let prompt = buildQuietPrompt(job.tid, job.task);
+                if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
+                let raw = String(await callQuiet(prompt, forceChIdFor(job.tid), photoData) || '');
+                if (photo) {
+                    const pm = raw.match(/\[PHOTO:\s*([^\]\n]{1,300})\]/i);
+                    if (pm) { photo.cap = pm[1].trim(); }
+                    raw = raw.replace(/\[PHOTO:[^\]\n]*\]/gi, '');
+                }
                 const nr = raw.match(/\[(NO_REPLY|SEEN)\]/i);
                 const notMine = /\[NOT_FOR_USER\]/i.test(raw);
                 if (job.fixedLines) {
@@ -1576,7 +1648,8 @@ function buildUI() {
         </div>
         <div class="ism-thread"></div>
         <div class="ism-inputbar">
-          <button class="ism-plus" title="상대가 먼저 문자 보내기">${SVG_PLUS}</button>
+          <button class="ism-plus" title="사진 · 먼저 문자 받기">${SVG_PLUS}</button>
+          <input class="ism-file" type="file" accept="image/*" hidden>
           <div class="ism-field">
             <textarea rows="1" placeholder="iMessage"></textarea>
             <button class="ism-send" title="보내기">${SVG_SEND}</button>
@@ -1645,12 +1718,31 @@ function bindUI() {
         const a = this.dataset.a;
         const id = $root.find('.ism-sheet').data('id');
         closeSheet();
+        if (a === 'photo') { $root.find('.ism-file')[0]?.click(); return; }
+        if (a === 'first') { if (currentThread) generateTexts(currentThread, initiateTask(currentThread), { notify: false }); return; }
         if (a === 'regen') regenerateLast();
         else if (a === 'copy') { const m = threadMessages(currentThread).find(x => x.id === id); if (m) navigator.clipboard?.writeText(m.text).catch(() => {}); }
         else if (a === 'del') deleteMessage(id, true);
     });
     $root.on('click', '.ism-sheet', function (e) { if (e.target === this) closeSheet(); });
-    $root.on('click', '.ism-plus', () => currentThread && generateTexts(currentThread, initiateTask(currentThread), { notify: false }));
+    $root.on('click', '.ism-plus', () => {
+        if (!currentThread) return;
+        $root.find('.ism-sheet').remove();
+        $root.find('.ism-screen').append(`
+<div class="ism-sheet ism-plusmenu">
+  <div class="ism-sheet-box">
+    <button data-a="photo">사진</button>
+    <button data-a="first">상대가 먼저 문자 보내기</button>
+  </div>
+  <button class="ism-sheet-cancel" data-a="cancel">취소</button>
+</div>`);
+        requestAnimationFrame(() => $root.find('.ism-sheet').addClass('show'));
+    });
+    $root.on('change', '.ism-file', function () {
+        const f = this.files?.[0];
+        this.value = '';
+        if (f && currentThread) sendUserPhoto(currentThread, f);
+    });
     $root.on('click', '.ism-compose', () => { composeSel = []; $root.find('.ism-cgname').val(''); setView('compose'); });
     $root.on('click', '.ism-ccancel', () => setView('list'));
     $root.on('click', '.ism-lrow', function () { openThread($(this).data('id')); });
@@ -1751,7 +1843,8 @@ function bindUI() {
         if (!drag) return;
         if (drag.moved) {
             const r = $launcher[0].getBoundingClientRect();
-            settings().launcherPos = { left: r.left / window.innerWidth, top: r.top / window.innerHeight };
+            settings()[noFrame() ? 'launcherPos' : 'launcherPosPC'] = { left: r.left / window.innerWidth, top: r.top / window.innerHeight };
+            applyLauncher();
             save();
         } else {
             openPhone();
@@ -1780,6 +1873,25 @@ function applyLauncher() {
     const s = settings();
     const sz = 52;
     $launcher.toggle(!!(s.enabled && available()));
+    const pc = !noFrame();
+    document.documentElement.classList.toggle('ism-pc-launch', pc && !s.launcherPosPC && $launcher.is(':visible'));
+    if (pc) {
+        if (s.launcherPosPC) {
+            $launcher.css({
+                left: Math.min(window.innerWidth - sz - 4, s.launcherPosPC.left * window.innerWidth),
+                top: Math.min(window.innerHeight - sz - 4, s.launcherPosPC.top * window.innerHeight),
+                right: 'auto', bottom: 'auto',
+            });
+            return;
+        }
+        // 기본: 메인 입력창 오른쪽 위에 딱 붙여서 (입력창·리롤 버튼 안 가리게, 채팅 하단 여백도 같이 늘림)
+        const form = document.querySelector('#send_form') || document.querySelector('#form_sheld');
+        const r = form?.getBoundingClientRect();
+        if (r && r.width) {
+            $launcher.css({ left: Math.round(r.right - sz), top: Math.round(r.top - sz - 12), right: 'auto', bottom: 'auto' });
+        }
+        return;
+    }
     if (s.launcherPos) {
         $launcher.css({
             left: Math.min(window.innerWidth - sz - 4, s.launcherPos.left * window.innerWidth),
@@ -1802,9 +1914,9 @@ function openSheet(id) {
     $root.find('.ism-screen').append(`
 <div class="ism-sheet" data-id="${esc(id)}">
   <div class="ism-sheet-box">
-    <div class="ism-sheet-preview">${esc(m.text)}</div>
+    <div class="ism-sheet-preview">${m.img ? '사진' : esc(m.text)}</div>
     ${lastRun && !ourGenerating ? '<button data-a="regen">답장 다시 받기</button>' : ''}
-    <button data-a="copy">복사</button>
+    ${m.img ? '' : '<button data-a="copy">복사</button>'}
     <button data-a="del" class="danger">삭제</button>
   </div>
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
@@ -1999,7 +2111,7 @@ function renderList() {
         if (typingThread === c.id) preview = '<i>입력 중…</i>';
         else if (last) {
             const who = c.type === 'group' && last.sender !== 'user' ? `${esc(threadName(last.sender))}: ` : '';
-            preview = who + esc(last.text);
+            preview = who + (last.img ? '사진' : esc(last.text));
         } else preview = `<span class="ism-dim">${c.type === 'npc' ? 'NPC · ' : ''}새로운 메시지</span>`;
         return `
 <div class="ism-lrow" data-id="${esc(c.id)}">
@@ -2059,14 +2171,19 @@ function renderThread() {
         const prev = msgs[i - 1];
         const startsRun = sepBefore || !prev || prev.sender !== m.sender;
         const side = m.sender === 'user' ? 'me' : 'them';
-        const isEmojiOnly = /^(\p{Extended_Pictographic}|️|‍|\s){1,6}$/u.test(m.text) && m.text.trim().length <= 12;
+        const isEmojiOnly = !m.img && /^(\p{Extended_Pictographic}|️|‍|\s){1,6}$/u.test(m.text) && m.text.trim().length <= 12;
         const sender = side === 'them' ? contactById(m.sender) : null;
 
         if (isGroup && side === 'them' && startsRun) html += `<div class="ism-sender"><img src="${esc(sender?.avatar || '')}"><span>${esc(sender?.name || '?')}</span></div>`;
         html += `<div class="ism-row ${side}${breaksAfter ? ' gap' : ''}${isGroup ? ' grp' : ''}${m.translating ? ' translating' : ''}" data-id="${esc(m.id)}" title="${esc(fmtClock(d))}">`;
         if (isGroup && side === 'them') html += '<span class="ism-mini"></span>';
-        html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${esc(m.text).replace(/\n/g, '<br>')}` +
-            (m.tr && !isEmojiOnly ? `<div class="ism-tr">${esc(m.tr)}</div>` : '') + `</div></div>`;
+        if (m.img) {
+            const ar = m.iw && m.ih ? ` style="aspect-ratio:${m.iw}/${m.ih}"` : '';
+            html += `<div class="ism-bubble ism-photo"><img src="${esc(m.img)}"${ar} loading="lazy"></div></div>`;
+        } else {
+            html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${esc(m.text).replace(/\n/g, '<br>')}` +
+                (m.tr && !isEmojiOnly ? `<div class="ism-tr">${esc(m.tr)}</div>` : '') + `</div></div>`;
+        }
         // 시간 표시: 같은 사람이 같은 분에 보낸 묶음의 마지막 말풍선 아래 한 번
         const sameMinuteNext = next && next.sender === m.sender && next.time === m.time;
         if (m.translating) {
@@ -2471,6 +2588,12 @@ jQuery(async () => {
     });
     $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) closePhone(); });
     $(window).on('resize', () => { applyLauncher(); applyLook(); updateViewport(); });
+    // 메인 입력창 크기가 바뀌면(여러 줄 입력 등) 아이콘도 따라 움직임
+    try {
+        const form = document.querySelector('#send_form') || document.querySelector('#form_sheld');
+        if (form && window.ResizeObserver) new ResizeObserver(() => applyLauncher()).observe(form);
+    } catch { /* ignore */ }
+    setInterval(() => { if (!noFrame()) applyLauncher(); }, 2000);
     window.visualViewport?.addEventListener('resize', updateViewport);
     window.visualViewport?.addEventListener('scroll', updateViewport);
 

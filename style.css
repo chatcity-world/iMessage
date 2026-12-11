@@ -1341,3 +1341,26 @@ body.ism-lock { overflow: hidden; }
 /* 영출 번역 11px */
 #ism-root .ism-tr,
 #ism-root .ism-row.me .ism-tr { font-size: 11px !important; line-height: 15px !important; }
+
+/* ---------- 사진 ---------- */
+#ism-root .ism-bubble.ism-photo {
+    padding: 0 !important;
+    background: transparent !important;
+    border-radius: 18px !important;
+    overflow: hidden;
+    max-width: 62% !important;
+    line-height: 0;
+}
+#ism-root .ism-bubble.ism-photo::before,
+#ism-root .ism-bubble.ism-photo::after { display: none !important; }
+#ism-root .ism-bubble.ism-photo img {
+    display: block;
+    width: 100%;
+    max-width: 240px;
+    max-height: 320px;
+    object-fit: cover;
+    border-radius: 18px;
+}
+
+/* ---------- PC: 아이콘 자리만큼 메인 채팅 하단 여백 ---------- */
+html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-bottom: 72px; }
