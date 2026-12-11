@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.8.7';
+const ISM_VERSION = '3.8.8';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1570,14 +1570,21 @@ async function checkMainChat(atIndex) {
 
     const st = store();
     if (!st) return;
-    const key = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}`;
+    // 메시지 정체: 보낸 시각(send_date)+스와이프 번호. 번역 확장 등이 본문을 바꿔도 같은 메시지로 봄
+    // (지우고 다시 생성하면 send_date가 바뀌어 새 메시지로 처리)
+    const stamp = String(msg.send_date || msg.gen_started || hash(text));
+    const key = `${msg.swipe_id ?? 0}|${stamp}`;
+    st.seenMsg ||= {};
     st.byIdx ||= {};
-    if (!msg.is_user) {
-        if (st.byIdx[idx] === key) { dlog(`#${idx}`, 'already processed'); return; }
-        // 같은 자리 메시지가 바뀜(스와이프·재생성) → 이전 버전에서 들어간 말풍선은 빼고 새로 넣음
-        if (st.byIdx[idx]) removeOrigin(idx);
-        st.byIdx[idx] = key;
-    }
+    // 예전 기록(본문 해시 방식)만 있고 같은 스와이프면 이미 처리한 걸로 이어받음
+    if (!st.seenMsg[idx] && ((st.byIdx[idx] && String(st.byIdx[idx]).split(':')[1] === String(msg.swipe_id ?? 0)) || (msg.is_user && st.byIdx[`u${idx}`]))) st.seenMsg[idx] = key;
+    st.seenKeys ||= [];
+    if (st.seenMsg[idx] === key || st.seenKeys.includes(key)) { st.seenMsg[idx] = key; dlog(`#${idx}`, 'already processed'); return; }
+    st.seenKeys.push(key);
+    if (st.seenKeys.length > 400) st.seenKeys.splice(0, st.seenKeys.length - 400);
+    if (!msg.is_user && st.seenMsg[idx]) removeOrigin(idx); // 스와이프·재생성 → 이전 버전 말풍선은 빼고 새로 넣음
+    st.seenMsg[idx] = key;
+    st.byIdx[idx] = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}`;
     currentOrigin = idx;
 
     // 문자 보낸 사람이 아직 연락처에 없을 수 있으니 NPC부터 확인
