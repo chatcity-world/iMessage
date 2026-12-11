@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.4.1';
+const ISM_VERSION = '3.4.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -577,13 +577,7 @@ const HUMAN_RULES = [
     '  * For casual types: lowercase, little punctuation, fragments, abbreviations (lol, rn, idk, ngl) and the odd typo are normal.',
     '  * Do NOT echo or summarize what was just said, do NOT answer every point, do NOT always end with a question. Sometimes just react ("wait what", "LMAO", "ok", "fr").',
     '  * No customer-service warmth, no therapy-speak, no speeches, no "I\'m here for you", no tidy wrap-ups, no over-explaining feelings. Affection shows through teasing, small details, and how fast/how much they text — not declarations.',
-    '  * Don\'t be uniformly enthusiastic. People are tired, distracted, sarcastic, dry, busy, petty, mid-something.',
-    '- MAKE SENSE AS A CONVERSATION (most important):',
-    '  * Every message must clearly follow from the chat history shown above: answer/react to what was actually said last, or open ONE clear new topic. A reader who only sees this chat must understand every line.',
-    '  * Never refer to something that was not said in this chat as if everyone knows it (no "did u a favour" about an unseen event), unless it is a story event the others in this chat were actually present for.',
-    '  * No status-update narration ("heading to X now", "just cleared my tray", "I nicked two rolls and keep them in my pocket") unless someone asked or it truly matters to the conversation. People do not live-blog their day in a group chat.',
-    '  * Stay consistent with the story: where each person is, who they are with, what time it is and what already happened. Two people who are together do not text each other contradictory things.',
-    '  * In a group, a reaction must point at a real message above (reply to it). Do not have people talk past each other.',
+    '  * Don\'t be uniformly enthusiastic. People are tired, distracted, sarcastic, dry, busy, petty, mid-something. Mention mundane specifics of what they\'re doing right now.',
     '  * Emoji sparingly and not on every line; never the same emoji pattern repeatedly. No exclamation marks on everything.',
     '  * Vary length wildly: one-word bubbles next to a longer rambling one.',
     '  * Never sound polished, balanced or "written". If a line reads like a caption or a greeting card, rewrite it lazier.',
