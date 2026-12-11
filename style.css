@@ -1935,3 +1935,6 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 /* 폰 이모지 입력: 말풍선이 위로 부드럽게 이동 (v3.13.3) */
 #ism-root .ism-ctx-lift, #ism-root .ism-ctx-pick { transition: top .28s cubic-bezier(.3,.8,.3,1), opacity .16s, transform .16s; }
 #ism-root .ism-ctx-pick-in { top: 0; }
+/* PC 이모지 창: 테마 버튼 스타일 무시해서 오른쪽 잘림 방지 (v3.13.4) */
+#ism-root .ism-ctx-emojis { grid-template-columns: repeat(7, minmax(0, 1fr)); padding: 0 2px; }
+#ism-root .ism-ctx-emojis button { min-width: 0 !important; width: auto !important; padding: 0 !important; margin: 0 !important; border: 0 !important; box-shadow: none !important; font-size: 30px; }

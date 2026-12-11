@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.13.3';
+const ISM_VERSION = '3.13.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2052,6 +2052,12 @@ function bindUI() {
     };
     $root.on('click', '.ism-ctx-more', function () {
         const $c = $root.find('.ism-ctx').addClass('picking');
+        // 아이폰처럼 누른 말풍선을 화면 위쪽으로 올리고, 아래엔 키보드(폰) / 이모지 창(PC)
+        const $lift = $c.find('.ism-ctx-lift'), $pick = $c.find('.ism-ctx-pick');
+        $c.data('orig', { lift: $lift.css('top'), pick: $pick.css('top') });
+        const liftTop = 150, oldTop = parseFloat($lift.css('top')) || 0;
+        $lift.css('top', liftTop + 'px');
+        $pick.css('top', Math.max(56, (parseFloat($pick.css('top')) || 0) - oldTop + liftTop) + 'px');
         if (isPC()) {
             // PC는 이모지 키보드가 없으니 아이폰 이모지 키보드처럼 생긴 고르기 창을 띄움
             $c.addClass('pc');
@@ -2061,12 +2067,6 @@ function bindUI() {
             q.focus();
             return;
         }
-        // 폰: 아이폰처럼 누른 말풍선을 화면 위쪽으로 올리고, 키보드(이모지 키보드)는 아래에
-        const $lift = $c.find('.ism-ctx-lift'), $pick = $c.find('.ism-ctx-pick');
-        $c.data('orig', { lift: $lift.css('top'), pick: $pick.css('top') });
-        const liftTop = 150, oldTop = parseFloat($lift.css('top')) || 0;
-        $lift.css('top', liftTop + 'px');
-        $pick.css('top', Math.max(56, (parseFloat($pick.css('top')) || 0) - oldTop + liftTop) + 'px');
         const inp = $c.find('.ism-ctx-pick-in')[0];
         inp.value = '';
         try { inp.focus({ preventScroll: true }); } catch { inp.focus(); }
