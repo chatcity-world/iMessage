@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.10.3';
+const ISM_VERSION = '3.10.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2825,6 +2825,7 @@ function buildSettings() {
     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
   </div>
   <div class="inline-drawer-content">
+   <div class="ism-set-body">
     <div class="ism-set-group">
       <label class="ism-set-toggle"><span>iMessage 사용</span><input type="checkbox" data-k="enabled"></label>
       <label class="ism-set-toggle"><span>선톡 받기 <small>캐릭터가 먼저 문자</small></span><input type="checkbox" data-k="autoFirst"></label>
@@ -2848,6 +2849,7 @@ function buildSettings() {
     <div id="ism_npcs"></div>
     <button type="button" id="ism_addnpc" class="ism-npc-add">+ NPC 추가</button>
     <input type="file" id="ism_npcfile" accept="image/*" hidden>
+   </div>
   </div>
 </div>`;
     $('#extensions_settings2').append(html);
