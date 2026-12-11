@@ -1979,3 +1979,4 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-tr,
 #ism-root .ism-row.me .ism-tr { font-size: 12px !important; line-height: 16px !important; }
 #ism-root .ism-thread { overflow-anchor: none; }
+#ism-root .ism-vw-share svg { width: 22px; height: 22px; }

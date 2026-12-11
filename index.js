@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.28.0';
+const ISM_VERSION = '3.28.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2841,7 +2841,7 @@ function openViewer(id, imgEl) {
   <div class="ism-vw-top">
     <button class="ism-circle ism-vw-back" aria-label="닫기"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M15 4.5L7.5 12l7.5 7.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <div class="ism-vw-title"><b>${esc(who)}</b><span>${esc(when)}</span></div>
-    <span class="ism-vw-sp"></span>
+    <button class="ism-circle ism-vw-share" aria-label="저장">${SVG_SHARE}</button>
   </div>
 </div>`);
     $v.data('id', id);
@@ -2862,6 +2862,7 @@ function openViewer(id, imgEl) {
         img.style.transform = '';
     }));
     bindViewerGestures($v, img);
+    prefetchViewerFile($v, m.img);
 }
 
 function closeViewer() {
@@ -2952,19 +2953,33 @@ function bindViewerGestures($v, img) {
     }, { passive: false });
 }
 
-async function shareViewerImage(id) {
+/** 사진 파일 미리 받아두기 (iOS는 탭한 순간 바로 공유 시트를 열어야 해서) */
+function prefetchViewerFile($v, src) {
+    fetch(src).then(r => r.blob()).then(b => {
+        const ext = (b.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
+        $v.data('file', new File([b], `imessage_${Date.now()}.${ext}`, { type: b.type || 'image/jpeg' }));
+    }).catch(() => {});
+}
+
+/** 기기에 저장: 폰은 공유 시트(→ "이미지 저장"), PC는 바로 다운로드 */
+function shareViewerImage(id) {
+    const $v = $root.find('.ism-viewer');
+    const f = $v.data('file');
     const m = threadMessages(currentThread).find(x => x.id === id);
     if (!m?.img) return;
-    try {
-        const b = await (await fetch(m.img)).blob();
-        const ext = (b.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
-        const f = new File([b], `imessage_${Date.now()}.${ext}`, { type: b.type || 'image/jpeg' });
-        if (navigator.canShare?.({ files: [f] })) { await navigator.share({ files: [f] }); return; }
+    const pc = matchMedia('(hover: hover) and (pointer: fine)').matches;
+    const download = (blob, name) => {
         const a = document.createElement('a');
-        a.href = URL.createObjectURL(b); a.download = f.name;
+        a.href = blob ? URL.createObjectURL(blob) : m.img; a.download = name || `imessage_${Date.now()}.jpg`;
         document.body.appendChild(a); a.click(); a.remove();
-        setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-    } catch (e) { if (e?.name !== 'AbortError') window.toastr?.error?.('사진을 저장할 수 없어요', 'iMessage'); }
+        if (blob) setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    };
+    if (f && !pc && navigator.canShare?.({ files: [f] })) {
+        navigator.share({ files: [f] }).catch(e => { if (e?.name !== 'AbortError') download(f, f.name); });
+        return;
+    }
+    if (f) { download(f, f.name); return; }
+    download(null);
 }
 
 /* ---------- 말풍선 꾹 누르기: 반응(탭백) + 메뉴 (iOS처럼) ---------- */
