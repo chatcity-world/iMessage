@@ -1776,4 +1776,4 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 /* 입력창 옆 iMessage 아이콘: 떠 있는 버튼과 같은 앱 아이콘을 작게 */
 #ism_inbtn { display: flex; align-items: center; justify-content: center; cursor: pointer; }
 #ism_inbtn::before, #ism_inbtn::after { content: none !important; display: none !important; }
-#ism_inbtn svg.ism-appicon { width: 22px !important; height: 22px !important; display: block; filter: none !important; }
+#ism_inbtn svg.ism-appicon { width: 20px; height: 20px; display: block; filter: none !important; }
