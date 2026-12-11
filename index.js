@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.23.2';
+const ISM_VERSION = '3.24.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -736,6 +736,40 @@ async function callQuiet(prompt, forceChId, image) {
     return await fn(prompt, false, false, image || null);
 }
 
+/* ---------- 문자 전용 가벼운 생성: 프리셋 없이 캐릭터 카드 + 최근 스토리만 직접 넣음 ---------- */
+function storyContext(tid) {
+    const c = ctx();
+    const sub = t => { try { return typeof c.substituteParams === 'function' ? c.substituteParams(String(t || '')) : String(t || ''); } catch { return String(t || ''); } };
+    const tc = contactById(tid);
+    const members = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
+    let chars = members.filter(m => m.type === 'char');
+    if (!chars.length && mainContact()) chars = [mainContact()];
+    const parts = [];
+    for (const m of chars) {
+        const ch = c.characters?.[m.chId];
+        if (!ch) continue;
+        const card = [
+            ch.description ? sub(ch.description) : '',
+            ch.personality ? `Personality: ${sub(ch.personality)}` : '',
+            ch.scenario ? `Scenario: ${sub(ch.scenario)}` : '',
+        ].filter(Boolean).join('\n');
+        if (card) parts.push(`[Character card: ${m.name}${m.origName && m.origName !== m.name ? ` (${m.origName})` : ''}]\n${card}`);
+    }
+    const persona = c.powerUserSettings?.persona_description;
+    if (persona) parts.push(`[${userName()} (the user)]\n${sub(persona)}`);
+    const story = (c.chat || []).filter(m => !m.is_system && m.mes).slice(-6)
+        .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').trim().slice(-2500)}`).join('\n\n');
+    if (story) parts.push(`[Latest story (most recent last)]\n${story}`);
+    return parts.join('\n\n');
+}
+
+/** 문자 생성 호출: 프리셋 없이 (generateRaw). 사진을 직접 보여줘야 할 때만 기존 방식 */
+async function callTexts(tid, prompt, image) {
+    if (image) return await callQuiet(prompt, forceChIdFor(tid), image);
+    const raw = String(await callRaw(`${storyContext(tid)}\n\n${prompt}`) || '');
+    return raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+}
+
 const HANGUL = /[ㄱ-ㆎ가-힣]/;
 const LATIN = /[A-Za-z]/;
 
@@ -1196,12 +1230,13 @@ async function runQueue() {
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
                 try {
-                    // 이미 이 API가 사진을 거부한 적 있으면 바로 대신 보기로
-                    if (photoData && apiNoVisionGet()) throw new Error('API does not take images');
-                    raw = String(await callQuiet(prompt, forceChIdFor(job.tid), photoData) || '');
+                    // 사진: 프리셋 없는 생성은 이미지를 못 붙이니 Codex 플러그인이 있으면 Codex가 보고 설명 → 글로 넘김
+                    // (플러그인이 없을 때만 기존 방식으로 사진을 직접 보냄. 그 API가 거부한 적 있으면 바로 대신 보기로)
+                    if (photoData && (picPlugin || apiNoVisionGet())) throw new Error('describe photo instead');
+                    raw = String(await callTexts(job.tid, prompt, photoData) || '');
                 } catch (e) {
                     if (!photoData) throw e;
-                    apiNoVisionSet();
+                    if (!picPlugin) apiNoVisionSet();
                     // 연결된 API가 사진을 못 받음 (프록시가 이미지 거부 등) → 사진 빼고 다시. 이 사진은 다음부터 안 보냄
                     dlog('photo rejected by API, retry without image', String(e?.message || e).slice(0, 100));
                     photo.noVision = true;
@@ -1215,7 +1250,7 @@ async function runQueue() {
                     photoData = null;
                     let p2 = buildQuietPrompt(job.tid, job.task);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
-                    raw = String(await callQuiet(p2, forceChIdFor(job.tid), null) || '');
+                    raw = String(await callTexts(job.tid, p2, null) || '');
                 }
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
                 if (!job.fixedLines) {
