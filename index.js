@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.10.0';
+const ISM_VERSION = '3.10.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3004,12 +3004,8 @@ function renderNpcSettings() {
     const s = settings();
     const key = scopeKey();
     const here = scopeLabel();
-    // 현재 채팅에서 보이는 NPC 먼저
-    const list = [...s.npcs].sort((a, b) => {
-        const va = a.scope === 'global' || a.scope === key ? 0 : 1;
-        const vb = b.scope === 'global' || b.scope === key ? 0 : 1;
-        return va - vb;
-    });
+    // 지금 채팅에서 쓰는 NPC만 (다른 캐릭터 전용 NPC는 그 캐릭터 채팅에서만 보임)
+    const list = s.npcs.filter(n => n.scope === 'global' || (key && n.scope === key));
     $('#ism_npcs').html(list.map(n => {
         const visible = n.scope === 'global' || n.scope === key;
         const scopeOpts = [
@@ -3029,7 +3025,7 @@ function renderNpcSettings() {
     <button type="button" class="ism-npc-btn danger ism-npc-del">NPC 삭제</button>
   </div>
 </div>`;
-    }).join('') || '<small>아직 NPC가 없어요.</small>');
+    }).join('') || '<small>이 채팅의 NPC가 아직 없어요.</small>');
 }
 
 function readImage(file) {
