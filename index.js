@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.4.3';
+const ISM_VERSION = '3.4.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -584,7 +584,13 @@ const HUMAN_RULES = [
     '  * Never sound polished, balanced or "written". If a line reads like a caption or a greeting card, rewrite it lazier.',
 ];
 
-const TIME_RULE = '- Inside <sms>, the FIRST line must be [TIME: HH:MM] = the in-story clock time (24h) at the moment these texts are sent, worked out from the latest story (narration and what people say — e.g. "25 mins till noon" means 11:35). Times people merely mention or plan ("see you at 12", "class until 12:30") are NOT the current time. This line is not shown to anyone.';
+const TIME_RULE = '- TIME: Inside <sms>, the FIRST line must be [TIME: HH:MM] = the in-story clock time (24h) at the moment these texts are sent, worked out from the latest story (narration and what people say — e.g. "25 mins till noon" means 11:35). Times people merely mention or plan ("see you at 12", "class until 12:30") are NOT the current time. It can never be earlier than the last text already in the chat. This line is not shown to anyone.\n- EVERYTHING in the messages must match that [TIME] exactly: if it is 14:30, it is NOT 3pm yet and something "until 3:30" is still going on; if it is 12:10, noon has already passed. Never mention a clock time or "in X minutes" that contradicts [TIME].';
+
+/** 프롬프트용 시간 안내: 이 방 마지막 문자 시각 + 이야기 추정 시각 */
+function timeContext(tid, now) {
+    const last = threadMessages(tid).map(m => fromStamp(m.time)).filter(Boolean).pop();
+    return `Time: the story time is roughly ${fmtForPrompt(now)}` + (last ? `; the last text in this chat was sent at ${fmtForPrompt(last)} (the phone clock cannot go back before this)` : '') + '. Work out the exact current time from the latest story and keep every message consistent with it.';
+}
 
 let currentJobNoReply = false;
 function job_allowsNoReply() { return currentJobNoReply; }
@@ -602,6 +608,7 @@ function buildQuietPrompt(tid, task) {
             en ? '- Keep each message as written (casual, lowercase, messy is fine — do NOT polish it), then on the SAME line add " ||| " and its Korean translation — the Korean translation must be FAITHFUL: same meaning, same length, nothing added or removed or explained (keep slang/nicknames/jargon as-is, e.g. rugby "locks" → "록"), and copy every emoji EXACTLY in the same place (never replace an emoji with ㅋㅋ/ㅠㅠ or drop it). Only the wording should feel like natural Korean texting (반말/존댓말은 관계대로, 번역투 금지). Format: <number>: <English> ||| <한국어>'
                 : '- Write each message in KOREAN (한국어). Format: <number>: <message>',
             '- Keep every number, in order. No names, no narration, no extra lines.',
+            '- ' + timeContext(tid, storyNow()),
             TIME_RULE,
             '- OUTPUT FORMAT: output NOTHING except the numbered lines wrapped in <sms> and </sms>.',
             ']',
@@ -636,7 +643,7 @@ function buildQuietPrompt(tid, task) {
             ...members.map(m => m.type === 'char'
                 ? `- ${m.name}: MAIN CHARACTER of this roleplay. Their personality, voice and history come from the character card and the story — they are a full, active member of this group chat.`
                 : `- ${m.name}: NPC in this story.${m.desc ? ' Profile: ' + m.desc : ''}`),
-            `Current in-story date/time: ${fmtForPrompt(now)}. Consider the time of day and the current story situation.`,
+            timeContext(tid, now),
             'Group chat so far (oldest → newest):', history, '',
             `Task: ${task}`, '',
             'Rules:',
@@ -664,7 +671,7 @@ function buildQuietPrompt(tid, task) {
             );
         }
         lines.push(
-            `Current in-story date/time: ${fmtForPrompt(now)}. Consider the time of day and the current story situation.`,
+            timeContext(tid, now),
             `Text thread between ${name} and ${user} so far (oldest → newest):`, history, '',
             `Task: ${task}`, '',
             'Rules:',
