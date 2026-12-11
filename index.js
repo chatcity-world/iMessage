@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.19.2';
+const ISM_VERSION = '3.19.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -572,7 +572,7 @@ function langRules(group) {
     if (settings().outputLang === 'en') {
         return [
             '- Write the text messages in natural, casual ENGLISH (how a native speaker actually texts).',
-            '- After each English message, on the SAME line, add " ||| " and its Korean translation. the Korean translation must be FAITHFUL: same meaning, same length, nothing added or removed or explained (keep slang/nicknames/jargon as-is, e.g. rugby "locks" → "록"), and copy every emoji EXACTLY in the same place (never replace an emoji with ㅋㅋ/ㅠㅠ or drop it). Only the wording should feel like natural Korean texting (반말/존댓말은 관계대로, 번역투 금지). Translate words for people by WHO they actually refer to in context, not by dictionary: British/Aussie slang like bloke, mate, lad, geezer, fella usually just means \"that guy\" — e.g. a lecturer called \"this bloke\" → \"이 교수\"/\"이 양반\"/\"이 사람\", a friend → name or \"걔\". Never use 아저씨/아줌마/형씨 unless the English really means a middle-aged stranger.',
+            '- After each English message, on the SAME line, add " ||| " and its Korean translation. the Korean translation must be FAITHFUL: same meaning, same length, nothing added or removed or explained (keep slang/nicknames/jargon as-is, e.g. rugby "locks" → "록"), and copy every emoji EXACTLY in the same place (never replace an emoji with ㅋㅋ/ㅠㅠ or drop it). Only the wording should feel like natural Korean texting (반말/존댓말은 관계대로, 번역투 금지).',
             group ? '  Format per line: <Name>: <English message> ||| <한국어 번역>' : '  Format per line: <English message> ||| <한국어 번역>',
         ];
     }
@@ -647,7 +647,7 @@ function buildQuietPrompt(tid, task) {
             `Task: ${task}`,
             '',
             'Rules:',
-            en ? '- Keep each message as written (casual, lowercase, messy is fine — do NOT polish it), then on the SAME line add " ||| " and its Korean translation — the Korean translation must be FAITHFUL: same meaning, same length, nothing added or removed or explained (keep slang/nicknames/jargon as-is, e.g. rugby "locks" → "록"), and copy every emoji EXACTLY in the same place (never replace an emoji with ㅋㅋ/ㅠㅠ or drop it). Only the wording should feel like natural Korean texting (반말/존댓말은 관계대로, 번역투 금지). Translate words for people by WHO they actually refer to in context, not by dictionary: British/Aussie slang like bloke, mate, lad, geezer, fella usually just means \"that guy\" — e.g. a lecturer called \"this bloke\" → \"이 교수\"/\"이 양반\"/\"이 사람\", a friend → name or \"걔\". Never use 아저씨/아줌마/형씨 unless the English really means a middle-aged stranger. Format: <number>: <English> ||| <한국어>'
+            en ? '- Keep each message as written (casual, lowercase, messy is fine — do NOT polish it), then on the SAME line add " ||| " and its Korean translation — the Korean translation must be FAITHFUL: same meaning, same length, nothing added or removed or explained (keep slang/nicknames/jargon as-is, e.g. rugby "locks" → "록"), and copy every emoji EXACTLY in the same place (never replace an emoji with ㅋㅋ/ㅠㅠ or drop it). Only the wording should feel like natural Korean texting (반말/존댓말은 관계대로, 번역투 금지). Format: <number>: <English> ||| <한국어>'
                 : '- Write each message in KOREAN (한국어). Format: <number>: <message>',
             '- Keep every number, in order. No names, no narration, no extra lines.',
             '- ' + timeContext(tid, storyNow()),
