@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.27.0';
+const ISM_VERSION = '3.28.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -276,11 +276,6 @@ function isMultiCard(c) {
     const self = (t.match(/\{\{char\}\}/gi) || []).length + count(nm.trim().split(/\s+/)[0]);
     const top = Math.max(...inCard.map(n => count(String(n.name).trim().split(/\s+/)[0])));
     return self < top;
-}
-/** 이 NPC가 여러 명 카드 안에 나오는 인물(= 메인 캐릭터)인가 */
-function isCardPerson(npc) {
-    if (!npc || npc.type !== 'npc') return false;
-    return charContacts().some(c => isMultiCard(c) && nameInText(npc.name, cardText(c.chId)));
 }
 /** 메세지 앱 목록·새 메시지·선톡 후보에 보일 사람 */
 function visibleContacts() { return peopleContacts().filter(c => !isMultiCard(c)); }
@@ -712,15 +707,15 @@ function buildQuietPrompt(tid, task) {
             `[OOC: Pause the roleplay for a moment. You are now writing messages in a phone group chat named "${tc.name}".`,
             `Members: ${[user, ...names].join(', ')}. ${user} is the user — never write ${user}'s messages.`,
             ...members.map(m => m.type === 'char'
-                ? `- ${m.name}: the main character (character card).`
-                : `- ${m.name}: ${isCardPerson(m) ? 'a main character (in the character card)' : 'NPC in this story'}.${m.desc ? ' Profile: ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}`),
+                ? `- ${m.name}: character card.`
+                : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}`),
             ...HUMAN_RULES,
             timeContext(tid, now),
             ...crossContext(tid),
             'Group chat so far (oldest → newest):', history, '',
             `Task: ${task}`, '',
             'Rules:',
-            `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Not everyone replies; whoever naturally would. ${members.some(m => m.type === 'char' || isCardPerson(m)) ? `Main character(s) ${members.filter(m => (m.type === 'char' && !isMultiCard(m)) || isCardPerson(m)).map(m => m.name).join(', ')} usually take part unless the story keeps them off the phone.` : ''}`,
+            `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Not everyone replies; whoever naturally would. Everyone in the group is an equal member.`,
             '- Real group-chat flow: people react to each other, interrupt, double-text — not a round-robin.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now, output ONLY [NO_REPLY].'] : []),
             ...common,
@@ -734,7 +729,7 @@ function buildQuietPrompt(tid, task) {
         );
         if (tc?.type === 'npc') {
             lines.push(
-                `${name} is ${isCardPerson(tc) ? 'one of the main characters (in the character card)' : 'an NPC (not the main character)'}.${tc.desc ? ` Profile: ${tc.desc}` : ''}${tc.voice ? ` Voice: ${tc.voice}` : ''}`,
+                `${name}:${tc.desc ? ` ${tc.desc}` : ''}${tc.voice ? ` Voice: ${tc.voice}` : ''}`,
             );
         }
         lines.push(...HUMAN_RULES);
@@ -3421,7 +3416,7 @@ function renderList() {
         else if (last) {
             const who = c.type === 'group' && last.sender !== 'user' ? `${esc(threadName(last.sender))}: ` : '';
             preview = who + (last.img || last.pic ? '사진' : esc(last.text));
-        } else preview = `<span class="ism-dim">${c.type === 'npc' ? 'NPC · ' : ''}새로운 메시지</span>`;
+        } else preview = `<span class="ism-dim">새로운 메시지</span>`;
         const right = `<span>${esc(previewTime(last ? fromStamp(last.time) : null, now))}${listMode !== 'select' ? ' ' + SVG_CHEV : ''}</span>` +
             (listMode === 'pin' ? `<button class="ism-pinbtn" data-pin="${esc(c.id)}">${SVG_PIN}</button>` : '');
         return `
@@ -3473,10 +3468,10 @@ function renderCompose() {
         people.map(p => `
 <div class="ism-crow${composeSel.includes(p.id) ? ' sel' : ''}" data-id="${esc(p.id)}">
   ${avatarHtml(p, 36)}
-  <div class="ism-cname"><b>${esc(p.name)}</b><span>${p.type === 'npc' ? 'NPC' : '캐릭터'}</span></div>
+  <div class="ism-cname"><b>${esc(p.name)}</b></div>
   <span class="ism-chk">${SVG_CHECK}</span>
 </div>`).join('') +
-        (npcContacts().length ? '' : '<div class="ism-hint">NPC는 확장 탭 → iMessage → NPC에서 추가할 수 있어요.</div>'),
+        (npcContacts().length ? '' : '<div class="ism-hint">인물은 확장 탭 → iMessage → 인물에서 추가할 수 있어요.</div>'),
     );
 }
 
@@ -3680,9 +3675,9 @@ function buildSettings() {
 
     <div class="ism-sec">캐릭터 <small>이름·사진은 iMessage 안에서만 바뀌어요</small></div>
     <div id="ism_chars"></div>
-    <div class="ism-sec">NPC</div>
+    <div class="ism-sec">인물</div>
     <div id="ism_npcs"></div>
-    <button type="button" id="ism_addnpc" class="ism-npc-add">+ NPC 추가</button>
+    <button type="button" id="ism_addnpc" class="ism-npc-add">+ 인물 추가</button>
     <input type="file" id="ism_npcfile" accept="image/*" hidden>
    </div>
   </div>
@@ -3797,7 +3792,7 @@ function buildSettings() {
     $('#ism_npcs').on('click', '.ism-npc-del', function () {
         const id = $(this).closest('.ism-npc').data('id');
         const n = s.npcs.find(x => x.id === id);
-        if (!confirm(`NPC "${n?.name || '이름 없음'}"을(를) 삭제할까요?`)) return;
+        if (!confirm(`"${n?.name || '이름 없음'}"을(를) 삭제할까요?`)) return;
         s.npcs = s.npcs.filter(x => x.id !== id);
         // 지운 NPC는 자동 감지로 다시 추가하지 않음
         if (n?.name) { s.npcIgnored ||= []; s.npcIgnored.push(`${n.scope}|${n.name.trim().toLowerCase()}`); }
@@ -3859,10 +3854,10 @@ function renderNpcSettings() {
   <select class="text_pole" data-f="scope">${scopeOpts}</select>
   <div class="ism-npc-actions">
     ${n.image ? '<button type="button" class="ism-npc-btn ism-npc-imgdel">사진 지우기</button>' : ''}
-    <button type="button" class="ism-npc-btn danger ism-npc-del">NPC 삭제</button>
+    <button type="button" class="ism-npc-btn danger ism-npc-del">삭제</button>
   </div>
 </div>`;
-    }).join('') || '<small>이 채팅의 NPC가 아직 없어요.</small>');
+    }).join('') || '<small>이 채팅의 인물이 아직 없어요.</small>');
 }
 
 function readImage(file) {
