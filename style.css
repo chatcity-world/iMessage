@@ -1961,3 +1961,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-vw-title span { font: 400 12px var(--ism-font); color: #8e8e93; white-space: nowrap; }
 #ism-root .ism-vw-sp { width: 48px; }
 #ism-root .ism-vw-del { color: var(--ism-text) !important; }
+/* 목록 검색: 찾은 글자 강조, 눌러서 들어가면 그 문자 반짝 (v3.16.0) */
+#ism-root .ism-lprev mark { background: rgba(255, 204, 0, .45); color: inherit; border-radius: 3px; padding: 0 1px; }
+#ism-root .ism-row.ism-found .ism-bubble { animation: ism-found 1.6s ease; }
+@keyframes ism-found { 0%, 60% { filter: brightness(.82); transform: scale(1.03); } 100% { filter: none; transform: none; } }
