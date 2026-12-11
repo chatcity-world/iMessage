@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.8.2';
+const ISM_VERSION = '3.8.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2184,7 +2184,8 @@ function applyLauncher() {
     const s = settings();
     const sz = 52;
     const floating = s.openBtn !== 'input';
-    $launcher.toggle(!!(s.enabled && available() && floating));
+    // 테마 CSS가 숨겨도 보이게 !important로
+    $launcher[0].style.setProperty('display', s.enabled && available() && floating ? 'block' : 'none', 'important');
     $('#ism_inbtn').toggle(!!(s.enabled && available() && !floating));
     const pc = !noFrame();
     document.documentElement.classList.toggle('ism-pc-launch', pc && !s.launcherPosPC && $launcher.is(':visible'));
@@ -2385,6 +2386,8 @@ function openPhone(tid) {
     if (!$root || !document.documentElement.contains($root[0])) buildUI();
     if (!available()) { window.toastr?.info?.('캐릭터 채팅(1:1 또는 그룹)을 연 뒤 사용할 수 있어요.', 'iMessage'); return; }
     phoneOpen = true;
+    openedAt = Date.now();
+    dlog('open phone');
     updateViewport();
     cleanForeignStyles();
     applyLook();
@@ -2409,7 +2412,10 @@ function hideForeignBars(hide) {
     document.documentElement.classList.toggle('ism-open', !!hide);
 }
 
-function closePhone() {
+let openedAt = 0;
+function closePhone(e) {
+    // 여는 탭이 그대로 배경을 눌러 바로 닫히는 것 방지
+    if (e?.type === 'click' && Date.now() - openedAt < 600) return;
     phoneOpen = false;
     closeSheet();
     hideForeignBars(false);
@@ -2987,15 +2993,18 @@ function updateTimePreview() {
 /** 실리태번 입력창 옆 아이콘 버튼 (설정: 열기 버튼 = 입력창 아이콘일 때) */
 // 테마가 버튼을 옮기거나 클릭을 가로채도 열리게: 캡처 단계에서 먼저 받음
 let inbtnAt = 0;
-['pointerup', 'click'].forEach(type => document.addEventListener(type, (e) => {
+document.addEventListener('click', (e) => {
     if (!e.target?.closest?.('#ism_inbtn')) return;
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation?.();
     if (Date.now() - inbtnAt < 600) return;
     inbtnAt = Date.now();
-    openPhone();
-}, true));
+    dlog('input icon tapped');
+    // 실리태번 입력창 키보드를 먼저 내리고, 탭이 다 끝난 뒤에 열기 (바로 열면 같은 탭이 배경을 눌러 닫힘)
+    try { document.activeElement?.blur?.(); } catch { /* ignore */ }
+    setTimeout(() => openPhone(), 120);
+}, true);
 
 function addInputButton() {
     const make = () => {
@@ -3030,6 +3039,12 @@ jQuery(async () => {
     buildUI();
     addInputButton();
     checkPicPlugin().then(resumePics);
+    setTimeout(() => {
+        const l = $launcher?.[0];
+        if (!l) return dlog('launcher missing');
+        const r = l.getBoundingClientRect(), cs = getComputedStyle(l);
+        dlog('launcher', { mode: settings().openBtn, d: cs.display, v: cs.visibility, z: cs.zIndex, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), W: innerWidth, H: innerHeight, inDom: document.documentElement.contains(l) });
+    }, 3000);
 
     const c = ctx();
     const ev = c.eventSource;
