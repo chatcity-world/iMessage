@@ -1916,3 +1916,5 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-ctx-pick-in { position: absolute; left: 50%; top: 50%; width: 1px; height: 1px; opacity: 0; font-size: 16px; border: 0; padding: 0; background: transparent; caret-color: transparent; }
 #ism-root .ism-ctx.picking .ism-ctx-pick { opacity: 1; transform: none; pointer-events: auto; }
 #ism-root .ism-ctx.picking .ism-ctx-bar, #ism-root .ism-ctx.picking .ism-ctx-menu, #ism-root .ism-ctx.picking .ism-ctx-who { opacity: 0 !important; pointer-events: none; transform: scale(.92); }
+#ism-root .ism-ctx-bar .ism-ctx-more { color: #a2a2a7; }
+#ism-root .ism-ctx-bar .ism-ctx-more svg { width: 32px; height: 32px; }
