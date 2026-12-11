@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.5';
+const ISM_VERSION = '3.31.6';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1365,7 +1365,13 @@ async function runQueue() {
                 const photo = job.fixedLines ? null : pendingPhoto(job.tid);
                 let photoData = null;
                 if (photo) { try { photoData = await imageAsDataUrl(photo.img); } catch (e) { dlog('photo load fail', String(e?.message || e)); } }
-                if (!job.fixedLines) { try { await ensureVoices(job.tid); } catch { /* ignore */ } try { await ensureRelations(job.tid); } catch { /* ignore */ } }
+                if (!job.fixedLines) {
+                    // 내 문자 번역이 끝난 뒤에 답장 (번역 전 한국어를 보고 "번역해줘" 같은 반응 방지)
+                    let w = 0;
+                    while (pendingTranslations > 0 && w++ < 120) await sleep(500);
+                    try { await ensureVoices(job.tid); } catch { /* ignore */ }
+                    try { await ensureRelations(job.tid); } catch { /* ignore */ }
+                }
                 let prompt = buildQuietPrompt(job.tid, job.task);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
@@ -1629,7 +1635,7 @@ function scheduleReply(tid) {
     clearTimeout(replyTimers[tid]);
     replyTimers[tid] = setTimeout(async () => {
         let w = 0;
-        while (pendingTranslations > 0 && w++ < 60) await sleep(500);
+        while (pendingTranslations > 0 && w++ < 120) await sleep(500);
         const msgs = threadMessages(tid);
         if (!msgs.length || msgs[msgs.length - 1].sender !== 'user') return;
         const tc = contactById(tid);
@@ -1674,8 +1680,9 @@ async function sendUserText(tid, text) {
 let pendingTranslations = 0;
 
 async function translateUserMessage(tid, msg) {
+    // 메시지 앱 자체 생성(답장 넣는 중 등)은 안 기다림 — 번역이 늦어지면 답장이 번역 전 한국어를 보고 엉뚱하게 반응함
     let n = 0;
-    while ((ourGenerating || mainBusy()) && n++ < 120) await sleep(500);
+    while (mainBusy() && n++ < 120) await sleep(500);
     const tc = contactById(tid);
     const to = tc?.type === 'group' ? `the group chat "${tc.name}"` : (tc?.name || 'a friend');
     const prompt = [
