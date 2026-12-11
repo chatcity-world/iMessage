@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.22.1';
+const ISM_VERSION = '3.23.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1595,7 +1595,9 @@ async function maybeInitiate(reason) {
     if (reason === 'texting' && Date.now() - lastUserTextAt < 60 * 1000) return;
     if (Date.now() - (st.autoAt || 0) < gap) return;
     if (reason === 'texting' && Math.random() < 0.5) return; // 너무 자주 안 오게
-    const cands = [...peopleContacts(), ...groupThreads()].filter(c => !(reason === 'texting' && c.id === currentThread));
+    // 지금 보고 있는 방도 후보 (단톡은 내가 조용해도 멤버끼리 이어서 떠듦)
+    const cands = [...peopleContacts(), ...groupThreads()];
+    const openTid = phoneOpen && view === 'thread' ? currentThread : null;
     if (!cands.length) return;
     autoBusy = true;
     st.autoAt = Date.now();
@@ -1604,7 +1606,7 @@ async function maybeInitiate(reason) {
         const now = storyNow();
         const list = cands.map(c => {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
-            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}`;
+            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? '; the members can keep chatting among themselves even if ' + userName() + ' is quiet' : ''}` : ''}`;
         }).join('\n');
         // 토큰 절약: 메인 대화 전체 대신 최근 스토리 몇 개 + 최근 문자만 짧게 보냄 (실제 선톡 문자는 전체 맥락으로 씀)
         const story = (ctx().chat || []).filter(m => !m.is_system && m.mes).slice(-3)
@@ -1620,7 +1622,7 @@ async function maybeInitiate(reason) {
             `Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`,
             list,
             reason === 'texting' ? `${userName()} is on their phone texting right now.` : '',
-            `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone only if it is genuinely natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, are bored, it has been a while). If nobody would, say NONE — that is often the right answer.`,
+            `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone if it would be natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, keep a chat going, are bored, it has been a while). If nobody would, say NONE.`,
             'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n');
         const raw = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
@@ -1630,8 +1632,13 @@ async function maybeInitiate(reason) {
         const c = cands.find(x => x.name.toLowerCase() === pk.toLowerCase()) || cands.find(x => nameMatches(x.name, pk));
         if (!c) { await persist(); return; }
         await persist();
+        const task = c.id === openTid
+            ? (c.type === 'group'
+                ? `${userName()} has gone quiet in the group chat. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat. Write those messages.`
+                : `${userName()} hasn't replied for a bit. ${c.name} sends a natural follow-up text on their own (continue the topic, add something, or bring up something new).`)
+            : initiateTask(c.id);
         generateTexts(c.id,
-            initiateTask(c.id) + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
+            task + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
             { notify: true, allowNoReply: true });
     } catch (e) {
         dlog('auto error', String(e?.message || e).slice(0, 120));
