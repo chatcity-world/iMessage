@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.25.0';
+const ISM_VERSION = '3.26.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -188,7 +188,7 @@ function npcContacts() {
     if (!key) return [];
     return settings().npcs
         .filter(n => n.name && (n.scope === 'global' || n.scope === key))
-        .map(n => ({ id: 'npc:' + n.id, type: 'npc', name: n.name, avatar: n.image || initialsAvatar(n.name), desc: n.desc || '' }));
+        .map(n => ({ id: 'npc:' + n.id, type: 'npc', name: n.name, avatar: n.image || initialsAvatar(n.name), desc: n.desc || '', voice: n.voice || '' }));
 }
 
 function groupThreads() {
@@ -680,7 +680,7 @@ function buildQuietPrompt(tid, task) {
             `Members: ${[user, ...names].join(', ')}. ${user} is the user — never write ${user}'s messages.`,
             ...members.map(m => m.type === 'char'
                 ? `- ${m.name}: the main character (character card).`
-                : `- ${m.name}: NPC in this story.${m.desc ? ' Profile: ' + m.desc : ''}`),
+                : `- ${m.name}: NPC in this story.${m.desc ? ' Profile: ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}`),
             ...HUMAN_RULES,
             timeContext(tid, now),
             ...crossContext(tid),
@@ -701,7 +701,7 @@ function buildQuietPrompt(tid, task) {
         );
         if (tc?.type === 'npc') {
             lines.push(
-                `${name} is an NPC (not the main character).${tc.desc ? ` Profile: ${tc.desc}` : ''}`,
+                `${name} is an NPC (not the main character).${tc.desc ? ` Profile: ${tc.desc}` : ''}${tc.voice ? ` Voice: ${tc.voice}` : ''}`,
             );
         }
         lines.push(...HUMAN_RULES);
@@ -1227,6 +1227,38 @@ async function sendUserPhoto(tid, file) {
     scheduleReply(tid);
 }
 
+/** NPC 말투 한 줄 (화면엔 안 보이고 안에서만 씀): 없으면 스토리 속 대사를 보고 한 번 만들어 둠 */
+const voiceTried = {};
+async function ensureVoices(tid) {
+    const tc = contactById(tid);
+    const members = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
+    const s = settings();
+    const need = members.filter(m => m.type === 'npc').map(m => s.npcs.find(n => 'npc:' + n.id === m.id))
+        .filter(n => n && !n.voice && Date.now() - (voiceTried[n.id] || 0) > 30 * 60 * 1000);
+    if (!need.length || apiPaused()) return;
+    need.forEach(n => { voiceTried[n.id] = Date.now(); });
+    const c = ctx();
+    const story = (c.chat || []).filter(m => !m.is_system && m.mes).slice(-20).map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(-2000)}`).join('\n\n');
+    const texts = need.flatMap(n => Object.keys(store()?.threads || {}).filter(id => contactById(id))
+        .flatMap(id => threadMessages(id).filter(m => m.sender === 'npc:' + n.id).slice(-8).map(m => `${n.name} (text): ${m.text}`))).join('\n');
+    const prompt = [
+        'Story excerpt:', story, '',
+        texts ? `Their texts so far:\n${texts}\n` : '',
+        'For each person below, write ONE short line (max 20 words, English) describing how they talk/text: tone, attitude, typical words or habits, punctuation/emoji use. Base it on how they actually speak in the story; if they never speak, infer from their personality and role.',
+        ...need.map(n => `- ${n.name}${n.desc ? ': ' + n.desc : ''}`),
+        'Output ONLY lines in the form "Name: voice", one per person.',
+    ].filter(Boolean).join('\n');
+    try {
+        const r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        let changed = false;
+        for (const n of need) {
+            const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(n.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
+            if (m && m[1].trim()) { n.voice = m[1].trim().slice(0, 200); changed = true; dlog('npc voice', n.name, n.voice.slice(0, 60)); }
+        }
+        if (changed) save();
+    } catch (e) { noteApiError(e); }
+}
+
 async function runQueue() {
     ourGenerating = true;
     try {
@@ -1243,6 +1275,7 @@ async function runQueue() {
                 const photo = job.fixedLines ? null : pendingPhoto(job.tid);
                 let photoData = null;
                 if (photo) { try { photoData = await imageAsDataUrl(photo.img); } catch (e) { dlog('photo load fail', String(e?.message || e)); } }
+                if (!job.fixedLines) { try { await ensureVoices(job.tid); } catch { /* ignore */ } }
                 let prompt = buildQuietPrompt(job.tid, job.task);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
