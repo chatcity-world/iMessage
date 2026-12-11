@@ -1373,3 +1373,21 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
     line-height: 1.3;
 }
 #ism-root .ism-bubble.ism-pic-wait.fail { cursor: pointer; font-size: 13px; color: var(--ism-sub); text-align: center; }
+
+/* 그룹 이름 바꾸기 */
+#ism-root .ism-v-thread .ism-contact { cursor: pointer; }
+#ism-root .ism-rename-in {
+    display: block !important;
+    box-sizing: border-box !important;
+    width: calc(100% - 28px) !important;
+    margin: 4px 14px 12px !important;
+    padding: 10px 12px !important;
+    border: none !important;
+    border-radius: 10px !important;
+    background: rgba(118,118,128,.16) !important;
+    color: var(--ism-text, inherit) !important;
+    font: 400 17px/1.3 -apple-system, BlinkMacSystemFont, sans-serif !important;
+    outline: none !important;
+    box-shadow: none !important;
+    -webkit-appearance: none !important;
+}
