@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.28.1';
+const ISM_VERSION = '3.28.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3688,9 +3688,8 @@ function buildSettings() {
         </select></label>
     </div>
 
-    <div class="ism-sec">캐릭터 <small>이름·사진은 iMessage 안에서만 바뀌어요</small></div>
+    <div class="ism-sec">인물 <small>이름·사진은 iMessage 안에서만 바뀌어요</small></div>
     <div id="ism_chars"></div>
-    <div class="ism-sec">인물</div>
     <div id="ism_npcs"></div>
     <button type="button" id="ism_addnpc" class="ism-npc-add">+ 인물 추가</button>
     <input type="file" id="ism_npcfile" accept="image/*" hidden>
@@ -3835,7 +3834,7 @@ function renderSummaryBox() {
 }
 
 function renderCharSettings() {
-    const list = charContacts();
+    const list = charContacts().filter(c => !isMultiCard(c));
     $('#ism_chars').html(list.map(c => `
 <div class="ism-npc" data-av="${esc(c.id.slice(5))}">
   <div class="ism-npc-top">
@@ -3843,7 +3842,7 @@ function renderCharSettings() {
     <input class="text_pole ism-char-name" placeholder="${esc(c.origName)}" value="${esc(settings().charNames?.[c.id.slice(5)] || '')}">
   </div>
   ${settings().charImages?.[c.id.slice(5)] ? '<div class="ism-npc-actions"><button type="button" class="ism-npc-btn ism-char-imgdel">원래 프사로</button></div>' : ''}
-</div>`).join('') || '<small>캐릭터 채팅을 열면 이름·사진을 바꿀 수 있어요.</small>');
+</div>`).join(''));
 }
 
 function renderNpcSettings() {
@@ -3872,7 +3871,7 @@ function renderNpcSettings() {
     <button type="button" class="ism-npc-btn danger ism-npc-del">삭제</button>
   </div>
 </div>`;
-    }).join('') || '<small>이 채팅의 인물이 아직 없어요.</small>');
+    }).join('') || (charContacts().length ? '' : '<small>캐릭터 채팅을 열면 인물이 보여요.</small>'));
 }
 
 function readImage(file) {
