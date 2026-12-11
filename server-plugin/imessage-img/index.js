@@ -84,6 +84,7 @@ async function generate(prompt, refs = []) {
         `Image description: ${prompt}`,
         '',
         'Default look (unless the description says otherwise): a candid, realistic photo taken on a smartphone and sent in a text message — natural light, casual framing, not a studio shot, no text overlays, no borders.',
+        'Poses must be natural and low-key, like a quick everyday snap a normal person sends a friend: relaxed posture, simple framing, a small natural expression. NO dramatic or posed gestures — no thumbs up, peace signs, pointing or reaching toward the camera, no exaggerated faces, no model/photoshoot poses — unless the description explicitly asks for one.',
         ...refText,
     ].join('\n');
     try {
