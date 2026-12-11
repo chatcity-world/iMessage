@@ -1711,3 +1711,13 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-lbottom .ism-search > svg path { stroke-width: 1.7 !important; }
 #ism-root .ism-mic svg { width: 20px !important; height: 20px !important; }
 #ism-root .ism-mic svg rect, #ism-root .ism-mic svg path { stroke-width: 2 !important; }
+
+/* 빈 입력창: 연한 회색 안내문구·얇은 마이크 (실제 iOS) */
+#ism-root.ism-light { --ism-ph: #c4c4c7; }
+#ism-root.ism-dark { --ism-ph: #5c5c61; }
+#ism-root#ism-root .ism-field textarea::placeholder { color: var(--ism-ph) !important; opacity: 1 !important; }
+#ism-root .ism-fmic { color: var(--ism-ph) !important; }
+#ism-root .ism-fmic svg { width: 21px !important; height: 21px !important; }
+#ism-root .ism-fmic svg rect, #ism-root .ism-fmic svg path { stroke-width: 1.5 !important; }
+#ism-root .ism-plus svg path { stroke-width: 1.7 !important; }
+#ism-root .ism-plus svg { width: 23px !important; height: 23px !important; }
