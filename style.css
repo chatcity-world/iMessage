@@ -1764,11 +1764,6 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 
 /* 실리태번 입력창 옆 iMessage 아이콘: 모양·크기는 테마/실리태번 기본 버튼 스타일을 그대로 따름 */
 
-/* 입력줄은 다시 화면 흐름 안에(키보드 올라올 때 같이 올라오게), 배경만 투명 */
-#ism-root .ism-inputbar { position: relative !important; left: auto; right: auto; bottom: auto; flex: 0 0 auto; }
-#ism-root .ism-thread { padding-bottom: 8px !important; }
-#ism-root.ism-noframe .ism-thread,
-#ism-root.ism-noframe.ism-kb .ism-thread { padding-bottom: 8px !important; }
 /* 떠 있는 버튼은 항상 보이는 크기·층 */
 #ism-launcher { visibility: visible !important; opacity: 1 !important; }
 
@@ -1817,3 +1812,11 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-settings .ism-npc-img { width: 52px !important; height: 52px !important; flex: 0 0 52px !important; }
 #ism-settings .ism-set-title { display: inline-flex !important; align-items: baseline !important; flex-direction: row !important; flex-wrap: nowrap !important; gap: 8px; white-space: nowrap; }
 #ism-settings #ism_ver { display: inline !important; margin: 0 !important; font-size: .8em; font-weight: 400; opacity: .5; }
+
+/* 입력줄은 화면 아래에 떠 있고 뒤 배경 없음 (말풍선이 뒤로 비쳐 지나감) */
+#ism-root .ism-v-thread .ism-inputbar { position: absolute !important; left: 0 !important; right: 0 !important; bottom: 0 !important; background: none !important; }
+#ism-root .ism-v-thread .ism-thread { padding-bottom: 66px !important; }
+#ism-root.ism-noframe .ism-v-thread .ism-thread { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 64px) !important; }
+#ism-root.ism-noframe.ism-kb .ism-v-thread .ism-thread { padding-bottom: 64px !important; }
+#ism-root .ism-v-list .ism-lscroll { padding-bottom: 0 !important; }
+#ism-root .ism-lbottom, #ism-root .ism-lbottom::before, #ism-root .ism-lbottom::after { background: none !important; box-shadow: none !important; }
