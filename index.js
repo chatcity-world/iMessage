@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.6.3';
+const ISM_VERSION = '3.6.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1734,7 +1734,7 @@ const SVG_SIGNAL = `<svg viewBox="0 0 18 12" width="17" height="11"><rect x="0" 
 const SVG_WIFI = `<svg viewBox="0 0 16 12" width="16" height="11"><path d="M8 2.6c2.3 0 4.4.9 6 2.4l1.1-1.1C13.2 2 10.7 1 8 1S2.8 2 .9 3.9L2 5c1.6-1.5 3.7-2.4 6-2.4zm0 3.2c1.4 0 2.7.5 3.7 1.4l1.1-1.1C11.5 4.9 9.8 4.2 8 4.2S4.5 4.9 3.2 6.1l1.1 1.1C5.3 6.3 6.6 5.8 8 5.8zm0 3.2c-.6 0-1.1.2-1.5.6L8 11.1l1.5-1.5c-.4-.4-.9-.6-1.5-.6z"/></svg>`;
 const SVG_BATTERY = `<svg viewBox="0 0 27 13" width="25" height="12"><rect x=".5" y=".5" width="22" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="9" rx="2"/><path d="M24 4.5v4c.8-.3 1.5-1.1 1.5-2s-.7-1.7-1.5-2z" opacity=".4"/></svg>`;
 const SVG_BACK = `<svg viewBox="0 0 12 21" width="12" height="21"><path d="M10.5 1.5 1.5 10.5l9 9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-const SVG_SEND = `<svg viewBox="0 0 28 28" width="28" height="28"><circle cx="14" cy="14" r="14" class="ism-send-bg"/><path d="M14 20.5V8.2M8.8 13 14 7.8l5.2 5.2" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const SVG_SEND = `<svg viewBox="0 0 16 18" width="16" height="18"><path d="M8 16.5V2M2 7.8 8 1.8l6 6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const SVG_PLUS = `<svg viewBox="0 0 24 24" width="24" height="24"><path d="M12 4.5v15M4.5 12h15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
 const SVG_REFRESH = `<svg viewBox="0 0 24 24" width="22" height="22"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const SVG_COMPOSE = `<svg viewBox="0 0 24 24" width="24" height="24"><path d="M19 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M17.6 3.4a2 2 0 0 1 2.9 2.9L12 14.8l-3.8 1 1-3.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`;
@@ -2613,6 +2613,7 @@ function renderBadge() {
     }
     $launcher?.find('.ism-badge').text(n > 99 ? '99+' : n).toggle(n > 0);
     $root?.find('.ism-back-badge').text(nOther || '').toggle(nOther > 0);
+    $root?.find('.ism-back').toggleClass('has-badge', nOther > 0);
     $('#ism_wand .ism-wand-badge').text(n || '').toggle(n > 0);
 }
 
