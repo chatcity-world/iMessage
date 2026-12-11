@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.21.1';
+const ISM_VERSION = '3.22.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1606,16 +1606,24 @@ async function maybeInitiate(reason) {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
             return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}`;
         }).join('\n');
+        // 토큰 절약: 메인 대화 전체 대신 최근 스토리 몇 개 + 최근 문자만 짧게 보냄 (실제 선톡 문자는 전체 맥락으로 씀)
+        const story = (ctx().chat || []).filter(m => !m.is_system && m.mes).slice(-3)
+            .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(-1500)}`).join('\n\n');
+        const texts = Object.keys(store()?.threads || {}).filter(id => contactById(id))
+            .flatMap(id => threadMessages(id).slice(-4).map(m => ({ t: String(m.time || ''), s: lineForPrompt(m, id) })))
+            .sort((a, b) => a.t.localeCompare(b.t)).slice(-12).map(x => x.s).join('\n');
         const prompt = [
-            `[OOC: Pause the roleplay for a moment — do not continue the story. A question about ${userName()}'s phone.`,
+            `A question about ${userName()}'s phone in an ongoing story.`,
+            'Latest story:', story || '(none)', '',
+            texts ? `Latest texts on ${userName()}'s phone:\n${texts}\n` : '',
             `Story time is about ${fmtForPrompt(now)}.`,
             `Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`,
             list,
             reason === 'texting' ? `${userName()} is on their phone texting right now.` : '',
             `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone only if it is genuinely natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, are bored, it has been a while). If nobody would, say NONE — that is often the right answer.`,
-            'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.]',
+            'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n');
-        const raw = String(await callQuiet(prompt, forceChIdFor(mainContact().id)) || '');
+        const raw = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         const pk = (raw.match(/<pick>([\s\S]*?)<\/pick>/i)?.[1] || '').trim();
         dlog('auto pick', reason, pk || '(none)');
         if (!pk || /^none$/i.test(pk)) { await persist(); return; }
