@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.17.0';
+const ISM_VERSION = '3.17.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1921,7 +1921,8 @@ const SVG_CHECK = `<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="1
 let $root, $launcher, $banner;
 let phoneOpen = false;
 let view = 'list'; // list | thread | compose
-let resumeThread = null; // 대화방 안에서 앱을 닫았으면 다시 열 때 그 방으로
+let resumeThread = null;
+let threadAtBottom = true, pinBottomUntil = 0; // 대화방 안에서 앱을 닫았으면 다시 열 때 그 방으로
 let currentThread = null;
 let typingThread = null;
 let composeSel = [];
@@ -2072,8 +2073,12 @@ function setView(v) {
         const ta = $root.find('textarea')[0];
         if (ta && ta.value !== (drafts[currentThread] || '')) { ta.value = drafts[currentThread] || ''; $(ta).trigger('input'); }
     }
+    if (v === 'thread') { pinBottomUntil = Date.now() + 1500; threadAtBottom = true; }
     rerender();
-    if (v === 'thread') setTimeout(() => scrollBottom(false), 20);
+    if (v === 'thread') {
+        // 화면 전환 애니메이션·사진 로딩 중에도 맨 아래로
+        for (const ms of [20, 120, 300, 600, 1000]) setTimeout(() => { if (view === 'thread' && Date.now() < pinBottomUntil) scrollBottom(false); }, ms);
+    }
 }
 
 function openThread(tid) {
@@ -2368,7 +2373,14 @@ function bindUI() {
     // 대화방 스크롤하면 헤더(프사·이름) 작게
     $root.find('.ism-thread').on('scroll', function () {
         $root.find('.ism-header').toggleClass('compact', this.scrollTop > 40);
+        threadAtBottom = this.scrollHeight - this.scrollTop - this.clientHeight < 60;
     });
+    // 맨 아래 보던 중이면, 사진이 늦게 로드되거나 화면 높이가 바뀌어도 계속 맨 아래 유지
+    // (방 들어가자마자 사진·프사 로딩 때문에 살짝 위에 멈춰 있던 문제)
+    const keepBottom = () => { if (view === 'thread' && (threadAtBottom || Date.now() < pinBottomUntil)) scrollBottom(false); };
+    $root.find('.ism-thread')[0]?.addEventListener('load', keepBottom, true);
+    $root.find('.ism-thread').on('touchstart wheel', () => { pinBottomUntil = 0; });
+    try { new ResizeObserver(keepBottom).observe($root.find('.ism-thread')[0]); } catch { /* ignore */ }
 
     // compose
     $root.on('click', '.ism-crow', function () {
