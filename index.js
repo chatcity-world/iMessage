@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.13.4';
+const ISM_VERSION = '3.13.5';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2058,18 +2058,13 @@ function bindUI() {
         const liftTop = 150, oldTop = parseFloat($lift.css('top')) || 0;
         $lift.css('top', liftTop + 'px');
         $pick.css('top', Math.max(56, (parseFloat($pick.css('top')) || 0) - oldTop + liftTop) + 'px');
-        if (isPC()) {
-            // PC는 이모지 키보드가 없으니 아이폰 이모지 키보드처럼 생긴 고르기 창을 띄움
-            $c.addClass('pc');
-            fillEmojis('');
-            const q = $c.find('.ism-ctx-q')[0];
-            q.value = '';
-            q.focus();
-            return;
-        }
-        const inp = $c.find('.ism-ctx-pick-in')[0];
-        inp.value = '';
-        try { inp.focus({ preventScroll: true }); } catch { inp.focus(); }
+        // 웹에선 이모지 키보드를 바로 못 띄우니까 폰/PC 모두 아이폰 이모지 키보드처럼 생긴 고르기 창을 띄움
+        // (폰은 글자 키보드가 튀어나오지 않게 검색칸에 자동 포커스 안 함)
+        $c.addClass('pc');
+        fillEmojis('');
+        const q = $c.find('.ism-ctx-q')[0];
+        q.value = '';
+        if (isPC()) q.focus();
     });
     const exitPicking = () => {
         const $c = $root.find('.ism-ctx');
