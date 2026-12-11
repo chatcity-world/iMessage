@@ -100,6 +100,25 @@ async function generate(prompt, refs = []) {
     }
 }
 
+/** 사진 설명 (메인 API가 사진을 못 볼 때 대신 봐줌) */
+async function describe(data) {
+    const m = String(data || '').match(/^data:image\/(png|jpe?g|webp|gif);base64,(.+)$/);
+    if (!m) throw new Error('image data is invalid');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ism-see-'));
+    const img = path.join(tmp, 'photo.' + m[1].replace('jpeg', 'jpg'));
+    const out = path.join(tmp, 'answer.txt');
+    try {
+        fs.writeFileSync(img, Buffer.from(m[2], 'base64'));
+        const task = 'Look at the attached photo (someone sent it in a text message). Describe what is actually in it in 2-4 plain English sentences: the main subject, notable details (objects, text you can read, food, place, people and what they are doing, mood, time of day). No intro, no guessing beyond what is visible. Do not use any tools, do not create files; just answer.';
+        const r = await run(['exec', '--skip-git-repo-check', '-s', 'read-only', '-C', tmp, '-c', 'model_reasoning_effort="low"', `--image=${img}`, `--output-last-message=${out}`, '--', task], { cwd: tmp, timeout: 120000 });
+        let text = fs.existsSync(out) ? fs.readFileSync(out, 'utf8').trim() : '';
+        if (!text) throw new Error('사진 설명을 못 받았어요: ' + r.out.trim().split('\n').slice(-4).join(' | ').slice(0, 300));
+        return text.slice(0, 1200);
+    } finally {
+        try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+}
+
 async function readJson(req) {
     if (req.body && typeof req.body === 'object' && Object.keys(req.body).length) return req.body;
     const chunks = [];
@@ -127,7 +146,16 @@ export async function init(router) {
             res.status(500).json({ error: String(e?.message || e) });
         }
     });
-    console.log('[imessage-img] ready (Codex CLI image_gen)');
+    router.post('/describe', async (req, res) => {
+        const body = await readJson(req);
+        try {
+            res.json({ text: await describe(body?.image) });
+        } catch (e) {
+            console.warn('[imessage-img] describe', e?.message || e);
+            res.status(500).json({ error: String(e?.message || e) });
+        }
+    });
+    console.log('[imessage-img] ready (Codex CLI image_gen + describe)');
 }
 
 export async function exit() { /* nothing */ }

@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.17.2';
+const ISM_VERSION = '3.18.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1012,6 +1012,20 @@ async function picViaPlugin(prompt, refs) {
     return await prepPhoto(new Blob([arr], { type: j.mime || 'image/png' }));
 }
 
+/** 메인 API가 사진을 못 볼 때 Codex 플러그인에게 사진 설명을 받음 */
+let apiNoVision = false; // 이번 접속에서 메인 API가 사진 요청을 거부했음
+async function describeViaPlugin(dataUrl) {
+    const c = ctx();
+    const headers = typeof c.getRequestHeaders === 'function' ? c.getRequestHeaders() : { 'Content-Type': 'application/json' };
+    // 너무 크면 줄여서 보냄
+    let img = dataUrl;
+    try { img = await refImage(dataUrl) || dataUrl; } catch { /* ignore */ }
+    const r = await fetch('/api/plugins/imessage-img/describe', { method: 'POST', headers, body: JSON.stringify({ image: img }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j?.text) throw new Error(j?.error || `HTTP ${r.status}`);
+    return String(j.text).trim();
+}
+
 async function picViaSd(prompt) {
     const c = ctx();
     const run = c.executeSlashCommandsWithOptions || c.executeSlashCommands;
@@ -1149,15 +1163,26 @@ async function runQueue() {
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
                 try {
+                    // 이미 이 API가 사진을 거부한 적 있으면 바로 대신 보기로
+                    if (photoData && apiNoVision) throw new Error('API does not take images');
                     raw = String(await callQuiet(prompt, forceChIdFor(job.tid), photoData) || '');
                 } catch (e) {
                     if (!photoData) throw e;
+                    apiNoVision = true;
                     // 연결된 API가 사진을 못 받음 (프록시가 이미지 거부 등) → 사진 빼고 다시. 이 사진은 다음부터 안 보냄
                     dlog('photo rejected by API, retry without image', String(e?.message || e).slice(0, 100));
                     photo.noVision = true;
-                    window.toastr?.warning?.('지금 연결된 API가 사진을 못 받아서 사진 없이 답장을 받아요. (Vertex/Google 등 이미지 되는 연결에서만 사진을 볼 수 있어요)', 'iMessage');
+                    let seen = '';
+                    if (picPlugin) {
+                        // Codex가 대신 사진을 보고 설명 → 글로 넘김
+                        try { seen = await describeViaPlugin(photoData); dlog('photo described by codex', seen.slice(0, 80)); } catch (e2) { dlog('describe fail', String(e2?.message || e2).slice(0, 120)); }
+                    }
+                    if (seen) photo.cap = seen.slice(0, 300);
+                    else window.toastr?.warning?.('지금 연결된 API가 사진을 못 받아서 사진 없이 답장을 받아요. (사진 플러그인을 깔면 Codex가 대신 사진을 봐줘요)', 'iMessage');
                     photoData = null;
-                    raw = String(await callQuiet(buildQuietPrompt(job.tid, job.task), forceChIdFor(job.tid), null) || '');
+                    let p2 = buildQuietPrompt(job.tid, job.task);
+                    if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
+                    raw = String(await callQuiet(p2, forceChIdFor(job.tid), null) || '');
                 }
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
                 if (!job.fixedLines) {
