@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.9.1';
+const ISM_VERSION = '3.9.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2105,12 +2105,19 @@ function bindUI() {
         try { el.setSelectionRange(n, n); } catch { /* ignore */ }
     };
     $ta.on('focus', () => {
+        dlog('ism input focus');
+        setTimeout(() => {
+            const r = $ta[0].getBoundingClientRect();
+            dlog('after focus', { active: document.activeElement === $ta[0] ? 'ism' : (document.activeElement?.id || document.activeElement?.tagName), taY: Math.round(r.top), vvH: Math.round(visualViewport?.height || 0), vvT: Math.round(visualViewport?.offsetTop || 0), sy: Math.round(scrollY), vt: $root[0].style.getPropertyValue('--ism-vt'), vh: $root[0].style.getPropertyValue('--ism-vh') });
+        }, 900);
         $root.addClass('ism-kb');
         setTimeout(updateViewport, 300);
         setTimeout(() => { scrollBottom(false); refreshCaret(); }, 350);
         setTimeout(refreshCaret, 700);
     });
     window.visualViewport?.addEventListener('resize', () => setTimeout(refreshCaret, 120));
+    $root.on('pointerdown', '.ism-inputbar', (e) => dlog('tap inputbar', e.target.tagName + '.' + String(e.target.className).slice(0, 20)));
+    document.addEventListener('focusin', (e) => { if (phoneOpen && !$root[0].contains(e.target)) dlog('focus went outside app', e.target.id || e.target.tagName); }, true);
     $ta.on('blur', () => { $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
     $ta.on('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
@@ -2441,6 +2448,12 @@ function openPhone(tid) {
     scanNpcs();
     if (tid && contactById(tid)) openThread(tid);
     else setView('list');
+    setTimeout(() => {
+        const ph = $root.find('.ism-phone')[0];
+        const r = ph?.getBoundingClientRect();
+        const cs = getComputedStyle($root[0]);
+        dlog('opened state', { open: phoneOpen, d: cs.display, v: cs.visibility, pe: cs.pointerEvents, y: Math.round(r?.top), h: Math.round(r?.height), vvH: Math.round(visualViewport?.height || 0), vvT: Math.round(visualViewport?.offsetTop || 0) });
+    }, 400);
 }
 
 const FOREIGN_BARS = '#slk-mobile-footer';
@@ -2456,7 +2469,8 @@ let drag = null; // 떠 있는 버튼 드래그 상태
 let openedAt = 0;
 function closePhone(e) {
     // 여는 탭이 그대로 배경을 눌러 바로 닫히는 것 방지
-    if (e?.type === 'click' && Date.now() - openedAt < 600) return;
+    if (e?.type === 'click' && Date.now() - openedAt < 600) { dlog('close ignored (just opened)'); return; }
+    dlog('close phone', e?.type || 'code', e?.target?.className?.toString?.().slice(0, 40) || '');
     phoneOpen = false;
     closeSheet();
     hideForeignBars(false);
