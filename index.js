@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.8.4';
+const ISM_VERSION = '3.8.5';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2099,12 +2099,13 @@ function bindUI() {
     };
     $ta.on('focus', () => {
         $root.addClass('ism-kb');
+        pollViewport();
         setTimeout(updateViewport, 300);
         setTimeout(() => { scrollBottom(false); refreshCaret(); }, 350);
         setTimeout(refreshCaret, 700);
     });
     window.visualViewport?.addEventListener('resize', () => setTimeout(refreshCaret, 120));
-    $ta.on('blur', () => { $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
+    $ta.on('blur', () => { $root.removeClass('ism-kb'); pollViewport(); });
     $ta.on('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
     });
@@ -2133,7 +2134,6 @@ function bindUI() {
     longPress('.ism-lrow', ($r) => deleteThread($r.data('id')));
 
     // 런처: 탭 = 열기, 드래그 = 이동
-    let drag = null;
     $launcher.on('pointerdown', (e) => {
         drag = { x: e.clientX, y: e.clientY, moved: false, rect: $launcher[0].getBoundingClientRect() };
         try { $launcher[0].setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -2186,6 +2186,20 @@ function fixedOffset() {
     return { x: r.left, y: r.top };
 }
 
+/** 키보드가 올라오고 내려가는 동안(이벤트가 안 올 수도 있어서) 잠깐 계속 화면 크기 다시 잼 */
+let pollTimer = null;
+function pollViewport(ms = 1600) {
+    clearInterval(pollTimer);
+    const end = Date.now() + ms;
+    updateViewport();
+    pollTimer = setInterval(() => {
+        updateViewport();
+        // iOS가 입력창을 보이게 하려고 페이지를 밀어 올리면 되돌림 (앱은 화면에 고정)
+        if (phoneOpen && window.scrollY) window.scrollTo(0, 0);
+        if (Date.now() > end) clearInterval(pollTimer);
+    }, 80);
+}
+
 function updateViewport() {
     if (!$root) return;
     const v = window.visualViewport;
@@ -2208,7 +2222,7 @@ function applyLauncher() {
     $launcher[0].style.setProperty('display', s.enabled && available() && floating ? 'block' : 'none', 'important');
     $('#ism_inbtn').toggle(!!(s.enabled && available() && !floating));
     const pc = !noFrame();
-    document.documentElement.classList.toggle('ism-pc-launch', pc && !s.launcherPosPC && $launcher.is(':visible'));
+    document.documentElement.classList.toggle('ism-pc-launch', !(pc ? s.launcherPosPC : s.launcherPos) && floating && s.enabled && available());
     const v = window.visualViewport;
     const W = v?.width || window.innerWidth, H = v?.height || window.innerHeight;
     const vx = v?.offsetLeft || 0, vy = v?.offsetTop || 0;
@@ -2220,15 +2234,36 @@ function applyLauncher() {
     };
     const saved = pc ? s.launcherPosPC : s.launcherPos;
     if (saved) place(saved.left * W, saved.top * H);
-    else if (pc) {
-        // 기본: 메인 입력창 오른쪽 위 (입력창·리롤 버튼 안 가리게, 채팅 하단 여백도 같이 늘림)
+    else {
+        // 기본: 메인 입력창 오른쪽 위에 붙임 (입력창 따라 움직임, 채팅 하단 여백도 같이 늘림)
         const form = document.querySelector('#send_form') || document.querySelector('#form_sheld');
         const r = form?.getBoundingClientRect();
-        if (r && r.width && r.top - sz - 12 > 0) place(r.right - sz, r.top - sz - 12);
+        if (r && r.width && r.top - vy - sz - 12 > 0) place(r.right - vx - sz, r.top - vy - sz - 12);
         else place(W - 16 - sz, H - 110 - sz);
-    } else place(W - 16 - sz, H - 110 - sz);
+    }
+    coverCheck();
     healLauncher();
 }
+
+/** 다른 탭·패널·메뉴가 위에 열려 있으면(채팅 화면이 안 보이면) 떠 있는 버튼 숨김 */
+function coverCheck() {
+    const l = $launcher?.[0];
+    if (!l || l.style.display === 'none') return;
+    let hide = false;
+    const chat = document.getElementById('chat');
+    if (!chat || !chat.getClientRects().length || chat.getBoundingClientRect().width < 50) hide = true;
+    else {
+        const r = l.getBoundingClientRect();
+        const prev = l.style.pointerEvents;
+        l.style.setProperty('pointer-events', 'none', 'important');
+        const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        l.style.pointerEvents = prev;
+        if (el && !el.closest('#sheld, #form_sheld, #chat, #bg1, #bg_custom') && el !== document.body && el !== document.documentElement) hide = true;
+    }
+    if (hide) l.style.setProperty('visibility', 'hidden', 'important');
+    else l.style.removeProperty('visibility');
+}
+setInterval(() => { if (!phoneOpen) coverCheck(); }, 700);
 
 /** 버튼이 화면 밖이면 저장된 위치 지우고 기본 자리로 */
 function healLauncher() {
@@ -2420,6 +2455,7 @@ function hideForeignBars(hide) {
     document.documentElement.classList.toggle('ism-open', !!hide);
 }
 
+let drag = null; // 떠 있는 버튼 드래그 상태
 let openedAt = 0;
 function closePhone(e) {
     // 여는 탭이 그대로 배경을 눌러 바로 닫히는 것 방지
@@ -3001,17 +3037,16 @@ function updateTimePreview() {
 /** 실리태번 입력창 옆 아이콘 버튼 (설정: 열기 버튼 = 입력창 아이콘일 때) */
 // 테마가 버튼을 옮기거나 클릭을 가로채도 열리게: 캡처 단계에서 먼저 받음
 let inbtnAt = 0;
-document.addEventListener('click', (e) => {
+['pointerup', 'click'].forEach(type => document.addEventListener(type, (e) => {
     if (!e.target?.closest?.('#ism_inbtn')) return;
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation?.();
-    if (Date.now() - inbtnAt < 600) return;
+    if (Date.now() - inbtnAt < 700) return;
     inbtnAt = Date.now();
-    dlog('input icon tapped');
-    // 실리태번 입력창 키보드를 먼저 내리고, 탭이 다 끝난 뒤에 열기 (바로 열면 같은 탭이 배경을 눌러 닫힘)
-    setTimeout(() => openPhone(), 120);
-}, true);
+    dlog('input icon tapped', type);
+    openPhone(); // 같은 탭이 배경을 눌러 닫히는 건 closePhone에서 막음
+}, true));
 
 function addInputButton() {
     const make = () => {
@@ -3019,7 +3054,7 @@ function addInputButton() {
         const $host = $('#leftSendForm').length ? $('#leftSendForm') : $('#rightSendForm');
         if (!$host.length) return false;
         // 다른 확장 버튼과 똑같은 모양(아이콘 클래스만 있는 div)으로 넣어서 테마가 같은 크기·위치로 맞춤
-        const $b = $(`<div id="ism_inbtn" class="fa-solid fa-comment-sms interactable" tabindex="0" title="iMessage"></div>`);
+        const $b = $(`<div id="ism_inbtn" class="interactable" tabindex="0" title="iMessage">${ICON_MESSAGES}</div>`);
         $host.append($b);
         applyLauncher();
         renderBadge();
@@ -3093,7 +3128,7 @@ jQuery(async () => {
         const form = document.querySelector('#send_form') || document.querySelector('#form_sheld');
         if (form && window.ResizeObserver) new ResizeObserver(() => applyLauncher()).observe(form);
     } catch { /* ignore */ }
-    setInterval(() => { if (!noFrame()) applyLauncher(); }, 2000);
+    setInterval(() => { if (!phoneOpen && !drag) applyLauncher(); }, 1000);
     window.visualViewport?.addEventListener('resize', updateViewport);
     window.visualViewport?.addEventListener('scroll', updateViewport);
     let scrollRaf = 0;
