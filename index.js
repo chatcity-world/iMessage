@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.30.0';
+const ISM_VERSION = '3.30.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1866,7 +1866,9 @@ function extractNamedLines(text, members) {
         const solo = line.match(/^[*_\s\[【(]*([^:：*_\[\]【】()\n"“]{1,30}?)[*_\s\]】)]*[:：]?\s*$/);
         if (solo && whoIs(solo[1].trim())) { current = whoIs(solo[1].trim()); continue; }
         const m = line.match(/^[*_\s"“\[【]*([^:：*_\n"“\]】]{1,30}?)[*_\s"”\]】]*[:：]\s*(.+)$/)
-            || line.match(/^[*_\s]*[\[【(]\s*([^\]】)\n]{1,30}?)\s*[\]】)][*_\s]*(.+)$/);
+            || line.match(/^[*_\s]*[\[【(]\s*([^\]】)\n]{1,30}?)\s*[\]】)][*_\s]*(.+)$/)
+            // **이름** `내용` (콜론 없이 굵은 이름 + 백틱 문자. 따옴표 대사는 스토리 대사라 제외)
+            || line.match(/^[*_]{1,3}\s*([^*_\n:：`"“]{1,30}?)\s*[*_]{1,3}\s*(`.+)$/);
         if (!m) {
             if (current && /^[>"“'‘]/.test(line)) {
                 const b = line.replace(/^>\s*/, '').replace(/^["“'‘]+|["”'’]+$/g, '').trim();
@@ -1875,7 +1877,7 @@ function extractNamedLines(text, members) {
             continue;
         }
         const nm = m[1].trim();
-        let body = m[2].trim().replace(/^[*_\s`]+|[*_\s`]+$/g, '').replace(/^["“'「『]+|["”'」』]+$/g, '').trim();
+        let body = m[2].trim().replace(/\[\[[^\]]*\]\]/g, '').trim().replace(/^[*_\s`]+|[*_\s`]+$/g, '').replace(/^["“'「『]+|["”'」』]+$/g, '').trim();
         if (!body) continue;
         let sender = null;
         if (nameMatches(userName(), nm)) sender = 'user';
