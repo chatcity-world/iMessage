@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.33.1';
+const ISM_VERSION = '3.33.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -18,7 +18,8 @@ const DEFAULT_KEYWORDS = [
     '카톡을 보냈', '카톡이 왔', '톡을 보냈', '톡이 왔',
     '단체 채팅', '단체채팅', '단톡', '단체방', '그룹 채팅', '그룹채팅', 'group chat', 'groupchat',
     '휴대폰이 울렸', '핸드폰이 울렸', '폰이 울렸', '휴대폰이 진동', '핸드폰이 진동', '알림이 울렸',
-    'sent a text', 'sent you a text', 'texted you', 'sent a message', 'phone buzzed',
+    '문자했', '문자 보냈', '답장을 보냈', '답장했', '답문자',
+    'sent a text', 'sent you a text', 'texted', 'messaged', 'text message', 'sent a message', 'texting', 'phone buzzed',
 ].join(', ');
 
 const defaultSettings = {
@@ -2027,12 +2028,13 @@ async function maybeInitiate(reason) {
 let detectTimer = null;
 
 function keywordList() {
-    return String(settings().keywords || '').split(/[,\n]/).map(x => x.trim()).filter(Boolean);
+    // 기본 목록은 항상 최신으로 (예전에 저장된 목록에 새 키워드가 빠져 있어도)
+    return [...new Set(`${DEFAULT_KEYWORDS},${settings().keywords || ''}`.split(/[,\n]/).map(x => x.trim()).filter(Boolean))];
 }
 
-/** 줄 전체가 백틱으로 감싸진 줄들 */
+/** 내 메시지에서 백틱(`…`)으로 감싼 부분들 = 내가 보낸 문자 (줄 중간에 있어도) */
 function backtickLines(text) {
-    return String(text || '').split(/\n/).map(l => l.trim()).filter(l => /^`[^`]+`$/.test(l)).map(l => l.slice(1, -1).trim()).filter(Boolean);
+    return [...String(text || '').matchAll(/`([^`\n]{1,400})`/g)].map(m => m[1].trim()).filter(Boolean);
 }
 
 let currentOrigin = null;
@@ -2247,7 +2249,9 @@ async function checkMainChat(atIndex) {
     if (!who) return;
     // 내 메시지에 문자 내용이 따옴표/백틱으로 있으면 그대로 내 말풍선으로 넣고, 상대 답장은 따로 생성
     if (msg.is_user) {
-        const mine = backtickLines(text).length ? backtickLines(text) : extractQuotes(text);
+        // 백틱이 없으면 따옴표 문장을 쓰는데, 따옴표가 여러 개면 대사와 섞였을 수 있어 모델에게 맡김
+        const qs = extractQuotes(text);
+        const mine = backtickLines(text).length ? backtickLines(text) : (qs.length === 1 ? qs : []);
         if (mine.length && linesPresent(who.id, mine.map(q => ({ sender: 'user', text: q })))) { dlog(`#${idx}`, 'my texts already in thread'); return; }
         if (mine.length) {
             generateTexts(who.id,
