@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.1';
+const ISM_VERSION = '3.34.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2269,9 +2269,8 @@ async function checkMainChat(atIndex) {
         let lines = extractNamedLines(text, groupMembers(g));
         // 내 메시지에서 단톡에 보낸 문장(따옴표 안)은 내 문자로
         if (!lines.length && msg.is_user) {
-            // 백틱이 문자. 백틱이 없으면 따옴표가 딱 하나일 때만 (여러 개면 대사와 섞였을 수 있음)
-            const qs = extractQuotes(text);
-            lines = (backtickLines(text).length ? backtickLines(text) : (qs.length === 1 ? qs : [])).map(q => ({ sender: 'user', text: q }));
+            // 내 메시지에선 백틱(`…`)만 문자. 따옴표는 대사라서 안 씀
+            lines = backtickLines(text).map(q => ({ sender: 'user', text: q }));
         }
         dlog(`#${idx}`, 'group', g.name, 'lines:', lines.map(l => `${l.sender === 'user' ? 'me' : threadName(l.sender)}: ${l.text.slice(0, 30)}`));
         if (msg.is_user && lines.length && linesPresent(gtid, lines)) { dlog(`#${idx}`, 'my texts already in thread'); return; }
@@ -2284,6 +2283,7 @@ async function checkMainChat(atIndex) {
                 { allowSkip: false, fixedLines: lines });
             return;
         }
+        if (msg.is_user) { dlog(`#${idx}`, 'no backtick texts → skip'); return; }
         generateTexts(gtid,
             `The latest story message shows activity in the group chat "${g.name}" on ${userName()}'s phone (members: ${groupMembers(g).map(m => m.name).join(', ')}). ` +
             'Transcribe the group chat messages that appear in the story, in order, one bubble per line as "Name: message". If the story quotes the exact words, use them; if it only describes them, write the natural messages. ' +
@@ -2297,9 +2297,8 @@ async function checkMainChat(atIndex) {
     if (!who) return;
     // 내 메시지에 문자 내용이 따옴표/백틱으로 있으면 그대로 내 말풍선으로 넣고, 상대 답장은 따로 생성
     if (msg.is_user) {
-        // 백틱이 없으면 따옴표 문장을 쓰는데, 따옴표가 여러 개면 대사와 섞였을 수 있어 모델에게 맡김
-        const qs = extractQuotes(text);
-        const mine = backtickLines(text).length ? backtickLines(text) : (qs.length === 1 ? qs : []);
+        // 내 메시지에선 백틱(`…`)만 문자. 따옴표는 그 자리 사람한테 하는 대사
+        const mine = backtickLines(text);
         if (mine.length && linesPresent(who.id, mine.map(q => ({ sender: 'user', text: q })))) { dlog(`#${idx}`, 'my texts already in thread'); return; }
         if (mine.length) {
             generateTexts(who.id,
@@ -2312,6 +2311,8 @@ async function checkMainChat(atIndex) {
             return;
         }
     }
+    // 내 메시지인데 백틱 문자가 없으면 넣지 않음 (대사를 문자로 착각하지 않게 — 답장 장면은 메인 AI 쪽에서 옮김)
+    if (msg.is_user) { dlog(`#${idx}`, 'no backtick texts → skip'); return; }
     if (msg.is_user) {
         if (st.byIdx[`u${idx}`] === key) { dlog(`#${idx}`, 'already processed'); return; }
         st.byIdx[`u${idx}`] = key;
