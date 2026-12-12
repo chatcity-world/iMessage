@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.33.3';
+const ISM_VERSION = '3.33.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -593,7 +593,9 @@ function updateInjection(forceEmpty = false) {
             // 폰에 저장된 이름(단톡방·연락처) — 스토리에서도 이 이름 그대로 쓰게
             const names = [...new Set([...groupThreads().map(g => `group chat "${g.name}"`), ...visibleContacts().map(c => `"${c.name}"`)])];
             const nameLine = names.length ? `\nNames saved on ${userName()}'s phone — whenever the story mentions these group chats or contacts, use exactly these names: ${names.join(', ')}.` : '';
-            value = `[Text messages on ${userName()}'s phone (only conversations ${userName()} is part of). These happened in the story and everyone involved remembers them (most recent last in each conversation):${nameLine}${nickLine}\n${sections.join('\n\n')}]`;
+            const pn = pfpNews();
+            const pfpLine = pn.length ? `\nCurrent profile pictures (recently changed — this is what the new picture actually shows): ${pn.join('; ')}.` : '';
+            value = `[Text messages on ${userName()}'s phone (only conversations ${userName()} is part of). These happened in the story and everyone involved remembers them (most recent last in each conversation):${nameLine}${nickLine}${pfpLine}\n${sections.join('\n\n')}]`;
         }
     }
     try { c.setExtensionPrompt(INJECT_KEY, value, 1, +s.injectDepth || 2, false, 0); }
@@ -1922,7 +1924,7 @@ async function checkPfps() {
             dlog('pfp changed', p.name, desc || (sig === 'none' ? '(지움)' : '(설명 없음)'));
         }
         await persist();
-        if (changed) setTimeout(() => maybeInitiate('pfp'), 3000);
+        if (changed) { updateInjection(); setTimeout(() => maybeInitiate('pfp'), 3000); }
     } finally { pfpBusy = false; }
 }
 /** 최근(12시간) 프사 바뀐 소식 → 프롬프트 줄 */
