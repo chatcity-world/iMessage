@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.6';
+const ISM_VERSION = '3.31.7';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2226,6 +2226,7 @@ let $root, $launcher, $banner;
 let phoneOpen = false;
 let view = 'list'; // list | thread | compose
 let resumeThread = null;
+let swallowClicksUntil = 0;
 let threadAtBottom = true, pinBottomUntil = 0; // 대화방 안에서 앱을 닫았으면 다시 열 때 그 방으로
 let currentThread = null;
 let typingThread = null;
@@ -2788,10 +2789,15 @@ function bindUI() {
             applyLauncher();
             save();
         } else {
+            // 손가락을 뗀 뒤 따라오는 click이 방금 열린 목록의 대화방(버튼 바로 밑)을 눌러버리는 것 방지
+            swallowClicksUntil = Date.now() + 500;
             openPhone();
         }
         drag = null;
     });
+    $root[0].addEventListener('click', (e) => {
+        if (Date.now() < swallowClicksUntil) { e.stopPropagation(); e.preventDefault(); }
+    }, true);
 
     $banner.on('click', () => { const tid = $banner.data('tid'); hideBanner(); openPhone(tid); });
     window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', applyLook);
