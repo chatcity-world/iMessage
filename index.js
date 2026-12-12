@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.7';
+const ISM_VERSION = '3.31.8';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2234,10 +2234,8 @@ let composeSel = [];
 let searchQ = '';
 
 function themeClass() {
-    const t = settings().theme;
-    if (t === 'dark') return 'ism-dark';
-    if (t === 'light') return 'ism-light';
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'ism-dark' : 'ism-light';
+    // 다크 모드 없음: 항상 라이트
+    return 'ism-light';
 }
 
 /** 모바일(작은 화면)은 전체화면, PC는 아이폰 테두리 */
@@ -2284,7 +2282,7 @@ function buildUI() {
     $('#ism-root, #ism-launcher, #ism-banner').remove();
 
     $root = $(`
-<div id="ism-root" class="slk-no-theme" data-slk-no-theme aria-hidden="true">
+<div id="ism-root" class="slk-no-theme ism-light" data-slk-no-theme aria-hidden="true">
   <div class="ism-backdrop"></div>
   <div class="ism-phone">
     <div class="ism-screen" data-view="list">
@@ -2358,7 +2356,7 @@ function buildUI() {
 
     $launcher = $(`<div id="ism-launcher" class="slk-no-theme" data-slk-no-theme title="iMessage">${ICON_MESSAGES}<span class="ism-badge"></span></div>`);
     $(host).append($launcher);
-    $banner = $('<div id="ism-banner" class="slk-no-theme" data-slk-no-theme></div>');
+    $banner = $('<div id="ism-banner" class="slk-no-theme ism-light" data-slk-no-theme></div>');
     $(host).append($banner);
 
     updateViewport();
