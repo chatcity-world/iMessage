@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.32.2';
+const ISM_VERSION = '3.33.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -55,6 +55,7 @@ const defaultSettings = {
     aliases: {},
     charNames: {},
     charImages: {}, // iMessage 안에서만 쓰는 캐릭터 사진
+    userImages: {}, // iMessage 안에서만 쓰는 내 프사 (페르소나별)
     autoFirst: true, // 선톡 받기
     openBtn: 'floating', // floating(떠 있는 버튼) | input(입력창 아이콘)
 };
@@ -768,6 +769,7 @@ function buildQuietPrompt(tid, task) {
             ...(relOf(tid) ? [`Between the members right now: ${relOf(tid)}`] : []),
             ...HUMAN_RULES,
             timeContext(tid, now),
+            pfpRule(),
             ...crossContext(tid),
             'Group chat so far (oldest → newest):', history, '',
             `Task: ${task}`, '',
@@ -794,6 +796,7 @@ function buildQuietPrompt(tid, task) {
         lines.push(...HUMAN_RULES);
         lines.push(
             timeContext(tid, now),
+            pfpRule(),
             ...crossContext(tid),
             `Text thread between ${name} and ${user} so far (oldest → newest):`, history, '',
             `Task: ${task}`, '',
@@ -1869,6 +1872,65 @@ function retryPending() {
 let lastUserTextAt = 0;
 let autoBusy = false;
 
+/* ---------- 프사 바뀜 감지 ---------- */
+let pfpBusy = false;
+async function pfpSig(url) {
+    if (!hasRealAvatar(url)) return 'none';
+    if (/^data:/.test(url)) return 'd' + url.length + url.slice(-24);
+    try {
+        const r = await fetch(fullAvatarSrc(url), { cache: 'no-store' });
+        if (!r.ok) return null;
+        const b = await r.blob();
+        return `${fullAvatarSrc(url)}#${b.size}`;
+    } catch { return null; }
+}
+async function checkPfps() {
+    if (pfpBusy || !available()) return;
+    const st = store();
+    if (!st) return;
+    pfpBusy = true;
+    try {
+        st.pfpSig ||= {};
+        // 페르소나를 바꾼 건 프사 변경이 아님 → 기준만 새로
+        if (st.pfpPersona !== personaKey()) { delete st.pfpSig.user; st.pfpPersona = personaKey(); }
+        const people = [{ id: 'user', name: userName(), avatar: userAvatarUrl() }, ...visibleContacts()];
+        let changed = false;
+        for (const p of people) {
+            const sig = await pfpSig(p.avatar);
+            if (sig === null) continue;
+            const old = st.pfpSig[p.id];
+            st.pfpSig[p.id] = sig;
+            if (old === undefined || old === sig) continue;
+            let desc = '';
+            if (sig !== 'none' && picPlugin) {
+                try { const img = await refImage(p.avatar); if (img) desc = (await describeViaPlugin(img)).replace(/\s+/g, ' ').slice(0, 240); } catch (e) { dlog('pfp describe fail', String(e?.message || e).slice(0, 80)); }
+            }
+            st.pfpNews = (st.pfpNews || []).filter(x => x.id !== p.id);
+            st.pfpNews.push({ id: p.id, desc, removed: sig === 'none', at: Date.now() });
+            st.pfpPending = true;
+            changed = true;
+            dlog('pfp changed', p.name, desc || (sig === 'none' ? '(지움)' : '(설명 없음)'));
+        }
+        await persist();
+        if (changed) setTimeout(() => maybeInitiate('pfp'), 3000);
+    } finally { pfpBusy = false; }
+}
+/** 최근(12시간) 프사 바뀐 소식 → 프롬프트 줄 */
+function pfpNews() {
+    const st = store();
+    const list = (st?.pfpNews || []).filter(x => Date.now() - x.at < 12 * 3600 * 1000);
+    return list.map(x => {
+        const who = x.id === 'user' ? userName() : contactById(x.id)?.name;
+        if (!who) return '';
+        if (x.removed) return `${who} removed their profile picture`;
+        return `${who} changed their profile picture${x.desc ? ` (new picture: ${x.desc})` : ''}`;
+    }).filter(Boolean);
+}
+function pfpRule() {
+    const n = pfpNews();
+    return n.length ? `Recent profile picture changes everyone can see: ${n.join('; ')}. Someone may notice and comment on it once if it fits who they are and their relationship (tease, compliment, ask about it; the person who changed it may show it off) — if it was already talked about in the texts, leave it.` : '';
+}
+
 function storyTick() {
     const st = store();
     if (!st) return;
@@ -1876,7 +1938,13 @@ function storyTick() {
     if (st.autoTick >= 4) setTimeout(() => maybeInitiate('story'), 9000);
 }
 
+let pfpTick = 0;
 setInterval(() => {
+    if (store()?.pfpPending) {
+        if (!settings().autoFirst) delete store().pfpPending; // 선톡 꺼져 있으면 프롬프트에만 반영
+        else { maybeInitiate('pfp'); return; }
+    }
+    if (++pfpTick % 4 === 0) checkPfps(); // 2분마다 프사 확인
     if (phoneOpen && Date.now() - lastUserTextAt < 15 * 60 * 1000) maybeInitiate('texting');
 }, 30 * 1000);
 
@@ -1884,7 +1952,7 @@ async function maybeInitiate(reason) {
     if (autoBusy || !settings().enabled || !settings().autoFirst || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
     const st = store();
     if (!st) return;
-    const gap = (reason === 'texting' ? 2 : 10) * 60 * 1000;
+    const gap = reason === 'pfp' ? 0 : (reason === 'texting' ? 2 : 10) * 60 * 1000;
     // 한창 주고받는 중(1분 안에 내가 문자 보냄)엔 건너뜀 — 틈이 생기면 다시 체크
     if (reason === 'texting' && Date.now() - lastUserTextAt < 60 * 1000) return;
     if (Date.now() - (st.autoAt || 0) < gap) return;
@@ -1895,6 +1963,7 @@ async function maybeInitiate(reason) {
     if (!cands.length) return;
     autoBusy = true;
     st.autoAt = Date.now();
+    if (reason === 'pfp') delete st.pfpPending;
     st.autoTick = 0;
     try {
         const now = storyNow();
@@ -1916,6 +1985,7 @@ async function maybeInitiate(reason) {
             `Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`,
             list,
             reason === 'texting' ? `${userName()} is on their phone texting right now.` : '',
+            reason === 'pfp' ? `${pfpRule()}\nWould anyone react to this by texting ${userName()} now? Pick only someone who realistically would care (close friend, crush, partner, sibling, the person who changed it showing it off). If nobody would, say NONE.` : '',
             `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone if it would be natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, keep a chat going, are bored, it has been a while). If nobody would, say NONE.`,
             'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n');
@@ -1931,8 +2001,9 @@ async function maybeInitiate(reason) {
                 ? `${userName()} has gone quiet in the group chat. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat. Write those messages.`
                 : `${userName()} hasn't replied for a bit. ${c.name} sends a natural follow-up text on their own (continue the topic, add something, or bring up something new).`)
             : initiateTask(c.id);
+        const task2 = reason === 'pfp' ? `${c.type === 'group' ? 'Someone in the group' : c.name} texts because of the profile picture change (see "Recent profile picture changes"). Write that.` : task;
         generateTexts(c.id,
-            task + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
+            task2 + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
             { notify: true, allowNoReply: true });
     } catch (e) {
         dlog('auto error', String(e?.message || e).slice(0, 120));
@@ -2381,8 +2452,14 @@ function avatarHtml(c, size = 40) {
 }
 
 /** 현재 페르소나(유저) 프사 */
+function personaKey() {
+    const c = ctx();
+    return c.userAvatar || c.user_avatar || window.user_avatar || userName();
+}
 function userAvatarUrl() {
     const c = ctx();
+    const mine = settings().userImages?.[personaKey()];
+    if (mine) return mine;
     const file = c.userAvatar || c.user_avatar || window.user_avatar;
     if (file) return `/thumbnail?type=persona&file=${encodeURIComponent(file)}`;
     const img = document.querySelector('#chat .mes[is_user="true"] .avatar img') || document.querySelector('#user_avatar_block .avatar-container.selected img');
@@ -3890,6 +3967,7 @@ function buildSettings() {
     </div>
 
     <div class="ism-sec">인물 <small>이름·사진은 iMessage 안에서만 바뀌어요</small></div>
+    <div id="ism_me"></div>
     <div id="ism_chars"></div>
     <div id="ism_npcs"></div>
     <button type="button" id="ism_addnpc" class="ism-npc-add">+ 인물 추가</button>
@@ -3965,22 +4043,28 @@ function buildSettings() {
         renderNpcSettings();
         $('#ism_npcs .ism-npc:last-child .ism-npc-name').trigger('focus');
     });
-    let imgTarget = null, imgChar = null;
-    $('#ism_npcs').on('click', '.ism-npc-img', function () { imgChar = null; imgTarget = $(this).closest('.ism-npc').data('id'); $('#ism_npcfile').val('').trigger('click'); });
-    $('#ism_chars').on('click', '.ism-char-img', function () { imgTarget = null; imgChar = $(this).closest('.ism-npc').data('av'); $('#ism_npcfile').val('').trigger('click'); });
+    let imgTarget = null, imgChar = null, imgMe = false;
+    $('#ism_me').on('click', '.ism-me-img', function () { imgTarget = null; imgChar = null; imgMe = true; $('#ism_npcfile').val('').trigger('click'); });
+    $('#ism_me').on('click', '.ism-me-imgdel', function () {
+        if (s.userImages) delete s.userImages[personaKey()];
+        save(); renderNpcSettings(); rerender(); checkPfps();
+    });
+    $('#ism_npcs').on('click', '.ism-npc-img', function () { imgMe = false; imgChar = null; imgTarget = $(this).closest('.ism-npc').data('id'); $('#ism_npcfile').val('').trigger('click'); });
+    $('#ism_chars').on('click', '.ism-char-img', function () { imgMe = false; imgTarget = null; imgChar = $(this).closest('.ism-npc').data('av'); $('#ism_npcfile').val('').trigger('click'); });
     $('#ism_chars').on('click', '.ism-char-imgdel', function () {
         const av = $(this).closest('.ism-npc').data('av');
         if (s.charImages) delete s.charImages[av];
-        save(); renderNpcSettings(); rerender();
+        save(); renderNpcSettings(); rerender(); checkPfps();
     });
     $('#ism_npcfile').on('change', async function () {
         const f = this.files?.[0];
-        if (!f || (!imgTarget && !imgChar)) return;
+        if (!f || (!imgTarget && !imgChar && !imgMe)) return;
         try {
             const url = await readImage(f);
-            if (imgChar) { s.charImages ||= {}; s.charImages[imgChar] = url; }
+            if (imgMe) { s.userImages ||= {}; s.userImages[personaKey()] = url; }
+            else if (imgChar) { s.charImages ||= {}; s.charImages[imgChar] = url; }
             else { const n = s.npcs.find(x => x.id === imgTarget); if (n) n.image = url; }
-            save(); renderNpcSettings(); rerender();
+            save(); renderNpcSettings(); rerender(); checkPfps();
         } catch (e) { window.toastr?.error?.('이미지를 읽을 수 없어요.', 'iMessage'); }
     });
     $('#ism_chars').on('input change', '.ism-char-name', function () {
@@ -4017,7 +4101,7 @@ function buildSettings() {
     });
     $('#ism_npcs').on('click', '.ism-npc-imgdel', function () {
         const n = s.npcs.find(x => x.id === $(this).closest('.ism-npc').data('id'));
-        if (n) { n.image = ''; save(); renderNpcSettings(); rerender(); }
+        if (n) { n.image = ''; save(); renderNpcSettings(); rerender(); checkPfps(); }
     });
 
     renderNpcSettings();
@@ -4034,6 +4118,19 @@ function renderSummaryBox() {
 </div>`).join('') || '<small>이 채팅에 문자가 없어요.</small>');
 }
 
+function renderMeSettings() {
+    const mine = settings().userImages?.[personaKey()];
+    $('#ism_me').html(`
+<div class="ism-npc">
+  <div class="ism-npc-top">
+    <div class="ism-npc-img ism-me-img" title="사진 변경"><img src="${esc(userAvatarUrl())}"><span class="ism-npc-cam">사진</span></div>
+    <input class="text_pole" value="${esc(userName())}" disabled>
+    <span class="ism-main-badge">나</span>
+  </div>
+  ${mine ? '<div class="ism-npc-actions"><button type="button" class="ism-npc-btn ism-me-imgdel">원래 프사로</button></div>' : ''}
+</div>`);
+}
+
 function renderCharSettings() {
     const list = charContacts().filter(c => !isMultiCard(c));
     $('#ism_chars').html(list.map(c => `
@@ -4048,6 +4145,7 @@ function renderCharSettings() {
 }
 
 function renderNpcSettings() {
+    renderMeSettings();
     renderCharSettings();
     const s = settings();
     const key = scopeKey();
@@ -4196,6 +4294,7 @@ jQuery(async () => {
     const T = c.eventTypes || c.event_types;
 
     ev.on(T.CHAT_CHANGED, () => {
+        setTimeout(() => checkPfps(), 5000);
         closePhone();
         resumeThread = null;
         mainGenerating = false;
