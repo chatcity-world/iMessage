@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.33.5';
+const ISM_VERSION = '3.33.6';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -539,13 +539,21 @@ function lineForPrompt(m, tid) {
         const desc = String(m.cap || m.pic || '').replace(/^\s*[^|]{1,120}\|\s*/, '');
         // 캐릭터가 보낸 사진 설명은 이미지용으로 지어낸 묘사 → 사실로 쓰지 않게 표시
         const tag = m.sender === 'user' ? (desc ? `[sent a photo: ${desc}]` : '[sent a photo]')
-            : (desc ? `[sent a photo (made-up image description, NOT established facts): ${desc}]` : '[sent a photo]');
+            : (desc ? `[sent a photo — everyone in this chat saw it. Picture: ${desc} (what the picture shows; not new story facts)]` : '[sent a photo — everyone in this chat saw it]');
         m = { ...m, text: tag + (m.text ? ' ' + m.text : '') };
     }
     if (m.reactions) m = { ...m, text: `${m.text} (reacted: ${Object.entries(m.reactions).map(([w, r]) => `${w === 'user' ? userName() : threadName(w)} ${reactText(r)}`).join(', ')})` };
     if (tc?.type === 'group') return `[${t}] ${sender} (in group chat "${tc.name}"): ${m.text}`;
     const other = m.sender === 'user' ? threadName(tid) : userName();
     return `[${t}] ${sender} → ${other}: ${m.text}`;
+}
+
+/** 최근 count개 밖으로 밀려난 사진 최대 3장 → 한 줄씩 (무슨 사진 얘기인지 잊지 않게) */
+function earlierPhotos(tid, count) {
+    const list = threadMessages(tid);
+    const old = list.slice(0, Math.max(0, list.length - count)).filter(m => m.img || m.pic).slice(-3);
+    if (!old.length) return '';
+    return `(Photos posted earlier in this chat — everyone in it saw them; bring one up only when someone asks about it or refers to it:\n${old.map(m => lineForPrompt(m, tid)).join('\n')})\n`;
 }
 
 function threadAsText(tid, count) {
@@ -736,7 +744,7 @@ function buildQuietPrompt(tid, task) {
     const tc = contactById(tid);
     const user = userName();
     const sum = store()?.threads?.[tid]?.summary;
-    const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (threadAsText(tid, 40) || '(no messages yet)');
+    const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + earlierPhotos(tid, 40) + (threadAsText(tid, 40) || '(no messages yet)');
     const lines = [];
     const common = [
         `- It's ${user}'s phone: only texts exchanged with ${user} (never texts between other people).`,
