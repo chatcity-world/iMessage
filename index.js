@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.33.12';
+const ISM_VERSION = '3.34.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -57,6 +57,7 @@ const defaultSettings = {
     charNames: {},
     charImages: {}, // iMessage 안에서만 쓰는 캐릭터 사진
     userImages: {}, // iMessage 안에서만 쓰는 내 프사 (페르소나별)
+    userFaces: {}, charFaces: {}, // 사진 생성용 얼굴 (화면엔 안 보임)
     autoFirst: true, // 선톡 받기
     openBtn: 'floating', // floating(떠 있는 버튼) | input(입력창 아이콘)
 };
@@ -1189,13 +1190,23 @@ function reactRule(tid, group) {
 
 /** 프사(레퍼런스)가 있는 사람은 사진 설명에 얼굴·체형 묘사를 쓰지 않게 (과장돼서 얼굴이 이상해짐) — 프사가 얼굴을 대신함 */
 function hasRealAvatar(src) { return !!src && !/^data:image\/svg/.test(src) && !/img\/ai4\.png$/.test(src); }
+/** 사진 생성 때 참고할 얼굴: 따로 넣은 얼굴 사진 → 없으면 프사 */
+function faceOf(id, avatar) {
+    const s = settings();
+    let f = '';
+    if (id === 'user') f = s.userFaces?.[personaKey()];
+    else if (String(id).startsWith('char:')) f = s.charFaces?.[String(id).slice(5)];
+    else if (String(id).startsWith('npc:')) f = s.npcs.find(n => 'npc:' + n.id === id)?.face;
+    return f || avatar;
+}
+
 function picAppearanceRule(tid) {
     const tc = contactById(tid);
     const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
-    const withPhoto = people.filter(p => hasRealAvatar(p.avatar)).map(p => p.name);
-    if (hasRealAvatar(userAvatarUrl())) withPhoto.push(userName());
-    const without = people.filter(p => !hasRealAvatar(p.avatar)).map(p => p.name);
-    if (!hasRealAvatar(userAvatarUrl())) without.push(userName());
+    const withPhoto = people.filter(p => hasRealAvatar(faceOf(p.id, p.avatar))).map(p => p.name);
+    if (hasRealAvatar(faceOf('user', userAvatarUrl()))) withPhoto.push(userName());
+    const without = people.filter(p => !hasRealAvatar(faceOf(p.id, p.avatar))).map(p => p.name);
+    if (!hasRealAvatar(faceOf('user', userAvatarUrl()))) without.push(userName());
     return [
         withPhoto.length ? `Do NOT describe the face, facial features, hair, skin, body or build of ${withPhoto.join(', ')} — their profile picture is used as the appearance reference, so just name them.` : '',
         without.length ? `For ${without.join(', ')} (no profile picture), briefly describe their appearance as in their character card/profile (age, hair, build), plainly and without exaggeration.` : '',
@@ -1209,11 +1220,11 @@ async function picRefs(tid, senderId, desc) {
     const sc = contactById(senderId);
     const un = userName();
     const pool = [];
-    if (sc) pool.push({ name: sc.name, src: sc.avatar });
+    if (sc) pool.push({ name: sc.name, src: faceOf(sc.id, sc.avatar) });
     if (tc?.type === 'group') {
-        for (const o of groupMembers(tc)) if (o.id !== senderId && o.name) pool.push({ name: o.name, src: o.avatar });
-    } else if (tc && tc.id !== senderId) pool.push({ name: tc.name, src: tc.avatar });
-    pool.push({ name: un, src: userAvatarUrl() });
+        for (const o of groupMembers(tc)) if (o.id !== senderId && o.name) pool.push({ name: o.name, src: faceOf(o.id, o.avatar) });
+    } else if (tc && tc.id !== senderId) pool.push({ name: tc.name, src: faceOf(tc.id, tc.avatar) });
+    pool.push({ name: un, src: faceOf('user', userAvatarUrl()) });
     const raw = String(desc || '');
     const who = raw.match(/^\s*([^|]{1,120})\|/);
     let people;
@@ -4023,6 +4034,7 @@ function buildSettings() {
     <div id="ism_npcs"></div>
     <button type="button" id="ism_addnpc" class="ism-npc-add">+ 인물 추가</button>
     <input type="file" id="ism_npcfile" accept="image/*" hidden>
+    <input type="file" id="ism_facefile" accept="image/*" hidden>
    </div>
   </div>
 </div>`;
@@ -4095,6 +4107,22 @@ function buildSettings() {
         $('#ism_npcs .ism-npc:last-child .ism-npc-name').trigger('focus');
     });
     let imgTarget = null, imgChar = null, imgMe = false;
+    // 사진 생성용 얼굴
+    let faceKey = null;
+    const setFace = (key, url) => {
+        if (key === 'user') { s.userFaces ||= {}; if (url) s.userFaces[personaKey()] = url; else delete s.userFaces[personaKey()]; }
+        else if (key.startsWith('char:')) { s.charFaces ||= {}; if (url) s.charFaces[key.slice(5)] = url; else delete s.charFaces[key.slice(5)]; }
+        else if (key.startsWith('npc:')) { const n = s.npcs.find(x => 'npc:' + x.id === key); if (n) { if (url) n.face = url; else delete n.face; } }
+        save(); renderNpcSettings();
+    };
+    $('#ism_me, #ism_chars, #ism_npcs').on('click', '.ism-face-btn', function () { faceKey = $(this).closest('.ism-face').data('face'); $('#ism_facefile').val('').trigger('click'); });
+    $('#ism_me, #ism_chars, #ism_npcs').on('click', '.ism-face-del', function () { setFace(String($(this).closest('.ism-face').data('face')), ''); });
+    $('#ism_facefile').on('change', async function () {
+        const f = this.files?.[0];
+        if (!f || !faceKey) return;
+        try { setFace(String(faceKey), await readImage(f, 512, false)); }
+        catch (e) { window.toastr?.error?.('사진을 읽지 못했어요', 'iMessage'); }
+    });
     $('#ism_me').on('click', '.ism-me-img', function () { imgTarget = null; imgChar = null; imgMe = true; $('#ism_npcfile').val('').trigger('click'); });
     $('#ism_me').on('click', '.ism-me-imgdel', function () {
         if (s.userImages) delete s.userImages[personaKey()];
@@ -4169,6 +4197,15 @@ function renderSummaryBox() {
 </div>`).join('') || '<small>이 채팅에 문자가 없어요.</small>');
 }
 
+function faceChip(key, src) {
+    return `
+<div class="ism-face" data-face="${esc(key)}">
+  <button type="button" class="ism-face-btn" title="사진 생성용 얼굴">${src ? `<img src="${esc(src)}">` : '얼굴 +'}</button>
+  <small>사진 생성용 얼굴</small>
+  ${src ? '<button type="button" class="ism-face-del" title="지우기">×</button>' : ''}
+</div>`;
+}
+
 function renderMeSettings() {
     const mine = settings().userImages?.[personaKey()];
     $('#ism_me').html(`
@@ -4178,6 +4215,7 @@ function renderMeSettings() {
     <input class="text_pole" value="${esc(userName())}" disabled>
     <span class="ism-main-badge">나</span>
   </div>
+  ${faceChip('user', settings().userFaces?.[personaKey()])}
   ${mine ? '<div class="ism-npc-actions"><button type="button" class="ism-npc-btn ism-me-imgdel">원래 프사로</button></div>' : ''}
 </div>`);
 }
@@ -4191,6 +4229,7 @@ function renderCharSettings() {
     <input class="text_pole ism-char-name" placeholder="${esc(c.origName)}" value="${esc(settings().charNames?.[c.id.slice(5)] || '')}">
     <span class="ism-main-badge">메인 캐릭터</span>
   </div>
+  ${faceChip(c.id, settings().charFaces?.[c.id.slice(5)])}
   ${settings().charImages?.[c.id.slice(5)] ? '<div class="ism-npc-actions"><button type="button" class="ism-npc-btn ism-char-imgdel">원래 프사로</button></div>' : ''}
 </div>`).join(''));
 }
@@ -4216,6 +4255,7 @@ function renderNpcSettings() {
     <div class="ism-npc-img" title="사진 변경"><img src="${esc(n.image || initialsAvatar(n.name))}"><span class="ism-npc-cam">사진</span></div>
     <input class="text_pole ism-npc-name" data-f="name" placeholder="이름" value="${esc(n.name)}">
   </div>
+  ${faceChip('npc:' + n.id, n.face)}
   <select class="text_pole" data-f="scope">${scopeOpts}</select>
   <div class="ism-npc-actions">
     ${n.image ? '<button type="button" class="ism-npc-btn ism-npc-imgdel">사진 지우기</button>' : ''}
@@ -4225,16 +4265,22 @@ function renderNpcSettings() {
     }).join('') || (charContacts().length ? '' : '<small>캐릭터 채팅을 열면 인물이 보여요.</small>'));
 }
 
-function readImage(file) {
+function readImage(file, S = 256, square = true) {
     return new Promise((resolve, reject) => {
         const fr = new FileReader();
         fr.onload = () => {
             const img = new Image();
             img.onload = () => {
-                const S = 256;
                 const cv = document.createElement('canvas');
-                cv.width = cv.height = S;
                 const g = cv.getContext('2d');
+                if (!square) { // 얼굴 사진: 자르지 않고 긴 변만 S로 줄임
+                    const k = Math.min(1, S / Math.max(img.width, img.height));
+                    cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+                    g.drawImage(img, 0, 0, cv.width, cv.height);
+                    resolve(cv.toDataURL('image/jpeg', 0.88));
+                    return;
+                }
+                cv.width = cv.height = S;
                 const m = Math.min(img.width, img.height);
                 g.drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, S, S);
                 resolve(cv.toDataURL('image/jpeg', 0.86));
