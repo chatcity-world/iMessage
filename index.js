@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.10';
+const ISM_VERSION = '3.31.11';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2889,7 +2889,14 @@ function coverCheck() {
         l.style.setProperty('pointer-events', 'none', 'important');
         const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
         l.style.pointerEvents = prev;
-        if (el && !el.closest('#sheld, #form_sheld, #chat, #bg1, #bg_custom') && el !== document.body && el !== document.documentElement) hide = true;
+        if (el && !el.closest('#sheld, #form_sheld, #chat, #bg1, #bg_custom') && el !== document.body && el !== document.documentElement) {
+            // 덮은 게 화면 대부분을 가리는 패널(확장 탭·설정 창 등)일 때만 숨김.
+            // 위쪽 헤더·아래쪽 탭바 같은 얇은 막대 위에 있을 땐 그대로 보이게
+            for (let n = el; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+                const rr = n.getBoundingClientRect();
+                if (rr.height > window.innerHeight * 0.4 && rr.width > window.innerWidth * 0.4) { hide = true; break; }
+            }
+        }
     }
     if (hide) l.style.setProperty('visibility', 'hidden', 'important');
     else l.style.removeProperty('visibility');
