@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.33.10';
+const ISM_VERSION = '3.33.11';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -749,6 +749,7 @@ function buildQuietPrompt(tid, task) {
     const common = [
         `- It's ${user}'s phone: only texts exchanged with ${user} (never texts between other people).`,
         TIME_RULE,
+        '- Never repeat what was already said or already agreed in the texts (plans, times, "see you later") — every new text says something new. If there is nothing new to say, send nothing.',
         ...langRules(tc?.type === 'group'),
         reactRule(tid, tc?.type === 'group'),
         ...(picReady() ? [
@@ -779,7 +780,7 @@ function buildQuietPrompt(tid, task) {
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now, output ONLY [NO_REPLY].'] : []),
             ...common,
             knowCheckRule(tid),
-            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Remember: every bubble 2–10 words, one thought each.',
+            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Remember: every bubble 2–10 words, one thought each, nothing already said.',
             ']',
         );
     } else {
@@ -805,7 +806,7 @@ function buildQuietPrompt(tid, task) {
             ...(job_allowsNoReply(tid) ? [`- If ${name} realistically can't look at the phone right now (asleep, in class, at practice, driving…), output ONLY [NO_REPLY]. If they read it but deliberately ignore it, output ONLY [SEEN].`] : []),
             ...common,
             knowCheckRule(tid),
-            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Remember: every bubble 2–10 words, one thought each.',
+            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Remember: every bubble 2–10 words, one thought each, nothing already said.',
             ']',
         );
     }
@@ -2029,8 +2030,8 @@ async function maybeInitiate(reason) {
         await persist();
         const task = c.id === openTid
             ? (c.type === 'group'
-                ? `${userName()} has gone quiet in the group chat. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat. Write those messages.`
-                : `${userName()} hasn't replied for a bit. ${c.name} sends a natural follow-up text on their own (continue the topic, add something, or bring up something new).`)
+                ? `${userName()} has gone quiet in the group chat. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
+                : `${userName()} hasn't replied for a bit. ${c.name} sends a follow-up text on their own only if they have something NEW to say (add something, or bring up something new — not repeating anything already said or agreed). If not, output ONLY [NO_REPLY].`)
             : initiateTask(c.id);
         const task2 = reason === 'pfp' ? `${c.type === 'group' ? 'Someone in the group' : c.name} texts because of the profile picture change (see "Recent profile picture changes"). Write that.` : task;
         generateTexts(c.id,
