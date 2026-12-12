@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.33.9';
+const ISM_VERSION = '3.33.10';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1059,7 +1059,7 @@ function forceChIdFor(tid) {
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
 function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null } = {}) {
     if (!available() || !contactById(tid)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, origin: currentOrigin });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -1633,6 +1633,7 @@ async function runQueue() {
                 if (pk && job.pics?.[+pk[1]] && !isUser) {
                     const pmsg = { id: uid(), sender: items[i].sender, text: '', pic: job.pics[+pk[1]], time: burstTime, read: isThreadVisible(job.tid) };
                     if (job.origin !== null && job.origin !== undefined) pmsg.origin = job.origin;
+                    if (job.originKey) pmsg.originKey = job.originKey;
                     th.messages.push(pmsg);
                     setTyping(job.tid, false);
                     rerender();
@@ -1650,6 +1651,7 @@ async function runQueue() {
                 const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: burstTime, read: isUser ? false : isThreadVisible(job.tid) };
                 if (items[i].src) msg.src = items[i].src;
                 if (job.origin !== null && job.origin !== undefined) msg.origin = job.origin;
+                if (job.originKey) msg.originKey = job.originKey;
                 if (items[i].tr) msg.tr = items[i].tr;
                 th.messages.push(msg);
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
@@ -2057,6 +2059,7 @@ function backtickLines(text) {
 }
 
 let currentOrigin = null;
+let currentOriginKey = null;
 
 /** 메인 채팅 idx번 메시지에서 들어온 말풍선 제거 */
 function removeOrigin(idx) {
@@ -2224,12 +2227,19 @@ async function checkMainChat(atIndex) {
     // 예전 기록(본문 해시 방식)만 있으면 이미 처리한 걸로 이어받음
     if (!st.seenMsg[idx] && (st.byIdx[idx] || (msg.is_user && st.byIdx[`u${idx}`]))) st.seenMsg[idx] = key;
     if (norm(st.seenMsg[idx]) === key || st.seenKeys.some(k => norm(k) === key)) { st.seenMsg[idx] = key; dlog(`#${idx}`, 'already processed'); return; }
+    // 기록이 날아갔어도(저장 전 새로고침 등) 이 메시지에서 옮긴 문자가 앱에 이미 있으면 처리한 걸로
+    if (!st.seenMsg[idx] && Object.values(st.threads || {}).some(th => (th.messages || []).some(m => m.originKey === key || m.origin === idx))) {
+        st.seenMsg[idx] = key; st.seenKeys.push(key); persist();
+        dlog(`#${idx}`, 'already in app'); return;
+    }
     st.seenKeys.push(key);
     if (st.seenKeys.length > 400) st.seenKeys.splice(0, st.seenKeys.length - 400);
     if (!msg.is_user && st.seenMsg[idx]) removeOrigin(idx); // 다른 답으로 바뀜(스와이프·재생성) → 이전 답의 말풍선 빼고 새로 넣음
     st.seenMsg[idx] = key;
     st.byIdx[idx] = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}`;
     currentOrigin = idx;
+    currentOriginKey = key;
+    persist(); // 처리 기록을 바로 저장 (새로고침해도 다시 안 들어가게)
 
     // 문자 보낸 사람이 아직 연락처에 없을 수 있으니 NPC부터 확인
     await scanNpcs({ force: true });
