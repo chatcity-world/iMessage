@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.0';
+const ISM_VERSION = '3.34.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1194,7 +1194,7 @@ function hasRealAvatar(src) { return !!src && !/^data:image\/svg/.test(src) && !
 function faceOf(id, avatar) {
     const s = settings();
     let f = '';
-    if (id === 'user') f = s.userFaces?.[personaKey()];
+    if (id === 'user') f = personaGet(s.userFaces);
     else if (String(id).startsWith('char:')) f = s.charFaces?.[String(id).slice(5)];
     else if (String(id).startsWith('npc:')) f = s.npcs.find(n => 'npc:' + n.id === id)?.face;
     return f || avatar;
@@ -2514,15 +2514,22 @@ function avatarHtml(c, size = 40) {
 }
 
 /** 현재 페르소나(유저) 프사 */
-function personaKey() {
+/** 지금 페르소나 사진 파일명 (실리태번 버전마다 얻는 곳이 달라서 여러 군데 확인) */
+function personaFile() {
     const c = ctx();
-    return c.userAvatar || c.user_avatar || window.user_avatar || userName();
+    const sel = document.querySelector('#user_avatar_block .avatar-container.selected');
+    return c.userAvatar || c.user_avatar || window.user_avatar || sel?.getAttribute('data-avatar-id') || sel?.getAttribute('imgfile') || '';
 }
+/** 페르소나별 저장 키: 파일명과 이름 둘 다 (새로고침 직후 파일명을 못 읽어도 이름으로 찾게) */
+function personaKeys() { return [personaFile(), userName()].filter(Boolean); }
+function personaKey() { return personaKeys()[0]; }
+function personaGet(map) { for (const k of personaKeys()) if (map?.[k]) return map[k]; return ''; }
+function personaSet(map, url) { for (const k of personaKeys()) { if (url) map[k] = url; else delete map[k]; } }
 function userAvatarUrl() {
     const c = ctx();
-    const mine = settings().userImages?.[personaKey()];
+    const mine = personaGet(settings().userImages);
     if (mine) return mine;
-    const file = c.userAvatar || c.user_avatar || window.user_avatar;
+    const file = personaFile();
     if (file) return `/thumbnail?type=persona&file=${encodeURIComponent(file)}`;
     const img = document.querySelector('#chat .mes[is_user="true"] .avatar img') || document.querySelector('#user_avatar_block .avatar-container.selected img');
     return img?.getAttribute('src') || initialsAvatar(userName());
@@ -4110,7 +4117,7 @@ function buildSettings() {
     // 사진 생성용 얼굴
     let faceKey = null;
     const setFace = (key, url) => {
-        if (key === 'user') { s.userFaces ||= {}; if (url) s.userFaces[personaKey()] = url; else delete s.userFaces[personaKey()]; }
+        if (key === 'user') { s.userFaces ||= {}; personaSet(s.userFaces, url); }
         else if (key.startsWith('char:')) { s.charFaces ||= {}; if (url) s.charFaces[key.slice(5)] = url; else delete s.charFaces[key.slice(5)]; }
         else if (key.startsWith('npc:')) { const n = s.npcs.find(x => 'npc:' + x.id === key); if (n) { if (url) n.face = url; else delete n.face; } }
         save(); renderNpcSettings();
@@ -4125,7 +4132,7 @@ function buildSettings() {
     });
     $('#ism_me').on('click', '.ism-me-img', function () { imgTarget = null; imgChar = null; imgMe = true; $('#ism_npcfile').val('').trigger('click'); });
     $('#ism_me').on('click', '.ism-me-imgdel', function () {
-        if (s.userImages) delete s.userImages[personaKey()];
+        if (s.userImages) personaSet(s.userImages, '');
         save(); renderNpcSettings(); rerender(); checkPfps();
     });
     $('#ism_npcs').on('click', '.ism-npc-img', function () { imgMe = false; imgChar = null; imgTarget = $(this).closest('.ism-npc').data('id'); $('#ism_npcfile').val('').trigger('click'); });
@@ -4140,7 +4147,7 @@ function buildSettings() {
         if (!f || (!imgTarget && !imgChar && !imgMe)) return;
         try {
             const url = await readImage(f);
-            if (imgMe) { s.userImages ||= {}; s.userImages[personaKey()] = url; }
+            if (imgMe) { s.userImages ||= {}; personaSet(s.userImages, url); }
             else if (imgChar) { s.charImages ||= {}; s.charImages[imgChar] = url; }
             else { const n = s.npcs.find(x => x.id === imgTarget); if (n) n.image = url; }
             save(); renderNpcSettings(); rerender(); checkPfps();
@@ -4207,7 +4214,7 @@ function faceChip(key, src) {
 }
 
 function renderMeSettings() {
-    const mine = settings().userImages?.[personaKey()];
+    const mine = personaGet(settings().userImages);
     $('#ism_me').html(`
 <div class="ism-npc">
   <div class="ism-npc-top">
@@ -4215,7 +4222,7 @@ function renderMeSettings() {
     <input class="text_pole" value="${esc(userName())}" disabled>
     <span class="ism-main-badge">나</span>
   </div>
-  ${faceChip('user', settings().userFaces?.[personaKey()])}
+  ${faceChip('user', personaGet(settings().userFaces))}
   ${mine ? '<div class="ism-npc-actions"><button type="button" class="ism-npc-btn ism-me-imgdel">원래 프사로</button></div>' : ''}
 </div>`);
 }
