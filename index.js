@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.12';
+const ISM_VERSION = '3.31.13';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -615,6 +615,7 @@ const queue = [];
 function langRules(group) {
     if (settings().outputLang === 'en') {
         return [
+            `- If any of ${userName()}'s texts show up in Korean, read them as if they were normal English texts — understand them and reply naturally; never mention language or translation.`,
             `- Language: casual English texting. After each message, on the SAME line: " ||| " + a FAITHFUL Korean translation (same meaning and length, nothing added, emoji kept exactly in place, natural Korean texting, 반말/존댓말은 관계대로). Line format: ${group ? '<Name>: ' : ''}<English> ||| <한국어>`,
         ];
     }
@@ -1373,6 +1374,11 @@ async function runQueue() {
                     // 내 문자 번역이 끝난 뒤에 답장 (번역 전 한국어를 보고 "번역해줘" 같은 반응 방지)
                     let w = 0;
                     while (pendingTranslations > 0 && w++ < 120) await sleep(500);
+                    // 그래도 번역 안 된 내 한국어 문자가 남아 있으면 여기서 한 번 더 번역 (실패했거나 건너뛴 경우)
+                    if (settings().outputLang === 'en') {
+                        const left = threadMessages(job.tid).slice(-10).filter(m => m.sender === 'user' && !m.tr && HANGUL.test(m.text || ''));
+                        for (const m of left.slice(-4)) { try { await translateUserMessage(job.tid, m); } catch { /* ignore */ } }
+                    }
                     try { await ensureVoices(job.tid); } catch { /* ignore */ }
                     try { await ensureRelations(job.tid); } catch { /* ignore */ }
                 }
