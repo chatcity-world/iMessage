@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.33.0';
+const ISM_VERSION = '3.33.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -699,17 +699,6 @@ function crossContext(tid) {
     return out;
 }
 
-/** 지금 방에 일부만 아는 다른 방이 있나 (맨 끝 확인 규칙용) */
-function hasPrivateCross(tid) {
-    const st = store();
-    if (!st) return false;
-    const mineList = threadPeople(tid);
-    return Object.entries(st.threads).some(([oid, th]) => {
-        if (oid === tid || !contactById(oid) || !(th.messages || []).length) return false;
-        const n = threadPeople(oid).filter(p => mineList.includes(p)).length;
-        return n > 0 && n < mineList.length;
-    });
-}
 
 /** 프롬프트용 시간 안내: 이 방 마지막 문자 시각 + 이야기 추정 시각 */
 function timeContext(tid, now) {
@@ -778,7 +767,7 @@ function buildQuietPrompt(tid, task) {
             '- Real group-chat flow: people react to each other, interrupt, double-text — not a round-robin.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now, output ONLY [NO_REPLY].'] : []),
             ...common,
-            ...(hasPrivateCross(tid) ? ["- Before writing, check: nobody mentions or hints at anything from a chat they aren't in (see 'Only … know this')."] : []),
+            knowCheckRule(tid),
             '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Remember: every bubble 2–10 words, one thought each.',
             ']',
         );
@@ -804,6 +793,7 @@ function buildQuietPrompt(tid, task) {
             `- Write only ${name}'s messages, one bubble per line, no name prefix.`,
             ...(job_allowsNoReply(tid) ? [`- If ${name} realistically can't look at the phone right now (asleep, in class, at practice, driving…), output ONLY [NO_REPLY]. If they read it but deliberately ignore it, output ONLY [SEEN].`] : []),
             ...common,
+            knowCheckRule(tid),
             '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Remember: every bubble 2–10 words, one thought each.',
             ']',
         );
@@ -827,6 +817,18 @@ async function callQuiet(prompt, forceChId, image) {
 }
 
 /* ---------- 문자 전용 가벼운 생성: 프리셋 없이 캐릭터 카드 + 최근 스토리만 직접 넣음 ---------- */
+/** 지금 문자를 쓰는 사람들 이름 (갠톡: 그 사람, 단톡: 멤버들) */
+function writerNames(tid) {
+    const tc = contactById(tid);
+    if (!tc) return [];
+    return tc.type === 'group' ? groupMembers(tc).map(m => m.name) : [tc.name];
+}
+function knowCheckRule(tid) {
+    const who = writerNames(tid);
+    if (!who.length) return '';
+    return `- Before writing, check: ${who.join(' / ')} only ${who.length > 1 ? 'bring' : 'brings'} up things they saw themselves, were told, or got texted — nothing from scenes they weren't in or chats they aren't in.`;
+}
+
 async function storyContext(tid) {
     const c = ctx();
     const sub = t => { try { return typeof c.substituteParams === 'function' ? c.substituteParams(String(t || '')) : String(t || ''); } catch { return String(t || ''); } };
@@ -866,7 +868,14 @@ async function storyContext(tid) {
     } catch (e) { dlog('lorebook fail', String(e?.message || e).slice(0, 120)); }
     const story = (c.chat || []).filter(m => !m.is_system && m.mes).slice(-6)
         .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').trim().slice(-2500)}`).join('\n\n');
-    if (story) parts.push(`[Latest story (most recent last)]\nOnly the people present in a scene know what happened in it; anyone who wasn't there knows only what they were told or texted.\n${story}`);
+    if (story) {
+        const who = writerNames(tid);
+        const w = who.join(', ');
+        const knowRule = who.length
+            ? `${w} may not have been in these scenes. ${w} ${who.length > 1 ? 'each know' : 'knows'} only the parts where they are actually present, or what someone told or texted them. Whatever ${userName()} did alone with someone else, ${w} ${who.length > 1 ? "don't" : "doesn't"} know.`
+            : `Only the people present in a scene know what happened in it; anyone who wasn't there knows only what they were told or texted.`;
+        parts.push(`[Latest story (most recent last)]\n${knowRule}\n${story}`);
+    }
     return parts.join('\n\n');
 }
 
