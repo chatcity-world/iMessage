@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.11';
+const ISM_VERSION = '3.31.12';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3625,7 +3625,7 @@ function renderThread() {
         if (isGroup && side === 'them') html += '<span class="ism-mini"></span>';
         if (m.img) {
             const ar = m.iw && m.ih ? ` style="aspect-ratio:${m.iw}/${m.ih}"` : '';
-            html += `<div class="ism-bubble ism-photo"><img src="${esc(m.img)}"${ar} loading="lazy">${tb}</div></div>`;
+            html += `<div class="ism-bubble ism-photo"><img src="${esc(m.img)}"${ar} decoding="async">${tb}</div></div>`;
         } else if (m.pic) {
             html += m.picFail
                 ? `<div class="ism-bubble ism-photo ism-pic-wait fail" data-retry="${esc(m.id)}"><span>사진을 불러오지 못함<br><u>다시 시도</u></span></div></div>`
