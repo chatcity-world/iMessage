@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.8';
+const ISM_VERSION = '3.31.9';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1555,6 +1555,7 @@ function noteApiError(e) {
     const long = /quota|exceeded|billing|insufficient|payment|limit/i.test(msg);
     apiPausedUntil = Date.now() + (long ? 60 : 5) * 60 * 1000;
     console.warn(`[iMessage] API error — background generation paused for ${long ? 60 : 5} min`, msg);
+    dlog('api error → 배경 작업 쉼', `${long ? 60 : 5}분`, msg.slice(0, 120));
 }
 
 async function callRaw(prompt) {
@@ -1661,7 +1662,8 @@ async function sendUserText(tid, text) {
     renderBadge();
     await persist();
     // 영출: 내가 한국어로 쓴 문자는 영어로 바꾸고 원문은 아래에 작게
-    if (settings().outputLang === 'en' && HANGUL.test(text) && !apiPaused()) {
+    // 내가 직접 보낸 문자 번역은 배경 작업 일시정지(API 에러 후 쉬는 중)와 상관없이 항상 함
+    if (settings().outputLang === 'en' && HANGUL.test(text)) {
         pendingTranslations++;
         msg.translating = true;
         rerender();
@@ -1703,7 +1705,7 @@ async function translateUserMessage(tid, msg) {
         rerender();
         await persist();
     } catch (e) {
-        noteApiError(e);
+        dlog('translate fail', String(e?.message || e).slice(0, 120));
     }
 }
 
