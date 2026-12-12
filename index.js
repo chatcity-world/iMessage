@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.33.2';
+const ISM_VERSION = '3.33.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -18,8 +18,8 @@ const DEFAULT_KEYWORDS = [
     '카톡을 보냈', '카톡이 왔', '톡을 보냈', '톡이 왔',
     '단체 채팅', '단체채팅', '단톡', '단체방', '그룹 채팅', '그룹채팅', 'group chat', 'groupchat',
     '휴대폰이 울렸', '핸드폰이 울렸', '폰이 울렸', '휴대폰이 진동', '핸드폰이 진동', '알림이 울렸',
-    '문자했', '문자 보냈', '답장을 보냈', '답장했', '답문자',
-    'sent a text', 'sent you a text', 'texted', 'messaged', 'text message', 'sent a message', 'texting', 'phone buzzed',
+    '문자했', '문자 보냈', '답장을 보냈', '답장했', '답문자', '답장이 떴', '답장이 왔', '답장이 도착', '알림이 떴', '알림이 왔', '화면에 떴',
+    'sent a text', 'sent you a text', 'texted', 'messaged', 'text message', 'sent a message', 'texting', 'phone buzzed', "'s reply", 'reply popped', 'reply appeared', 'reply came', 'reply arrived', 'new message', 'notification',
 ].join(', ');
 
 const defaultSettings = {
@@ -2257,9 +2257,10 @@ async function checkMainChat(atIndex) {
             generateTexts(who.id,
                 `${userName()} texted ${who.name} these messages in the story:\n` + mine.map((q, i) => `${i + 1}. ${q}`).join('\n'),
                 { allowSkip: false, fixedLines: mine.map(q => ({ sender: 'user', text: q })) });
+            // 메인 AI가 이어서 답장 장면을 쓰면 그쪽을 옮기고 이건 건너뜀 (답장 두 번 방지)
             generateTexts(who.id,
                 `${userName()} just texted ${who.name} (the last message(s) in the thread). Write ${who.name}'s reply.`,
-                { allowNoReply: true });
+                { allowNoReply: true, fromUserIdx: idx });
             return;
         }
     }
