@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.32.1';
+const ISM_VERSION = '3.32.2';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -522,11 +522,17 @@ function fmtForPrompt(d) {
 
 /* ------------------------------------------------------- main prompt injection */
 
+const EMOJI_STRIP = /(\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|\u200D|\uFE0F)+/gu;
 function lineForPrompt(m, tid) {
     const d = fromStamp(m.time);
     const t = d ? fmtForPrompt(d) : '';
     const sender = m.sender === 'user' ? userName() : threadName(m.sender);
     const tc = contactById(tid);
+    // 캐릭터가 보낸 문자는 이모지를 빼고 넣음 → 전에 쓴 이모지를 계속 따라 붙이지 않게 (화면엔 그대로)
+    if (m.sender !== 'user' && m.text) {
+        const plain = String(m.text).replace(EMOJI_STRIP, '').replace(/[ \t]{2,}/g, ' ').trim();
+        m = { ...m, text: plain || '(emoji)' };
+    }
     if (m.img || m.pic) {
         const desc = String(m.cap || m.pic || '').replace(/^\s*[^|]{1,120}\|\s*/, '');
         // 캐릭터가 보낸 사진 설명은 이미지용으로 지어낸 묘사 → 사실로 쓰지 않게 표시
