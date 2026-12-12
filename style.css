@@ -1982,3 +1982,5 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-vw-share svg { width: 22px; height: 22px; }
 /* 확장 탭: 메인 캐릭터 뱃지 (v3.28.3) */
 #ism-settings .ism-main-badge { flex: 0 0 auto; font-size: 11px; font-weight: 600; line-height: 1; padding: 5px 8px; border-radius: 999px; background: #0A84FF; color: #fff; white-space: nowrap; }
+/* 사진 말풍선: 사진이 아직 안 불러와져도 자리(폭)를 잡아둠 — 폭 0이 돼서 사라지던 문제 (v3.31.12) */
+#ism-root .ism-bubble.ism-photo img { min-width: 160px; background: #e9e9eb; }
