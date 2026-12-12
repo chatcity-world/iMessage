@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.33.11';
+const ISM_VERSION = '3.33.12';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2165,19 +2165,23 @@ function detectGroupThread(text) {
 function pickSender(text, pos, msg) {
     const people = peopleContacts();
     const lower = text.toLowerCase();
-    let best = null, bestDist = Infinity;
+    let best = null, bestDist = Infinity, after = null, afterDist = Infinity;
     for (const p of people) {
         // 전체 이름 + 성 뺀 이름(윤도현 → 도현) + 띄어쓰기 단위
         const full = p.name.toLowerCase();
         const variants = new Set([full, ...full.split(/\s+/).filter(w => w.length >= 2), ...aliasesOf(p.name).map(a => a.toLowerCase())]);
         if (HANGUL.test(full) && !/\s/.test(full) && full.length === 3) variants.add(full.slice(1));
         for (const nm of variants) {
+            // "texted Mia", "messaged Andrew"처럼 키워드 바로 뒤 이름이 제일 확실
+            const j = lower.indexOf(nm, pos);
+            if (j >= 0 && j - pos <= 30 && (!after || j - pos < afterDist)) { after = p; afterDist = j - pos; }
             const i = lower.lastIndexOf(nm, pos);
             if (i < 0) continue;
             const dist = pos - i;
             if (dist <= 120 && dist < bestDist) { best = p; bestDist = dist; }
         }
     }
+    if (after) return after;
     if (best) return best;
     if (!msg.is_user) {
         const author = people.find(p => p.name === msg.name);
@@ -2203,7 +2207,8 @@ async function checkMainChat(atIndex) {
     if (!msg || msg.is_system) return;
     if (msg.is_user && !s.detectUserMessages) return;
     const text = String(msg.mes || '');
-    const lower = text.toLowerCase();
+    // 따옴표 안 대사는 키워드 검색에서 뺌 ("단톡에서 맨날 싸우더라" 같은 말은 문자 장면이 아님). 위치는 그대로 유지
+    const lower = text.replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』/g, m => ' '.repeat(m.length)).toLowerCase();
     let hit = null, pos = -1;
     for (const k of keywordList()) {
         const i = lower.indexOf(k.toLowerCase());
@@ -2253,7 +2258,9 @@ async function checkMainChat(atIndex) {
         let lines = extractNamedLines(text, groupMembers(g));
         // 내 메시지에서 단톡에 보낸 문장(따옴표 안)은 내 문자로
         if (!lines.length && msg.is_user) {
-            lines = (backtickLines(text).length ? backtickLines(text) : extractQuotes(text)).map(q => ({ sender: 'user', text: q }));
+            // 백틱이 문자. 백틱이 없으면 따옴표가 딱 하나일 때만 (여러 개면 대사와 섞였을 수 있음)
+            const qs = extractQuotes(text);
+            lines = (backtickLines(text).length ? backtickLines(text) : (qs.length === 1 ? qs : [])).map(q => ({ sender: 'user', text: q }));
         }
         dlog(`#${idx}`, 'group', g.name, 'lines:', lines.map(l => `${l.sender === 'user' ? 'me' : threadName(l.sender)}: ${l.text.slice(0, 30)}`));
         if (msg.is_user && lines.length && linesPresent(gtid, lines)) { dlog(`#${idx}`, 'my texts already in thread'); return; }
