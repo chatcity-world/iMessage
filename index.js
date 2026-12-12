@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.9';
+const ISM_VERSION = '3.31.10';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -823,7 +823,11 @@ async function storyContext(tid) {
 
 /** 문자 생성 호출: 프리셋 없이 (generateRaw). 사진을 직접 보여줘야 할 때만 기존 방식 */
 async function callTexts(tid, prompt, image) {
-    if (image) return await callQuiet(prompt, forceChIdFor(tid), image);
+    if (image) {
+        // 사진을 직접 보내는 옛 방식만 메인 프롬프트를 거침 → 그동안만 중복 방지로 비움
+        updateInjection(true);
+        try { return await callQuiet(prompt, forceChIdFor(tid), image); } finally { updateInjection(); }
+    }
     const raw = String(await callRaw(`${await storyContext(tid)}\n\n${prompt}`) || '');
     return raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
 }
@@ -1356,7 +1360,7 @@ async function runQueue() {
                 continue;
             }
             setTyping(job.tid, true);
-            updateInjection(true);
+            // (문자 생성은 이제 메인 프롬프트를 안 써서 메인 채팅용 문자 내용을 비우지 않음 — 비우면 그 사이 메인 답이 문자 내용을 못 봄)
             let items = [];
             try {
                 currentJobNoReply = !!(job.allowNoReply || job.allowUserLines);
@@ -4094,6 +4098,7 @@ jQuery(async () => {
     ev.on(T.GENERATION_STARTED, (type, opts, dryRun) => {
         if (dryRun || type === 'quiet') return;
         mainGenerating = true;
+        updateInjection(); // 메인 답 생성 직전에 최신 문자 내용으로
         // 메인 생성이 오류로 끝나 종료 이벤트가 안 오는 경우 대비
         clearTimeout(window.__ismGenGuard);
         window.__ismGenGuard = setTimeout(() => { mainGenerating = false; }, 180000);
