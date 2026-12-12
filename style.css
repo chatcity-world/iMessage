@@ -1984,3 +1984,9 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-settings .ism-main-badge { flex: 0 0 auto; font-size: 11px; font-weight: 600; line-height: 1; padding: 5px 8px; border-radius: 999px; background: #0A84FF; color: #fff; white-space: nowrap; }
 /* 사진 말풍선: 사진이 아직 안 불러와져도 자리(폭)를 잡아둠 — 폭 0이 돼서 사라지던 문제 (v3.31.12) */
 #ism-root .ism-bubble.ism-photo img { min-width: 160px; background: #e9e9eb; }
+
+/* 사진 플러그인 업데이트 안내 팝업 */
+.ism-plugup { text-align: left; }
+.ism-plugup h3 { margin: 0 0 8px; }
+.ism-plugup ol { margin: 6px 0; padding-left: 20px; }
+.ism-plugup-cmd { white-space: pre-wrap; word-break: break-all; user-select: all; -webkit-user-select: all; font-size: 12px; background: rgba(127,127,127,.15); padding: 10px; border-radius: 8px; margin: 6px 0; }

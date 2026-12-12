@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.31.13';
+const ISM_VERSION = '3.32.0';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1006,8 +1006,62 @@ async function checkPicPlugin() {
         const r = await fetch('/api/plugins/imessage-img/ping');
         const j = r.ok ? await r.json() : null;
         picPlugin = !!j?.ok;
-        dlog('pic plugin', picPlugin ? (j.version || 'ok') : `없음 (${r.status})`, '· 이미지 생성 확장', sdAvailable() ? '있음' : '없음');
+        dlog('pic plugin', picPlugin ? (j.version || 'ok') : `없음 (${r.status})`, '· 플러그인', j?.pluginVersion || '옛 버전', '· 이미지 생성 확장', sdAvailable() ? '있음' : '없음');
+        if (r.ok && j) notifyPluginUpdate(j.pluginVersion);
     } catch { picPlugin = false; }
+}
+
+/* ---------- 사진 플러그인 업데이트 알림 ---------- */
+const PLUGIN_LATEST = '1.2.5';
+const PLUGIN_RAW = 'https://raw.githubusercontent.com/chatcity-world/iMessage/main/server-plugin/imessage-img';
+const PLUGIN_UPDATE_CMD = `cd plugins/imessage-img && curl -fsSLO ${PLUGIN_RAW}/index.js && curl -fsSLO ${PLUGIN_RAW}/package.json`;
+let pluginNoticeShown = false;
+function verLess(a, b) {
+    const x = String(a || '0').split('.').map(Number), y = String(b).split('.').map(Number);
+    for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); }
+    return false;
+}
+function notifyPluginUpdate(have) {
+    if (pluginNoticeShown || !verLess(have, PLUGIN_LATEST)) return;
+    pluginNoticeShown = true;
+    window.toastr?.info?.(`사진 플러그인 새 버전(${PLUGIN_LATEST})이 있어요. 눌러서 상세보기`, 'iMessage', {
+        timeOut: 0, extendedTimeOut: 0, closeButton: true, tapToDismiss: true, onclick: showPluginUpdate,
+    });
+}
+async function copyText(t, el) {
+    try { await navigator.clipboard.writeText(t); return true; } catch { /* http 접속이면 막힘 */ }
+    try {
+        const ta = document.createElement('textarea'); ta.value = t; ta.style.cssText = 'position:fixed;opacity:0';
+        (el || document.body).appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
+        const ok = document.execCommand('copy'); ta.remove(); return ok;
+    } catch { return false; }
+}
+function showPluginUpdate() {
+    const html = `
+<div class="ism-plugup">
+  <h3>사진 플러그인 업데이트 (${PLUGIN_LATEST})</h3>
+  <p>확장 업데이트로는 플러그인이 같이 안 바뀌어서 한 번 직접 받아야 해요.</p>
+  <ol>
+    <li>실리태번 서버를 켠 컴퓨터에서 터미널을 열고 <b>SillyTavern 폴더</b>로 이동</li>
+    <li>아래 명령을 붙여넣고 실행</li>
+  </ol>
+  <pre class="ism-plugup-cmd">${esc(PLUGIN_UPDATE_CMD)}</pre>
+  <button type="button" class="menu_button ism-plugup-copy">명령 복사</button>
+  <ol start="3"><li>실리태번을 껐다 켜기 (재시작)</li></ol>
+</div>`;
+    const c = ctx();
+    if (typeof c.callGenericPopup === 'function') {
+        c.callGenericPopup(html, c.POPUP_TYPE?.TEXT ?? 1, '', { wide: false, allowVerticalScrolling: true });
+    } else {
+        window.prompt('SillyTavern 폴더에서 실행 후 재시작:', PLUGIN_UPDATE_CMD);
+        return;
+    }
+    setTimeout(() => {
+        $(document).off('click.ismplugup').on('click.ismplugup', '.ism-plugup-copy', async function () {
+            const ok = await copyText(PLUGIN_UPDATE_CMD, this.parentElement);
+            $(this).text(ok ? '복사됨' : '길게 눌러 직접 복사해 주세요');
+        });
+    }, 0);
 }
 
 /** 실리태번 이미지 생성 확장의 /sd 명령이 있는지 */
