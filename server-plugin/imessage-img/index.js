@@ -11,6 +11,7 @@ export const info = {
     description: 'Generates photos for the iMessage extension with Codex CLI image_gen (ChatGPT login, no API key).',
 };
 
+const PLUGIN_VERSION = '1.2.5'; // package.json 버전과 같이 올릴 것
 const HOME = os.homedir();
 const EXTRA_PATHS = [
     path.dirname(process.execPath),
@@ -134,7 +135,7 @@ export async function init(router) {
     router.get('/ping', async (_req, res) => {
         const r = await run(['--version'], { timeout: 15000 });
         const st = r.code === 0 ? await run(['login', 'status'], { timeout: 15000 }) : { out: '' };
-        res.json({ ok: r.code === 0, version: r.out.trim().slice(0, 80), login: st.out.trim().slice(0, 120) });
+        res.json({ ok: r.code === 0, version: r.out.trim().slice(0, 80), login: st.out.trim().slice(0, 120), pluginVersion: PLUGIN_VERSION });
     });
     router.post('/generate', async (req, res) => {
         const body = await readJson(req);
