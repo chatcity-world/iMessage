@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.32.0';
+const ISM_VERSION = '3.32.1';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -642,28 +642,66 @@ function threadPeople(tid) {
 function crossContext(tid) {
     const st = store();
     if (!st) return [];
-    const mine = new Set(threadPeople(tid));
-    const lines = [];
+    const mineList = threadPeople(tid);
+    const mine = new Set(mineList);
+    const lines = [];   // 지금 방 사람 모두가 아는 방 → 한 타임라인
     const sums = [];
+    const privates = []; // 일부만 아는 방 → 아는 사람별로 따로 묶음
     for (const [oid, th] of Object.entries(st.threads)) {
         if (oid === tid || !contactById(oid)) continue;
-        if (!threadPeople(oid).some(p => mine.has(p))) continue;
+        const theirs = threadPeople(oid);
+        const inBoth = theirs.filter(p => mine.has(p));
+        if (!inBoth.length) continue;
         const tc = contactById(oid);
-        const label = tc.type === 'group'
-            ? `group chat "${tc.name}" — only its members know this`
-            : `private chat between ${userName()} and ${tc.name} — ONLY ${tc.name} knows this, nobody else may mention or react to it`;
-        // 오래된 내용은 요약으로, 최근은 원문으로 (단톡처럼 많이 쌓인 방도 앞부분 사실을 잊지 않게)
-        if (th.summary) sums.push(`(${label}) earlier: ${th.summary}`);
-        for (const m of (th.messages || []).slice(-25)) lines.push({ t: String(m.time || ''), s: `(${label}) ${lineForPrompt(m, oid)}` });
+        const label = tc.type === 'group' ? `group chat "${tc.name}"` : `private chat between ${userName()} and ${tc.name}`;
+        const msgs = (th.messages || []).slice(-25);
+        if (inBoth.length === mineList.length) {
+            // 오래된 내용은 요약으로, 최근은 원문으로 (단톡처럼 많이 쌓인 방도 앞부분 사실을 잊지 않게)
+            if (th.summary) sums.push(`(${label}) earlier: ${th.summary}`);
+            for (const m of msgs) lines.push({ t: String(m.time || ''), s: `(${label}) ${lineForPrompt(m, oid)}` });
+        } else {
+            const who = inBoth.map(id => contactById(id)?.name).filter(Boolean);
+            const knows = who.length > 1 ? 'know' : 'knows';
+            const others = mineList.filter(id => !inBoth.includes(id)).map(id => contactById(id)?.name).filter(Boolean);
+            privates.push([
+                `[Only ${who.join(', ')} ${knows} this — ${label}. ${others.join(', ')} ${others.length > 1 ? "don't" : "doesn't"} know any of it. ${who.join(', ')} may bring it up only if they'd naturally share it.]`,
+                ...(th.summary ? [`earlier: ${th.summary}`] : []),
+                ...msgs.map(m => lineForPrompt(m, oid)),
+                `[end of what only ${who.join(', ')} ${knows}]`,
+            ].join('\n'));
+        }
     }
-    if (!lines.length && !sums.length) return [];
+    if (!lines.length && !sums.length && !privates.length) return [];
     lines.sort((a, b) => a.t.localeCompare(b.t));
-    return [
-        `Other chats on ${userName()}'s phone with the same people — these already happened, so keep every detail consistent (what someone has/ordered/said, where they are, plans). Each person only knows the chats they are in; never reveal ${userName()}'s other chats to someone who isn't in them:`,
-        ...(sums.length ? ['Summaries of older messages:', sums.join('\n'), 'Recent messages (oldest → newest):'] : []),
-        lines.slice(-60).map(x => x.s).join('\n'),
-        '',
-    ];
+    const out = [];
+    if (lines.length || sums.length) {
+        out.push(
+            `Other chats on ${userName()}'s phone that everyone here is in — these already happened, so keep every detail consistent (what someone has/ordered/said, where they are, plans):`,
+            ...(sums.length ? ['Summaries of older messages:', sums.join('\n'), 'Recent messages (oldest → newest):'] : []),
+            lines.slice(-60).map(x => x.s).join('\n'),
+            '',
+        );
+    }
+    if (privates.length) {
+        out.push(
+            'Private knowledge — keep these facts consistent, but only the named people know them:',
+            privates.join('\n\n'),
+            '',
+        );
+    }
+    return out;
+}
+
+/** 지금 방에 일부만 아는 다른 방이 있나 (맨 끝 확인 규칙용) */
+function hasPrivateCross(tid) {
+    const st = store();
+    if (!st) return false;
+    const mineList = threadPeople(tid);
+    return Object.entries(st.threads).some(([oid, th]) => {
+        if (oid === tid || !contactById(oid) || !(th.messages || []).length) return false;
+        const n = threadPeople(oid).filter(p => mineList.includes(p)).length;
+        return n > 0 && n < mineList.length;
+    });
 }
 
 /** 프롬프트용 시간 안내: 이 방 마지막 문자 시각 + 이야기 추정 시각 */
@@ -732,6 +770,7 @@ function buildQuietPrompt(tid, task) {
             '- Real group-chat flow: people react to each other, interrupt, double-text — not a round-robin.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now, output ONLY [NO_REPLY].'] : []),
             ...common,
+            ...(hasPrivateCross(tid) ? ["- Before writing, check: nobody mentions or hints at anything from a chat they aren't in (see 'Only … know this')."] : []),
             '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Remember: every bubble 2–10 words, one thought each.',
             ']',
         );
@@ -818,7 +857,7 @@ async function storyContext(tid) {
     } catch (e) { dlog('lorebook fail', String(e?.message || e).slice(0, 120)); }
     const story = (c.chat || []).filter(m => !m.is_system && m.mes).slice(-6)
         .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').trim().slice(-2500)}`).join('\n\n');
-    if (story) parts.push(`[Latest story (most recent last)]\n${story}`);
+    if (story) parts.push(`[Latest story (most recent last)]\nOnly the people present in a scene know what happened in it; anyone who wasn't there knows only what they were told or texted.\n${story}`);
     return parts.join('\n\n');
 }
 
