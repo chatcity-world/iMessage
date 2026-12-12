@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.33.4';
+const ISM_VERSION = '3.33.5';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1918,7 +1918,9 @@ async function checkPfps() {
                 try { const img = await refImage(p.avatar); if (img) desc = (await describeViaPlugin(img)).replace(/\s+/g, ' ').slice(0, 240); } catch (e) { dlog('pfp describe fail', String(e?.message || e).slice(0, 80)); }
             }
             st.pfpNews = (st.pfpNews || []).filter(x => x.id !== p.id);
-            st.pfpNews.push({ id: p.id, desc, removed: sig === 'none', at: Date.now() });
+            // 지금까지 방마다 문자 개수 → 이후 문자에서 프사 얘기가 나왔는지 확인용
+            const base = Object.fromEntries(Object.entries(st.threads || {}).map(([tid, th]) => [tid, (th.messages || []).length]));
+            st.pfpNews.push({ id: p.id, desc, removed: sig === 'none', at: Date.now(), base });
             st.pfpPending = true;
             changed = true;
             dlog('pfp changed', p.name, desc || (sig === 'none' ? '(지움)' : '(설명 없음)'));
@@ -1927,10 +1929,17 @@ async function checkPfps() {
         if (changed) { updateInjection(); setTimeout(() => maybeInitiate('pfp'), 3000); }
     } finally { pfpBusy = false; }
 }
-/** 최근(12시간) 프사 바뀐 소식 → 프롬프트 줄 */
-function pfpNews() {
+const PFP_TALK = /프사|프로필\s*사진|프로필\s*바꿨|profile\s*(pic|picture|photo)|\bpfp\b|display\s*pic/i;
+/** 바뀐 뒤 어느 방에서든 프사 얘기가 한 번 나왔나 */
+function pfpTalked(x) {
     const st = store();
-    const list = (st?.pfpNews || []).filter(x => Date.now() - x.at < 12 * 3600 * 1000);
+    if (!x.base) return true; // 예전 버전 기록은 이미 얘기 나온 걸로
+    return Object.entries(st?.threads || {}).some(([tid, th]) => (th.messages || []).slice(x.base[tid] || 0).some(m => PFP_TALK.test(`${m.text || ''} ${m.tr || ''}`)));
+}
+/** 최근(12시간) 프사 바뀐 소식 → 프롬프트 줄 (skipTalked: 이미 얘기 나온 건 뺌) */
+function pfpNews(skipTalked = false) {
+    const st = store();
+    const list = (st?.pfpNews || []).filter(x => Date.now() - x.at < 12 * 3600 * 1000 && !(skipTalked && pfpTalked(x)));
     return list.map(x => {
         const who = x.id === 'user' ? userName() : contactById(x.id)?.name;
         if (!who) return '';
@@ -1939,7 +1948,7 @@ function pfpNews() {
     }).filter(Boolean);
 }
 function pfpRule() {
-    const n = pfpNews();
+    const n = pfpNews(true);
     return n.length ? `Recent profile picture changes everyone can see: ${n.join('; ')}. Someone may notice and comment on it once if it fits who they are and their relationship (tease, compliment, ask about it; the person who changed it may show it off) — if it was already talked about in the texts, leave it.` : '';
 }
 
