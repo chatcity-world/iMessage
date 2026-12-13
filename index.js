@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.17';
+const ISM_VERSION = '3.34.18';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -419,6 +419,18 @@ function narrationOnly(mes) {
         .replace(/\d{1,2}\s*(시|:)\s*(\d{1,2}\s*분?)?\s*(까지|에\s*(만나|보자|봐)|쯤에|부터)/g, ' ');
 }
 
+/** 상태창 키-값의 시간: "시간":"17:22", 시간: 17:22, "time":"5:22 PM" 등 */
+function parseStatusTime(mes) {
+    const m = String(mes).match(/["'“]?(시간|시각|현재\s*시간|time|Time|TIME|clock)["'”]?\s*[:：=]\s*["'“]?\s*(\d{1,2}):(\d{2})\s*(a\.?m\.?|p\.?m\.?|오전|오후)?/);
+    if (!m) return null;
+    let h = +m[2];
+    const min = +m[3];
+    const ap = String(m[4] || '').toLowerCase().replace(/\./g, '');
+    if ((ap === 'pm' || ap === '오후') && h < 12) h += 12;
+    if ((ap === 'am' || ap === '오전') && h === 12) h = 0;
+    return h < 24 && min < 60 ? { h, min } : null;
+}
+
 /** 메인 채팅에서 가장 최근의 날짜/시간을 찾음 */
 function detectStoryTime() {
     const chat = ctx().chat || [];
@@ -427,7 +439,8 @@ function detectStoryTime() {
     for (let i = chat.length - 1; i >= 0 && i >= chat.length - depth; i--) {
         const mes = chat[i]?.mes;
         if (!mes || chat[i].is_system) continue;
-        if (!time) time = parseTime(narrationOnly(mes));
+        // 상태창(예: [[RP_STATUS]] {"시간":"17:22"})의 시간이 제일 정확 → 먼저. 따옴표 안이라 대사 제거에 지워지지 않게 따로 읽음
+        if (!time) time = parseStatusTime(mes) || parseTime(narrationOnly(mes));
         if (!date) date = parseDate(mes);
         if (!date?.y && date) {
             // 연도 없는 날짜면 더 이전 메시지에서 연도 찾기 계속
