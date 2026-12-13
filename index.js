@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.2';
+const ISM_VERSION = '3.34.3';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1674,6 +1674,7 @@ async function runQueue() {
             await persist();
             renderBadge();
             summaryPending.add(job.tid);
+            fillMissingTr(job.tid); // 모델이 " ||| 번역"을 빼먹은 말풍선은 따로 번역
             // 단톡 등에서 방금 문자한 사람 = 지금 폰 보는 중 → 그 사람과의 개인 대화에 내 문자가 답 없이 남아 있으면 답장하게
             if (contactById(job.tid)?.type === 'group') {
                 const active = [...new Set(items.filter(x => x.sender !== 'user').map(x => x.sender))];
@@ -1853,6 +1854,38 @@ async function translateUserMessage(tid, msg) {
     } catch (e) {
         dlog('translate fail', String(e?.message || e).slice(0, 120));
     }
+}
+
+/** 영어 출력인데 한국어 번역이 빠진 캐릭터 말풍선 → 한 번에 모아서 번역 */
+let trFilling = false;
+async function fillMissingTr(tid) {
+    if (settings().outputLang !== 'en' || trFilling) return;
+    const todo = threadMessages(tid).slice(-30).filter(m => m.sender !== 'user' && !m.tr && m.text && !HANGUL.test(m.text) && /[a-z]/i.test(m.text));
+    if (!todo.length) return;
+    trFilling = true;
+    try {
+        let n = 0;
+        while (mainBusy() && n++ < 120) await sleep(500);
+        const prompt = [
+            'Translate each text message into natural casual Korean texting (same meaning and length, nothing added, emoji kept in place, 반말/존댓말 as fits friends).',
+            'NEVER use the word 년 (이년, 미친년, 년아 etc.) — always replace it with something else like 야, 미친, 얘, 이 자식, 이 미친 것.',
+            ...todo.map((m, i) => `${i + 1}. ${m.text}`),
+            'Output ONLY lines in the form <number>. <Korean>, one per message, nothing else.',
+        ].join('\n');
+        const r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        let got = 0;
+        for (const line of r.split(/\n/)) {
+            const mm = line.match(/^\s*(\d+)[.):]\s*(.+)$/);
+            const m = mm && todo[Number(mm[1]) - 1];
+            if (!m || m.tr || !HANGUL.test(mm[2])) continue;
+            const live = threadMessages(tid).find(x => x.id === m.id);
+            if (live) { live.tr = mm[2].trim(); got++; }
+        }
+        dlog('tr fill', `${got}/${todo.length}`);
+        if (got) { rerender(); await persist(); }
+    } catch (e) {
+        dlog('tr fill fail', String(e?.message || e).slice(0, 120));
+    } finally { trFilling = false; }
 }
 
 function initiateTask(tid) {
@@ -2646,6 +2679,7 @@ function openThread(tid) {
     currentThread = tid;
     markRead(tid);
     setView('thread');
+    setTimeout(() => fillMissingTr(tid), 1500); // 번역 빠진 말풍선이 있으면 채움
 }
 
 function markRead(tid) {
