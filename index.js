@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.3';
+const ISM_VERSION = '3.34.4';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -593,6 +593,10 @@ function updateInjection(forceEmpty = false) {
                 const parts = [`## ${threadLabel(tid)}`];
                 if (t.summary) parts.push(`Earlier (summary): ${t.summary}`);
                 const recent = recentForMain(tid);
+                // 최근 문자 밖으로 밀려난 사진 5장은 따로 (무슨 사진이 오갔는지 메인도 알게)
+                const inRecent = new Set(recent.map(m => m.id));
+                const pics = threadMessages(tid).filter(m => (m.img || m.pic) && !inRecent.has(m.id)).slice(-5);
+                if (pics.length) parts.push(`Photos posted earlier in this chat:\n${pics.map(m => lineForPrompt(m, tid)).join('\n')}`);
                 if (recent.length) parts.push(recent.map(m => lineForPrompt(m, tid)).join('\n'));
                 return parts.join('\n');
             });
@@ -1737,7 +1741,8 @@ async function summarizeThread(tid, force = false) {
         '',
         `Write ONE updated summary in ${lang} that merges the existing summary (if any) with the new messages.`,
         'Keep: key facts, promises/plans (with dates/times), decisions, emotional turning points, relationship changes, and anything that could matter later in the story.',
-        'Drop small talk. Plain sentences, no bullet symbols, at most 6 sentences. Output ONLY the summary wrapped in <summary> and </summary>, nothing else.',
+        'Always keep what each person did, sent, made, bought or gave (photos: who sent one and what it showed — e.g. "the user sent a photo of the lunch they packed").',
+        'Drop small talk. Plain sentences, no bullet symbols, at most 8 sentences. Output ONLY the summary wrapped in <summary> and </summary>, nothing else.',
     ].filter(Boolean).join('\n');
 
     let out = '';
@@ -1754,7 +1759,7 @@ async function summarizeThread(tid, force = false) {
     if (!out) return false;
     // 생성 도중 대화가 바뀌었으면 버림
     if (store()?.threads?.[tid] !== th) return false;
-    th.summary = out.slice(0, 1500);
+    th.summary = out.slice(0, 2000);
     old.forEach(m => { m.s = 1; });
     await persist();
     return true;
