@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.13';
+const ISM_VERSION = '3.34.14';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -469,7 +469,9 @@ function nextStamp(tid, sender, hint = null) {
     if (hint) {
         // 모델이 알려준 '지금 이야기 속 시각' 우선. 날짜는 기존 기준 유지
         // 폰 시계는 하나: 모든 대화방(단톡·개인톡)을 통틀어 마지막 문자보다 과거로 못 감
-        const ref = last || t;
+        // 날짜 기준: 메인 이야기 날짜와 마지막 문자 날짜 중 더 늦은 쪽 (이야기가 다음 날로 넘어갔으면 그 날짜로)
+        const storyD = settings().timeMode === 'real' ? new Date() : detectStoryTime();
+        const ref = [last, storyD, t].filter(Boolean).sort((a, b) => b - a)[0];
         let c = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), hint.h, hint.min);
         if (last && c < last && last - c > 6 * 3600 * 1000) c = new Date(c.getTime() + 24 * 3600 * 1000); // 자정 넘김
         // 메인 이야기 시각보다 너무 앞서가면 모델이 혼자 시간을 건너뛴 것 → 무시
