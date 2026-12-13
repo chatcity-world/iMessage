@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.16';
+const ISM_VERSION = '3.34.17';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -377,8 +377,10 @@ function parseDate(text) {
 }
 
 function parseTime(text) {
-    let m = text.match(/(오전|오후|새벽|아침|낮|저녁|밤)\s*(\d{1,2})\s*(?:시|:)\s*(?:(\d{1,2})\s*분?)?/);
-    if (m) {
+    // 여러 형식 중 메시지에서 가장 먼저 나온 시간 (상태창 시간은 보통 맨 위에 있음)
+    const cands = [];
+    const add = (re, fn) => { const m = re.exec(text); if (m) { const r = fn(m); if (r && r.h < 24 && r.min < 60) cands.push({ at: m.index, ...r }); } };
+    add(/(오전|오후|새벽|아침|낮|저녁|밤)\s*(\d{1,2})\s*(?:시|:)\s*(?:(\d{1,2})\s*분?)?/, m => {
         let h = +m[2];
         const min = m[3] ? +m[3] : 0;
         const ap = m[1];
@@ -387,27 +389,25 @@ function parseTime(text) {
             if (ap === '밤' && h === 24) h = 0;
         }
         if (['오전', '새벽', '아침'].includes(ap) && h === 12) h = 0;
-        if (h < 24 && min < 60) return { h, min };
-    }
-    m = text.match(/\b(\d{1,2}):(\d{2})\s*(a\.?m\.?|p\.?m\.?)?/i);
-    if (m) {
+        return { h, min };
+    });
+    add(/\b(\d{1,2}):(\d{2})\s*(a\.?m\.?|p\.?m\.?)?/i, m => {
         let h = +m[1];
-        const min = +m[2];
         const ap = m[3]?.toLowerCase().replace(/\./g, '');
         if (ap === 'pm' && h < 12) h += 12;
         if (ap === 'am' && h === 12) h = 0;
-        if (h < 24 && min < 60) return { h, min };
-    }
-    m = text.match(/(\d{1,2})\s*시\s*(\d{1,2})\s*분/);
-    if (m && +m[1] < 24 && +m[2] < 60) return { h: +m[1], min: +m[2] };
-    m = text.match(/\b(\d{1,2})\s*(am|pm)\b/i);
-    if (m) {
+        return { h, min: +m[2] };
+    });
+    add(/(\d{1,2})\s*시\s*(\d{1,2})\s*분/, m => ({ h: +m[1], min: +m[2] }));
+    add(/\b(\d{1,2})\s*(am|pm)\b/i, m => {
         let h = +m[1];
         if (m[2].toLowerCase() === 'pm' && h < 12) h += 12;
         if (m[2].toLowerCase() === 'am' && h === 12) h = 0;
-        if (h < 24) return { h, min: 0 };
-    }
-    return null;
+        return { h, min: 0 };
+    });
+    if (!cands.length) return null;
+    cands.sort((x, y) => x.at - y.at);
+    return { h: cands[0].h, min: cands[0].min };
 }
 
 /** 대사·문자(따옴표/백틱) 안의 시간과 '~까지/~에 보자/until 12' 같은 약속 시간은 빼고 */
