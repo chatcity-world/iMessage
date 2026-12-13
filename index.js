@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.4';
+const ISM_VERSION = '3.34.5';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -32,7 +32,7 @@ const defaultSettings = {
     autoReply: true,
     replyDelay: 1500,
     injectToMain: true,
-    injectPerThread: 8,
+    injectPerThread: 20,
     summaryEnabled: true,
     summaryBatch: 10,
     injectDepth: 2,
@@ -71,7 +71,7 @@ const FIXED_SETTINGS = {
     autoReply: true,
     replyDelay: 1500,
     injectToMain: true,
-    injectPerThread: 8,
+    injectPerThread: 20,
     injectDepth: 2,
     summaryEnabled: true,
     summaryBatch: 10,
@@ -570,7 +570,7 @@ function threadLabel(tid) {
 
 /** 메인에 넣을 메시지: 요약 안 된 것 + 최근 N개 */
 function recentForMain(tid) {
-    const n = Math.max(1, +settings().injectPerThread || 8);
+    const n = Math.max(1, +settings().injectPerThread || 20);
     const msgs = threadMessages(tid);
     return msgs.filter((m, i) => i >= msgs.length - n || !m.s);
 }
@@ -1727,7 +1727,7 @@ async function summarizeThread(tid, force = false) {
     const th = store()?.threads?.[tid];
     const tc = contactById(tid);
     if (!th || !tc) return false;
-    const keep = Math.max(1, +s.injectPerThread || 8);
+    const keep = Math.max(1, +s.injectPerThread || 20);
     const msgs = th.messages;
     const old = msgs.slice(0, Math.max(0, msgs.length - keep)).filter(m => !m.s);
     if (!old.length || (!force && old.length < Math.max(2, +s.summaryBatch || 10))) return false;
