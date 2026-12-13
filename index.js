@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.15';
+const ISM_VERSION = '3.34.16';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -19,7 +19,7 @@ const DEFAULT_KEYWORDS = [
     '단체 채팅', '단체채팅', '단톡', '단체방', '그룹 채팅', '그룹채팅', 'group chat', 'groupchat',
     '휴대폰이 울렸', '핸드폰이 울렸', '폰이 울렸', '휴대폰이 진동', '핸드폰이 진동', '알림이 울렸',
     '문자했', '문자 보냈', '답장을 보냈', '답장했', '답문자', '답장이 떴', '답장이 왔', '답장이 도착', '알림이 떴', '알림이 왔', '화면에 떴',
-    'sent a text', 'sent you a text', 'texted', 'messaged', 'text message', 'sent a message', 'texting', 'phone buzzed', 'ding!', 'bzzt', '[photo attached', '진동이 울', '띠링', "'s reply", 'reply popped', 'reply appeared', 'reply came', 'reply arrived', 'new message', 'notification',
+    'sent a text', 'sent you a text', 'texted', 'messaged', 'text message', 'sent a message', 'texting', 'phone buzzed', '[photo attached', '진동이 울', "'s reply", 'reply popped', 'reply appeared', 'reply came', 'reply arrived', 'new message', 'notification',
 ].join(', ');
 
 const defaultSettings = {
