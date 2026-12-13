@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.12';
+const ISM_VERSION = '3.34.13';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2053,7 +2053,7 @@ async function maybeInitiate(reason) {
     if (autoBusy || !settings().enabled || !settings().autoFirst || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
     const st = store();
     if (!st) return;
-    const gap = reason === 'pfp' ? 0 : (reason === 'texting' ? 5 : 10) * 60 * 1000;
+    const gap = (reason === 'pfp' || reason === 'return') ? 0 : (reason === 'texting' ? 5 : 10) * 60 * 1000;
     // 한창 주고받는 중(1분 안에 내가 문자 보냄)엔 건너뜀 — 틈이 생기면 다시 체크
     if (reason === 'texting' && Date.now() - lastUserTextAt < 60 * 1000) return;
     if (Date.now() - (st.autoAt || 0) < gap) return;
@@ -2086,6 +2086,7 @@ async function maybeInitiate(reason) {
             `Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`,
             list,
             reason === 'texting' ? `${userName()} is on their phone texting right now.` : '',
+            reason === 'return' ? `${userName()} just picked up their phone again after a while of no texting. Time may have passed in the story since the last text — someone may text about what happened meanwhile (finished practice, got home, etc.), or nobody.` : '',
             reason === 'pfp' ? `${pfpRule()}\nWould anyone react to this by texting ${userName()} now? Pick only someone who realistically would care (close friend, crush, partner, sibling, the person who changed it showing it off). If nobody would, say NONE.` : '',
             `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone if it would be natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, keep a chat going, are bored, it has been a while). If nobody would, say NONE.`,
             'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.',
@@ -3706,6 +3707,9 @@ function openPhone(tid) {
     const ae = document.activeElement;
     if (ae && ae !== document.body && !$root[0].contains(ae) && /^(TEXTAREA|INPUT)$/.test(ae.tagName)) { try { ae.blur(); } catch { /* ignore */ } }
     phoneOpen = true;
+    // 한참(20분+) 조용하다가 앱을 열면 선톡 판단 한 번
+    const lr = store()?.lastRealAt;
+    if (lr && Date.now() - lr >= 20 * 60 * 1000 && Date.now() - lastMainAt >= 10 * 60 * 1000) setTimeout(() => maybeInitiate('return'), 3000);
     openedAt = Date.now();
     dlog('open phone');
     updateViewport();
