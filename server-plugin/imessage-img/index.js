@@ -11,16 +11,30 @@ export const info = {
     description: 'Generates photos for the iMessage extension with Codex CLI image_gen (ChatGPT login, no API key).',
 };
 
-const PLUGIN_VERSION = '1.2.5'; // package.json 버전과 같이 올릴 것
+const PLUGIN_VERSION = '1.2.6'; // package.json 버전과 같이 올릴 것
 const HOME = os.homedir();
 const EXTRA_PATHS = [
     path.dirname(process.execPath),
     '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin',
     path.join(HOME, '.npm-global', 'bin'), path.join(HOME, '.local', 'bin'),
     path.join(HOME, '.volta', 'bin'), path.join(HOME, '.bun', 'bin'),
+    ...(process.env.APPDATA ? [path.join(process.env.APPDATA, 'npm')] : []),
 ];
 const ENV = { ...process.env, PATH: [process.env.PATH || '', ...EXTRA_PATHS].filter(Boolean).join(path.delimiter) };
 const CODEX = process.env.CODEX_BIN || 'codex';
+const IS_WIN = process.platform === 'win32';
+/** 윈도우는 codex가 codex.cmd라 그냥은 실행이 안 됨 → npm 전역 폴더의 codex.js를 node로 직접 실행 */
+function codexCommand(args) {
+    if (IS_WIN && !process.env.CODEX_BIN) {
+        const roots = [process.env.APPDATA && path.join(process.env.APPDATA, 'npm', 'node_modules'), process.env.npm_config_prefix && path.join(process.env.npm_config_prefix, 'node_modules')].filter(Boolean);
+        for (const r of roots) {
+            const js = path.join(r, '@openai', 'codex', 'bin', 'codex.js');
+            if (fs.existsSync(js)) return { cmd: process.execPath, args: [js, ...args], shell: false };
+        }
+        return { cmd: 'codex.cmd', args, shell: true };
+    }
+    return { cmd: CODEX, args, shell: false };
+}
 
 function run(args, { cwd, timeout = 240000 } = {}) {
     return new Promise((resolve) => {
@@ -28,7 +42,8 @@ function run(args, { cwd, timeout = 240000 } = {}) {
         let done = false;
         let child;
         try {
-            child = spawn(CODEX, args, { cwd, env: ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+            const c = codexCommand(args);
+            child = spawn(c.cmd, c.args, { cwd, env: ENV, stdio: ['ignore', 'pipe', 'pipe'], shell: c.shell, windowsHide: true });
         } catch (e) { resolve({ code: -1, out: String(e?.message || e) }); return; }
         const t = setTimeout(() => { if (!done) { out += '\n[timeout]'; child.kill('SIGKILL'); } }, timeout);
         child.stdout.on('data', d => { out += d; if (out.length > 200000) out = out.slice(-100000); });
