@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.9';
+const ISM_VERSION = '3.34.10';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -472,12 +472,17 @@ function nextStamp(tid, sender, hint = null) {
         const ref = last || t;
         let c = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), hint.h, hint.min);
         if (last && c < last && last - c > 6 * 3600 * 1000) c = new Date(c.getTime() + 24 * 3600 * 1000); // 자정 넘김
-        // 메인 이야기 시각보다 30분 넘게 앞서가면 모델이 혼자 시간을 건너뛴 것 → 무시
+        // 메인 이야기 시각보다 너무 앞서가면 모델이 혼자 시간을 건너뛴 것 → 무시
+        // 허용 폭: 30분, 또는 앱이 실제로 조용했던 시간 중 더 긴 쪽 (한참 안 들어갔다 오면 그만큼 시간이 흘러도 됨)
         const story = settings().timeMode === 'real' ? new Date() : detectStoryTime();
         const cap = Math.max(story?.getTime() || 0, last?.getTime() || 0);
-        if (cap && c.getTime() > cap + 30 * 60 * 1000) dlog('time hint ignored', `${hint.h}:${String(hint.min).padStart(2, '0')}`);
+        const quiet = store()?.lastRealAt ? Date.now() - store().lastRealAt : 0;
+        const allow = Math.max(30 * 60 * 1000, quiet);
+        if (cap && c.getTime() > cap + allow) dlog('time hint ignored', `${hint.h}:${String(hint.min).padStart(2, '0')}`, `(조용 ${Math.round(quiet / 60000)}분)`);
         else t = c;
     }
+    const st0 = store();
+    if (st0) st0.lastRealAt = Date.now(); // 앱에 마지막으로 문자가 오간 실제 시각
     if (last && t <= last) {
         const msgs = tid ? threadMessages(tid) : [];
         const prev = msgs[msgs.length - 1];
