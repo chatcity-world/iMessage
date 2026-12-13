@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.14';
+const ISM_VERSION = '3.34.15';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -19,7 +19,7 @@ const DEFAULT_KEYWORDS = [
     '단체 채팅', '단체채팅', '단톡', '단체방', '그룹 채팅', '그룹채팅', 'group chat', 'groupchat',
     '휴대폰이 울렸', '핸드폰이 울렸', '폰이 울렸', '휴대폰이 진동', '핸드폰이 진동', '알림이 울렸',
     '문자했', '문자 보냈', '답장을 보냈', '답장했', '답문자', '답장이 떴', '답장이 왔', '답장이 도착', '알림이 떴', '알림이 왔', '화면에 떴',
-    'sent a text', 'sent you a text', 'texted', 'messaged', 'text message', 'sent a message', 'texting', 'phone buzzed', "'s reply", 'reply popped', 'reply appeared', 'reply came', 'reply arrived', 'new message', 'notification',
+    'sent a text', 'sent you a text', 'texted', 'messaged', 'text message', 'sent a message', 'texting', 'phone buzzed', 'ding!', 'bzzt', '[photo attached', '진동이 울', '띠링', "'s reply", 'reply popped', 'reply appeared', 'reply came', 'reply arrived', 'new message', 'notification',
 ].join(', ');
 
 const defaultSettings = {
@@ -2323,7 +2323,12 @@ async function checkMainChat(atIndex) {
     if (!hit && extractNamedLines(text, peopleContacts()).length >= 2) { hit = '(group lines)'; pos = 0; }
     // 내 메시지에서 백틱(`…`)으로 감싼 줄 = 내가 보낸 문자 (이 채팅의 표기 방식)
     if (!hit && msg.is_user && backtickLines(text).length) { hit = '(backtick)'; pos = text.indexOf('`'); }
-    if (!hit) { return; }
+    // 캐릭터 메시지: 줄 전체가 백틱인 줄이 2개 이상이면 문자 장면 (예: _Ding!_ 다음에 `…` 줄들)
+    if (!hit && !msg.is_user) {
+        const bt = String(text).split(/\n/).filter(l => /^\s*`[^`]+`\s*$/.test(l));
+        if (bt.length >= 2) { hit = '(backtick lines)'; pos = text.indexOf(bt[0].trim()); }
+    }
+    if (!hit) { dlog(`#${idx}`, 'no texting cue'); return; }
     dlog(`#${idx}`, msg.is_user ? 'user' : (msg.name || 'char'), 'hit:', hit);
 
     const st = store();
