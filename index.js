@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.6';
+const ISM_VERSION = '3.34.7';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -472,7 +472,11 @@ function nextStamp(tid, sender, hint = null) {
         const ref = last || t;
         let c = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), hint.h, hint.min);
         if (last && c < last && last - c > 6 * 3600 * 1000) c = new Date(c.getTime() + 24 * 3600 * 1000); // 자정 넘김
-        t = c;
+        // 메인 이야기 시각보다 30분 넘게 앞서가면 모델이 혼자 시간을 건너뛴 것 → 무시
+        const story = settings().timeMode === 'real' ? new Date() : detectStoryTime();
+        const cap = Math.max(story?.getTime() || 0, last?.getTime() || 0);
+        if (cap && c.getTime() > cap + 30 * 60 * 1000) dlog('time hint ignored', `${hint.h}:${String(hint.min).padStart(2, '0')}`);
+        else t = c;
     }
     if (last && t <= last) {
         const msgs = tid ? threadMessages(tid) : [];
@@ -1640,9 +1644,14 @@ async function runQueue() {
                 }
                 burstSender = items[i].sender;
                 const burstTime = toStamp(new Date(baseMs + accSec * 1000));
-                if (i > 0 && !isUser) {
+                // 실제 사람처럼: 첫 말풍선 전 2~5초 입력 중, 이후엔 글자 수에 따라 1.5~5초 (사람이 바뀌면 조금 더)
+                if (!isUser) {
                     setTyping(job.tid, true);
-                    await sleep(Math.min(2200, 500 + items[i].text.length * 35));
+                    const len = items[i].text.length;
+                    const wait = i === 0
+                        ? 2000 + Math.random() * 3000
+                        : Math.min(5000, 1500 + len * 40) + (items[i - 1]?.sender !== items[i].sender ? 1000 : 0);
+                    await sleep(wait);
                 }
                 // 캐릭터가 보낸 사진
                 const pk = items[i].text.match(/§P(\d+)§/);
