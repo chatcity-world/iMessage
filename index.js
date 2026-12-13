@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.7';
+const ISM_VERSION = '3.34.8';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2190,9 +2190,19 @@ const PRIVATE_RE = /private\s*(chat|thread|message|text|notification|dm|convo)|\
 const GROUP_RE = /단체\s*(채팅|톡|방|대화)|단톡|그룹\s*(채팅|톡|방)|group\s*(chat|text|thread|message)|groupchat|\bgc\b/gi;
 /** "이름: 내용" 줄마다 바로 앞에 나온 표시가 갠톡이면 → 그 사람 갠톡으로 */
 function splitPrivateLines(text, lines) {
+    // 표시는 서술에서만 찾음: 문자 내용·백틱·따옴표 대사 안의 "갠톡" 같은 말은 장면 전환이 아님 (위치는 그대로 유지)
+    const blank = m => ' '.repeat(m.length);
+    let scan = text.replace(/`[^`\n]*`|"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』/g, blank);
+    for (const l of lines) {
+        const t = String(l.text || '');
+        if (!t) continue;
+        let i = scan.indexOf(t);
+        if (i < 0) { const k = text.indexOf(t); if (k >= 0) i = k; }
+        if (i >= 0) scan = scan.slice(0, i) + blank(t) + scan.slice(i + t.length);
+    }
     const marks = [];
-    for (const m of text.matchAll(PRIVATE_RE)) marks.push({ at: m.index, priv: true });
-    for (const m of text.matchAll(GROUP_RE)) marks.push({ at: m.index, priv: false });
+    for (const m of scan.matchAll(PRIVATE_RE)) marks.push({ at: m.index, priv: true });
+    for (const m of scan.matchAll(GROUP_RE)) marks.push({ at: m.index, priv: false });
     const dm = new Map(), rest = [];
     let from = 0;
     for (const l of lines) {
