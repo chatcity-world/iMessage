@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.5';
+const ISM_VERSION = '3.34.6';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2177,6 +2177,29 @@ function extractNamedLines(text, members) {
 }
 
 /** 본문이 단톡 장면이면(“단톡/단체 채팅” 언급 또는 "이름: 내용" 줄이 2명 이상) 해당 단톡방 id. 없으면 만듦 */
+const PRIVATE_RE = /private\s*(chat|thread|message|text|notification|dm|convo)|\bdms?\b|direct\s*message|privately|personal\s*(chat|message|text)|one-on-one|갠톡|개인\s*(톡|메시지|메세지|채팅|대화|문자)|1\s*:\s*1|일대일/gi;
+const GROUP_RE = /단체\s*(채팅|톡|방|대화)|단톡|그룹\s*(채팅|톡|방)|group\s*(chat|text|thread|message)|groupchat|\bgc\b/gi;
+/** "이름: 내용" 줄마다 바로 앞에 나온 표시가 갠톡이면 → 그 사람 갠톡으로 */
+function splitPrivateLines(text, lines) {
+    const marks = [];
+    for (const m of text.matchAll(PRIVATE_RE)) marks.push({ at: m.index, priv: true });
+    for (const m of text.matchAll(GROUP_RE)) marks.push({ at: m.index, priv: false });
+    const dm = new Map(), rest = [];
+    let from = 0;
+    for (const l of lines) {
+        const key = String(l.text || '').slice(0, 24);
+        let at = key ? text.indexOf(key, from) : -1;
+        if (at < 0) at = key ? text.indexOf(key) : -1;
+        if (at >= 0) from = at + 1;
+        const last = at < 0 ? null : marks.filter(x => x.at < at).sort((a, b) => b.at - a.at)[0];
+        if (last?.priv && l.sender !== 'user' && contactById(l.sender)) {
+            if (!dm.has(l.sender)) dm.set(l.sender, []);
+            dm.get(l.sender).push(l);
+        } else rest.push(l);
+    }
+    return { dm, rest };
+}
+
 function detectGroupThread(text) {
     const people = peopleContacts();
     const groupish = /단체\s*(채팅|톡|방|대화)|단톡|그룹\s*(채팅|톡|방)|group\s*(chat|text|thread|message)|\b(the|our|their|a)\s+group\b|groupchat|\bgc\b/i.test(text);
@@ -2309,6 +2332,21 @@ async function checkMainChat(atIndex) {
         if (!lines.length && msg.is_user) {
             // 내 메시지에선 백틱(`…`)만 문자. 따옴표는 대사라서 안 씀
             lines = backtickLines(text).map(q => ({ sender: 'user', text: q }));
+        }
+        // 같은 메시지 안에서 "갠톡/private chat" 뒤에 나온 줄은 그 사람 갠톡으로 (단톡 얘기가 앞에 나왔어도)
+        if (lines.length && !msg.is_user) {
+            const { dm, rest } = splitPrivateLines(text, lines);
+            for (const [sid, ls] of dm) {
+                dlog(`#${idx}`, 'private ->', threadName(sid), ls.length);
+                generateTexts(sid,
+                    `The latest story message shows these texts from ${threadName(sid)} to ${userName()} in their private chat. ` +
+                    'Rewrite each numbered message as a phone text, keeping its meaning and the sender\'s voice (just clean it into texting form; do not add anything). ' +
+                    'Output exactly one line per number, in the same order, formatted as "<number>: <message>". Do not write names.\n' +
+                    ls.map((l, i) => `${i + 1}. ${l.text}`).join('\n'),
+                    { allowSkip: false, fixedLines: ls });
+            }
+            lines = rest;
+            if (dm.size && !lines.length) return;
         }
         dlog(`#${idx}`, 'group', g.name, 'lines:', lines.map(l => `${l.sender === 'user' ? 'me' : threadName(l.sender)}: ${l.text.slice(0, 30)}`));
         if (msg.is_user && lines.length && linesPresent(gtid, lines)) { dlog(`#${idx}`, 'my texts already in thread'); return; }
