@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.11';
+const ISM_VERSION = '3.34.12';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -473,13 +473,13 @@ function nextStamp(tid, sender, hint = null) {
         let c = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), hint.h, hint.min);
         if (last && c < last && last - c > 6 * 3600 * 1000) c = new Date(c.getTime() + 24 * 3600 * 1000); // 자정 넘김
         // 메인 이야기 시각보다 너무 앞서가면 모델이 혼자 시간을 건너뛴 것 → 무시
-        // 허용 폭: 30분, 또는 앱이 실제로 조용했던 시간 중 더 긴 쪽 (한참 안 들어갔다 오면 그만큼 시간이 흘러도 됨)
+        // 허용 폭: 30분, 또는 앱이 실제로 조용했던 시간 × 6 중 더 긴 쪽
         const story = settings().timeMode === 'real' ? new Date() : detectStoryTime();
         const cap = Math.max(story?.getTime() || 0, last?.getTime() || 0);
         // 최근 10분 안에 메인 채팅이 진행됐으면 이야기 시각은 메인이 알고 있으니 크게 건너뛰지 않음
         const mainActive = Date.now() - lastMainAt < 10 * 60 * 1000;
         const quiet = !mainActive && store()?.lastRealAt ? Date.now() - store().lastRealAt : 0;
-        const allow = Math.max(30 * 60 * 1000, quiet);
+        const allow = Math.max(30 * 60 * 1000, quiet * 6); // 쉰 시간 × 6 (10분 쉬면 1시간, 20분 쉬면 2시간)
         if (cap && c.getTime() > cap + allow) dlog('time hint ignored', `${hint.h}:${String(hint.min).padStart(2, '0')}`, `(조용 ${Math.round(quiet / 60000)}분)`);
         else t = c;
     }
