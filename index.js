@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.10';
+const ISM_VERSION = '3.34.11';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -476,7 +476,9 @@ function nextStamp(tid, sender, hint = null) {
         // 허용 폭: 30분, 또는 앱이 실제로 조용했던 시간 중 더 긴 쪽 (한참 안 들어갔다 오면 그만큼 시간이 흘러도 됨)
         const story = settings().timeMode === 'real' ? new Date() : detectStoryTime();
         const cap = Math.max(story?.getTime() || 0, last?.getTime() || 0);
-        const quiet = store()?.lastRealAt ? Date.now() - store().lastRealAt : 0;
+        // 최근 10분 안에 메인 채팅이 진행됐으면 이야기 시각은 메인이 알고 있으니 크게 건너뛰지 않음
+        const mainActive = Date.now() - lastMainAt < 10 * 60 * 1000;
+        const quiet = !mainActive && store()?.lastRealAt ? Date.now() - store().lastRealAt : 0;
         const allow = Math.max(30 * 60 * 1000, quiet);
         if (cap && c.getTime() > cap + allow) dlog('time hint ignored', `${hint.h}:${String(hint.min).padStart(2, '0')}`, `(조용 ${Math.round(quiet / 60000)}분)`);
         else t = c;
@@ -1963,6 +1965,7 @@ let autoBusy = false;
 
 /* ---------- 프사 바뀜 감지 ---------- */
 let pfpBusy = false;
+let lastMainAt = 0; // 메인 채팅이 마지막으로 진행된 실제 시각
 async function pfpSig(url) {
     if (!hasRealAvatar(url)) return 'none';
     if (/^data:/.test(url)) return 'd' + url.length + url.slice(-24);
@@ -4535,10 +4538,10 @@ jQuery(async () => {
         setTimeout(() => scanNpcs(), 4000);
     });
     if (T.GENERATION_STOPPED) ev.on(T.GENERATION_STOPPED, () => { mainGenerating = false; });
-    ev.on(T.MESSAGE_RECEIVED, scheduleDetect);
+    ev.on(T.MESSAGE_RECEIVED, () => { lastMainAt = Date.now(); scheduleDetect(); });
     if (T.CHARACTER_MESSAGE_RENDERED) ev.on(T.CHARACTER_MESSAGE_RENDERED, scheduleDetect);
     if (T.MESSAGE_SWIPED) ev.on(T.MESSAGE_SWIPED, () => setTimeout(scheduleDetect, 500));
-    ev.on(T.MESSAGE_SENT, () => { if (settings().detectUserMessages) scheduleDetect(); });
+    ev.on(T.MESSAGE_SENT, () => { lastMainAt = Date.now(); if (settings().detectUserMessages) scheduleDetect(); });
     if (T.GROUP_UPDATED) ev.on(T.GROUP_UPDATED, () => rerender());
 
     document.addEventListener('visibilitychange', () => {
