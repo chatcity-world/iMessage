@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.8';
+const ISM_VERSION = '3.34.9';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1233,6 +1233,8 @@ async function picRefs(tid, senderId, desc) {
         for (const o of groupMembers(tc)) if (o.id !== senderId && o.name) pool.push({ name: o.name, src: faceOf(o.id, o.avatar) });
     } else if (tc && tc.id !== senderId) pool.push({ name: tc.name, src: faceOf(tc.id, tc.avatar) });
     pool.push({ name: un, src: faceOf('user', userAvatarUrl()) });
+    // 이 대화방에 없는 사람도 사진에 나올 수 있음 (갠톡에서 "미아랑 찍은 사진" 등) → 등록된 모든 인물
+    for (const o of visibleContacts()) if (o.name && !pool.some(pp => pp.name === o.name)) pool.push({ name: o.name, src: faceOf(o.id, o.avatar) });
     const raw = String(desc || '');
     const who = raw.match(/^\s*([^|]{1,120})\|/);
     let people;
@@ -1255,6 +1257,7 @@ async function picRefs(tid, senderId, desc) {
         const data = await refImage(pp.src);
         if (data) out.push({ name: pp.name, data });
     }
+    dlog('pic refs', who ? who[1].trim() : '(no WHO)', '→', out.map(o => o.name).join(', ') || '없음');
     return out;
 }
 
