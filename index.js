@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.18';
+const ISM_VERSION = '3.34.19';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1106,13 +1106,13 @@ async function checkPicPlugin() {
         const r = await fetch('/api/plugins/imessage-img/ping');
         const j = r.ok ? await r.json() : null;
         picPlugin = !!j?.ok;
-        dlog('pic plugin', picPlugin ? (j.version || 'ok') : `없음 (${r.status})`, '· 플러그인', j?.pluginVersion || '옛 버전', '· 이미지 생성 확장', sdAvailable() ? '있음' : '없음');
+        dlog('pic plugin', picPlugin ? `${j.version || 'ok'}${j.login ? ' · 로그인: ' + String(j.login).slice(0, 60) : ''}` : (r.ok && j ? `Codex 실행 실패: ${String(j.version || j.error || '').slice(0, 160)}` : `없음 (${r.status})`), '· 플러그인', j?.pluginVersion || '옛 버전', '· 이미지 생성 확장', sdAvailable() ? '있음' : '없음');
         if (r.ok && j) notifyPluginUpdate(j.pluginVersion);
     } catch { picPlugin = false; }
 }
 
 /* ---------- 사진 플러그인 업데이트 알림 ---------- */
-const PLUGIN_LATEST = '1.2.5';
+const PLUGIN_LATEST = '1.2.6';
 const PLUGIN_RAW = 'https://raw.githubusercontent.com/chatcity-world/iMessage/main/server-plugin/imessage-img';
 const PLUGIN_UPDATE_CMD = `cd plugins/imessage-img && curl -fsSLO ${PLUGIN_RAW}/index.js && curl -fsSLO ${PLUGIN_RAW}/package.json`;
 let pluginNoticeShown = false;
