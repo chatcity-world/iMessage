@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.19';
+const ISM_VERSION = '3.34.20';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3749,13 +3749,37 @@ function openPhone(tid) {
     if (tid && contactById(tid)) openThread(tid);
     else if (resume) openThread(resume);
     else setView('list');
+    fitRootToViewport();
     setTimeout(() => {
+        fitRootToViewport();
         const ph = $root.find('.ism-phone')[0];
         const r = ph?.getBoundingClientRect();
         const cs = getComputedStyle($root[0]);
         dlog('opened state', { open: phoneOpen, d: cs.display, v: cs.visibility, pe: cs.pointerEvents, y: Math.round(r?.top), h: Math.round(r?.height), vvH: Math.round(visualViewport?.height || 0), vvT: Math.round(visualViewport?.offsetTop || 0) });
     }, 400);
 }
+
+/** 테마가 <html>에 transform·zoom 등을 걸면 고정 화면이 화면 전체가 아니라 엉뚱한 상자 기준이 됨
+ *  → 실제 위치를 재서 어긋났을 때만 화면 전체에 맞게 보정 (정상인 테마에선 아무것도 안 함) */
+function fitRootToViewport() {
+    const el = $root?.[0];
+    if (!el) return;
+    el.style.top = el.style.left = el.style.width = el.style.height = el.style.bottom = el.style.right = '';
+    const r = el.getBoundingClientRect();
+    const W = window.innerWidth, H = window.innerHeight;
+    if (Math.abs(r.top) <= 2 && Math.abs(r.left) <= 2 && Math.abs(r.width - W) <= 2 && Math.abs(r.height - H) <= 2) return;
+    const k = el.offsetWidth ? r.width / el.offsetWidth : 1; // zoom 배율
+    const cs = getComputedStyle(el);
+    const top0 = parseFloat(cs.top) || 0, left0 = parseFloat(cs.left) || 0;
+    el.style.right = el.style.bottom = 'auto';
+    el.style.top = `${top0 - r.top / k}px`;
+    el.style.left = `${left0 - r.left / k}px`;
+    el.style.width = `${W / k}px`;
+    el.style.height = `${H / k}px`;
+    const r2 = el.getBoundingClientRect();
+    dlog('root fit', { was: [Math.round(r.top), Math.round(r.left), Math.round(r.width), Math.round(r.height)], now: [Math.round(r2.top), Math.round(r2.left), Math.round(r2.width), Math.round(r2.height)], W, H, k: +k.toFixed(2) });
+}
+window.addEventListener('resize', () => { if (phoneOpen) fitRootToViewport(); });
 
 const FOREIGN_BARS = '#slk-mobile-footer';
 function hideForeignBars(hide) {
