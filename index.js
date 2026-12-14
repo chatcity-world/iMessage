@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.34';
+const ISM_VERSION = '3.34.35';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1209,9 +1209,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, autoInitiated = false } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null } = {}) {
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, autoInitiated, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -1740,8 +1740,6 @@ async function runQueue() {
         while (queue.length) {
             const job = queue.shift();
             await waitMainIdle();
-            // 이미 보낸 문자에 대한 답장/스토리 문자에는 적용하지 않음.
-            if (job.autoInitiated && waitForUserTyping(job.tid)) continue;
             const groupJob = contactById(job.tid)?.type === 'group';
             const initialMembers = groupJob ? new Set(threadPeople(job.tid)) : null;
             if (groupJob && !initialMembers.size) continue;
@@ -1772,7 +1770,6 @@ async function runQueue() {
                     try { await ensureVoices(job.tid); } catch { /* ignore */ }
                     try { await ensureRelations(job.tid); } catch { /* ignore */ }
                 }
-                if (job.autoInitiated && waitForUserTyping(job.tid)) { setTyping(job.tid, false); continue; }
                 let prompt = buildQuietPrompt(job.tid, job.task);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
@@ -2335,7 +2332,7 @@ async function maybeInitiate(reason) {
     if (Date.now() - (st.autoAt || 0) < gap) return;
     if (reason === 'texting' && Math.random() < 0.5) return; // 너무 자주 안 오게
     // 지금 보고 있는 방도 후보 (단톡은 내가 조용해도 멤버끼리 이어서 떠듦)
-    const cands = [...visibleContacts(), ...groupThreads().filter(g => groupMembers(g).length)].filter(c => !waitForUserTyping(c.id));
+    const cands = [...visibleContacts(), ...groupThreads().filter(g => groupMembers(g).length)];
     const openTid = phoneOpen && view === 'thread' ? currentThread : null;
     if (!cands.length) return;
     autoBusy = true;
@@ -2348,7 +2345,8 @@ async function maybeInitiate(reason) {
         const activityAt = Math.max(st.lastRealAt || 0, lastMainAt || 0);
         const list = cands.map(c => {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
-            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? (isUserTyping(c.id) ? '; the user is typing; members may keep chatting but cannot see the draft' : '; the members can keep chatting among themselves even if ' + userName() + ' is quiet') : ''}` : ''}`;
+            const typing = userTypingContext(c.id);
+            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? '; members may keep chatting' : ''}` : ''}${typing ? ' — ' + typing + ' May naturally react to typing behavior, never draft content.' : ''}`;
         }).join('\n');
         // 토큰 절약: 메인 대화 전체 대신 최근 스토리 몇 개 + 최근 문자만 짧게 보냄 (실제 선톡 문자는 전체 맥락으로 씀)
         const story = (ctx().chat || []).filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
@@ -2386,16 +2384,15 @@ async function maybeInitiate(reason) {
         if (!c) { await persist(); return; }
         await persist();
         if (store() !== st || (idle && (document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || Math.max(st.lastRealAt || 0, lastMainAt || 0) > activityAt))) return;
-        if (waitForUserTyping(c.id)) return; // 판단 도중 입력을 시작했으면 새 선톡 생성 생략
         const task = c.id === openTid
             ? (c.type === 'group'
-                ? `${userName()} ${isUserTyping(c.id) ? 'is currently typing in the group chat; nobody can see the unsent text' : 'has gone quiet in the group chat'}. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
-                : `${userName()} hasn't replied for a bit. ${c.name} sends a follow-up text on their own only if they have something NEW to say (add something, or bring up something new — not repeating anything already said or agreed). If not, output ONLY [NO_REPLY].`)
+                ? `${userTypingContext(c.id) || `${userName()} has gone quiet in the group chat.`} The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
+                : `${userTypingContext(c.id) || `${userName()} hasn't replied for a bit.`} ${c.name} sends a follow-up text on their own only if they have something NEW to say (add something, or bring up something new — not repeating anything already said or agreed). If not, output ONLY [NO_REPLY].`)
             : initiateTask(c.id);
         const task2 = reason === 'pfp' ? `${c.type === 'group' ? 'Someone in the group' : c.name} texts because of the profile picture change (see "Recent profile picture changes"). Write that.` : task;
         generateTexts(c.id,
             task2 + (elapsed ? ` ${elapsed} Use this elapsed-time context for the current [TIME] and decide naturally.` : '') + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
-            { notify: true, allowNoReply: true, autoInitiated: true });
+            { notify: true, allowNoReply: true });
     } catch (e) {
         dlog('auto error', String(e?.message || e).slice(0, 120));
         noteApiError(e);
@@ -2923,34 +2920,72 @@ let swallowClicksUntil = 0;
 let threadAtBottom = true, pinBottomUntil = 0; // 대화방 안에서 앱을 닫았으면 다시 열 때 그 방으로
 let currentThread = null;
 let typingThread = null;
-// 내 입력 중 상태는 메모리에만 유지. 미전송 초안은 프롬프트에 넣지 않음.
+// 미전송 초안의 내용은 사용하지 않고 입력 행동만 메모리에 잠깐 기록.
 const USER_TYPING_TTL = 6000;
-let userTypingTid = null, userTypingAt = 0;
-function clearUserTyping() {
-    userTypingTid = null;
-    userTypingAt = 0;
+const USER_TYPING_MEMORY = 120000;
+const USER_TYPING_LONG = 15000;
+let userTyping = null;
+function clearUserTyping() { userTyping = null; }
+function typingInRoom(tid) {
+    return !!tid && phoneOpen && view === 'thread' && currentThread === tid && document.visibilityState === 'visible';
 }
-function noteUserTyping(tid, hasText, at = Date.now()) {
-    if (!tid || !hasText || !phoneOpen || view !== 'thread' || currentThread !== tid || document.visibilityState !== 'visible') {
-        clearUserTyping();
-        return;
+function typingIsActive(state, at) {
+    return !!state?.active && at - state.lastAt < USER_TYPING_TTL;
+}
+function typingWasLong(state, at) {
+    return !!state && (state.long || (Math.min(at, state.lastAt + (state.active ? USER_TYPING_TTL : 0)) - state.startAt >= USER_TYPING_LONG));
+}
+function noteUserTyping(tid, beforeLength, afterLength, at = Date.now()) {
+    if (!typingInRoom(tid)) { clearUserTyping(); return; }
+    const delta = afterLength - beforeLength;
+    if (!userTyping || userTyping.tid !== tid || at - userTyping.lastAt >= USER_TYPING_MEMORY || userTyping.sent) {
+        userTyping = { tid, lastAt: at, startAt: at, active: false, starts: 0, erasures: 0, deleted: 0, counted: false, long: false, sent: false };
     }
-    userTypingTid = tid;
-    userTypingAt = at;
+    const t = userTyping;
+    t.long = typingWasLong(t, at);
+    if (afterLength > 0 && !typingIsActive(t, at)) { t.starts++; t.startAt = at; }
+    if (delta < 0) {
+        t.deleted += -delta;
+        // 연속 백스페이스는 한 번의 삭제 행동으로 묶고, 짧은 오타 수정은 제외.
+        if (!t.counted && (afterLength === 0 || t.deleted >= 3)) { t.erasures++; t.counted = true; }
+    } else if (delta > 0) {
+        t.deleted = 0;
+        t.counted = false;
+    }
+    t.active = afterLength > 0;
+    t.lastAt = at;
 }
-function isUserTyping(tid, at = Date.now()) {
-    return !!tid && userTypingTid === tid && phoneOpen && view === 'thread'
-        && currentThread === tid && document.visibilityState === 'visible'
-        && at - userTypingAt < USER_TYPING_TTL;
+function stopUserTyping(at = Date.now()) {
+    if (!userTyping) return;
+    userTyping.long = typingWasLong(userTyping, at);
+    userTyping.active = false;
 }
-function waitForUserTyping(tid) {
-    return isUserTyping(tid) && contactById(tid)?.type !== 'group';
+function finishUserTyping(tid, at = Date.now()) {
+    if (!userTyping || userTyping.tid !== tid || at - userTyping.lastAt >= USER_TYPING_MEMORY) return;
+    stopUserTyping(at);
+    if (userTyping.erasures >= 2 || userTyping.starts >= 2 || userTyping.long) userTyping.sent = true;
+    else clearUserTyping();
+}
+function userTypingContext(tid, at = Date.now()) {
+    const t = userTyping;
+    if (!typingInRoom(tid) || !t || t.tid !== tid || at - t.lastAt >= USER_TYPING_MEMORY) return '';
+    const active = typingIsActive(t, at);
+    const repeated = t.erasures >= 2;
+    const restarted = t.starts >= 2;
+    const long = typingWasLong(t, at);
+    if (!active && !repeated && !restarted && !long) return '';
+    const parts = [];
+    if (repeated) parts.push('repeatedly typed and erased their draft');
+    else if (restarted) parts.push('repeatedly started and stopped typing');
+    if (long) parts.push('spent a long time typing');
+    if (active) parts.push('is typing now');
+    else if (t.sent) parts.push('has since sent a message');
+    else parts.push('stopped without sending');
+    return 'The user ' + parts.join('; ') + '.';
 }
 function userTypingRule(tid) {
-    if (!isUserTyping(tid)) return '';
-    return contactById(tid)?.type === 'group'
-        ? '- The user is typing in this group right now. Members may keep chatting with each other, but cannot see or react to the unsent text.'
-        : '- The user is typing in this chat right now. Wait for their next text instead of unnecessary follow-ups; answer already sent messages if appropriate. Never guess or react to the unsent text.';
+    const state = userTypingContext(tid);
+    return state ? '- ' + state + ' Notice only typing behavior, not unsent content. React naturally if it fits the character and relationship (e.g. curiosity or teasing), or ignore it. Do not force or repeat a reaction; continue normal conversation.' : '';
 }
 
 let composeSel = [];
@@ -3455,11 +3490,14 @@ function bindUI() {
         $ta[0].style.height = Math.min(110, $ta[0].scrollHeight) + 'px';
         $root.find('.ism-field').toggleClass('has-text', !!$ta.val().trim());
     };
-    const send = () => { const v = $ta.val(); clearUserTyping(); $ta.val(''); if (currentThread) delete drafts[currentThread]; resize(); if (currentThread) sendUserText(currentThread, v); };
+    const send = () => { const v = $ta.val(); if (String(v || '').trim()) finishUserTyping(currentThread); else stopUserTyping(); $ta.val(''); if (currentThread) delete drafts[currentThread]; resize(); if (currentThread) sendUserText(currentThread, v); };
     $ta.on('input', e => {
-        if (currentThread && view === 'thread') drafts[currentThread] = $ta.val();
-        // 방을 열 때 복원한 초안의 synthetic input은 실제 타이핑이 아님.
-        if (e.originalEvent?.isTrusted) noteUserTyping(currentThread, !!String($ta.val() || '').trim());
+        const value = String($ta.val() || '');
+        // 초안 본문은 기존 UI 보관용으로만 사용. 입력 감지에는 길이 변화만 전달.
+        if (e.originalEvent?.isTrusted && currentThread && view === 'thread') {
+            noteUserTyping(currentThread, String(drafts[currentThread] || '').trim().length, value.trim().length);
+        }
+        if (currentThread && view === 'thread') drafts[currentThread] = value;
         resize();
     });
     const refreshCaret = () => {
@@ -3485,7 +3523,7 @@ function bindUI() {
     window.visualViewport?.addEventListener('resize', () => setTimeout(refreshCaret, 120));
     $root.on('pointerdown', '.ism-inputbar', (e) => dlog('tap inputbar', e.target.tagName + '.' + String(e.target.className).slice(0, 20)));
     document.addEventListener('focusin', (e) => { if (phoneOpen && !$root[0].contains(e.target)) dlog('focus went outside app', e.target.id || e.target.tagName); }, true);
-    $ta.on('blur', () => { clearUserTyping(); $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
+    $ta.on('blur', () => { stopUserTyping(); $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
     $ta.on('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
     });
