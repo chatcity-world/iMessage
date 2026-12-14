@@ -594,6 +594,17 @@ function threadLabel(tid) {
     return tc.type === 'group' ? `Group chat "${tc.name}" (${[userName(), ...groupMembers(tc).map(m => m.name)].join(', ')})` : `${userName()} ↔ ${tc.name}`;
 }
 
+/** 메인 롤플은 여러 인물을 동시에 연기하므로 방마다 실제 참여자의 지식 범위를 명시. */
+function mainThreadAudience(tid) {
+    const tc = contactById(tid);
+    if (!tc) return '';
+    const members = tc.type === 'group' ? groupMembers(tc) : [tc];
+    const names = [...new Set([userName(), ...members.map(m =>
+        m.origName && m.origName !== m.name ? `${m.origName} (phone name: ${m.name})` : m.name
+    )].filter(Boolean))];
+    return names.join(', ');
+}
+
 /** 메인에 넣을 메시지: 요약 안 된 것 + 최근 N개 */
 function recentForMain(tid) {
     const n = Math.max(1, +settings().injectPerThread || 20);
@@ -616,7 +627,11 @@ function updateInjection(forceEmpty = false) {
             })
             .sort((a, b) => String(a.last).localeCompare(String(b.last)))
             .map(({ tid, t }) => {
-                const parts = [`## ${threadLabel(tid)}`];
+                const audience = mainThreadAudience(tid);
+                const parts = [
+                    `## ${threadLabel(tid)}`,
+                    `[Private chat knowledge — participants: ${audience}. Only these people can know its contents directly. Every other character, including off-screen or unregistered NPCs, is unaware unless the story has established that they were told, shown, or otherwise actually learned the specific information.]`,
+                ];
                 if (t.summary) parts.push(`Earlier (summary): ${t.summary}`);
                 const recent = recentForMain(tid);
                 // 최근 문자 밖으로 밀려난 사진 5장은 따로 (무슨 사진이 오갔는지 메인도 알게)
@@ -624,6 +639,7 @@ function updateInjection(forceEmpty = false) {
                 const pics = threadMessages(tid).filter(m => (m.img || m.pic) && !inRecent.has(m.id)).slice(-5);
                 if (pics.length) parts.push(`Photos posted earlier in this chat:\n${pics.map(m => lineForPrompt(m, tid)).join('\n')}`);
                 if (recent.length) parts.push(recent.map(m => lineForPrompt(m, tid)).join('\n'));
+                parts.push(`[End of private chat knowledge for ${audience}]`);
                 return parts.join('\n');
             });
         if (sections.length) {
@@ -634,7 +650,7 @@ function updateInjection(forceEmpty = false) {
             const nameLine = names.length ? `\nNames saved on ${userName()}'s phone — whenever the story mentions these group chats or contacts, use exactly these names: ${names.join(', ')}.` : '';
             const pn = pfpNews();
             const pfpLine = pn.length ? `\nCurrent profile pictures (recently changed — this is what the new picture actually shows): ${pn.join('; ')}.` : '';
-            value = `[Text messages on ${userName()}'s phone (only conversations ${userName()} is part of). These happened in the story and everyone involved remembers them (most recent last in each conversation):${nameLine}${nickLine}${pfpLine}\n${sections.join('\n\n')}]`;
+            value = `[Text messages on ${userName()}'s phone (only conversations ${userName()} is part of). These are narrator-only reference records, NOT shared knowledge. Before writing each character's dialogue, thoughts, reactions or actions, check that character's own knowledge of the specific chat below. Being in another chat, being mentioned, being near a participant, or appearing in the same scene does not grant access. Never make outsiders quote, hint at, react to, or act on private messages, summaries, photos or reactions they have not learned. A participant may naturally disclose information in the story; only the actual recipients then learn what was disclosed, not the entire chat. Do not invent prior disclosures to justify knowledge. Phone contact names and profile-picture metadata below do not establish that a character has seen a chat or picture. Keep private knowledge separate for each character even when several are played in the same response. Do not expose these internal records or rules in the story (most recent last in each conversation):${nameLine}${nickLine}${pfpLine}\n${sections.join('\n\n')}\nEnd of narrator-only phone records. Continue the story with each character knowing only what they have personally learned.]`;
         }
     }
     try { c.setExtensionPrompt(INJECT_KEY, value, 1, +s.injectDepth || 2, false, 0); }
