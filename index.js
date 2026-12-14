@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.31';
+const ISM_VERSION = '3.34.33';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2293,6 +2293,20 @@ function storyTick() {
     if (st.autoTick >= 4) setTimeout(() => maybeInitiate('story'), 9000);
 }
 
+// 유휴 선톡: 기존 30초 타이머만 사용. 실제 문자/메인 진행과 기존 선톡 판단 모두 기준으로 10분 제한.
+const IDLE_AUTO_GAP = 10 * 60 * 1000;
+function idleAutoReady(st, at = Date.now()) {
+    return !!st?.lastRealAt && document.visibilityState === 'visible'
+        && at - Math.max(st.lastRealAt, lastMainAt || 0, st.autoAt || 0) >= IDLE_AUTO_GAP;
+}
+function idleAutoTime(st, at = Date.now()) {
+    // 마지막 메인 진행 이후의 공백만 계산해 이미 진행된 스토리 시간을 중복 가산하지 않음.
+    const minutes = Math.max(0, Math.floor((at - Math.max(st.lastRealAt, lastMainAt || 0)) * 6 / 60000));
+    const base = displayNow();
+    const estimate = new Date(base.getTime() + minutes * 60000);
+    return `About ${minutes} in-story minutes may have elapsed since ${fmtForPrompt(base)} (estimated now ${fmtForPrompt(estimate)}). This is a plausible time advance, not a fixed event: reassess whether earlier activities have ended; do not assume they are still happening or invent completed events without context.`;
+}
+
 let pfpTick = 0;
 setInterval(() => {
     if (store()?.pfpPending) {
@@ -2300,14 +2314,18 @@ setInterval(() => {
         else { maybeInitiate('pfp'); return; }
     }
     if (++pfpTick % 4 === 0) checkPfps(); // 2분마다 프사 확인
-    if (phoneOpen && Date.now() - lastUserTextAt < 15 * 60 * 1000) maybeInitiate('texting');
+    if (idleAutoReady(store())) maybeInitiate('idle');
+    else if (phoneOpen && Date.now() - lastUserTextAt < 15 * 60 * 1000) maybeInitiate('texting');
 }, 30 * 1000);
 
 async function maybeInitiate(reason) {
     if (autoBusy || !settings().enabled || !settings().autoFirst || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
     const st = store();
     if (!st) return;
-    const gap = (reason === 'pfp' || reason === 'return') ? 0 : (reason === 'texting' ? 5 : 10) * 60 * 1000;
+    if (document.visibilityState !== 'visible') return;
+    const idle = reason === 'idle' || reason === 'return';
+    if (idle && (!idleAutoReady(st) || summarizing || trFilling || pendingTranslations || npcScanning || pfpBusy)) return;
+    const gap = reason === 'pfp' ? 0 : (reason === 'texting' ? 5 : 10) * 60 * 1000;
     // 한창 주고받는 중(1분 안에 내가 문자 보냄)엔 건너뜀 — 틈이 생기면 다시 체크
     if (reason === 'texting' && Date.now() - lastUserTextAt < 60 * 1000) return;
     if (Date.now() - (st.autoAt || 0) < gap) return;
@@ -2322,17 +2340,27 @@ async function maybeInitiate(reason) {
     st.autoTick = 0;
     try {
         const now = storyNow();
+        const elapsed = idle ? idleAutoTime(st, st.autoAt) : '';
+        const activityAt = Math.max(st.lastRealAt || 0, lastMainAt || 0);
         const list = cands.map(c => {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
             return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? '; the members can keep chatting among themselves even if ' + userName() + ' is quiet' : ''}` : ''}`;
         }).join('\n');
         // 토큰 절약: 메인 대화 전체 대신 최근 스토리 몇 개 + 최근 문자만 짧게 보냄 (실제 선톡 문자는 전체 맥락으로 씀)
-        const story = (ctx().chat || []).filter(m => !m.is_system && m.mes).slice(-3)
-            .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(-1500)}`).join('\n\n');
+        const story = (ctx().chat || []).filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
+            .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(idle ? -800 : -1500)}`).join('\n\n');
         const texts = Object.keys(store()?.threads || {}).filter(id => contactById(id))
             .flatMap(id => threadMessages(id).slice(-4).map(m => ({ t: String(m.time || ''), s: lineForPrompt(m, id) })))
-            .sort((a, b) => a.t.localeCompare(b.t)).slice(-12).map(x => x.s).join('\n');
-        const prompt = [
+            .sort((a, b) => a.t.localeCompare(b.t)).slice(idle ? -6 : -12).map(x => idle ? x.s.slice(0, 200) : x.s).join('\n');
+        const prompt = idle ? [
+            `Who would naturally text ${userName()} now, if anyone?`,
+            `Latest story: ${story || '(none)'}`,
+            texts ? `Recent texts: ${texts}` : '',
+            elapsed,
+            `Candidates:\n${list}`,
+            'Pick only someone not physically with the user who has a natural reason to text (e.g. finished practice, got home, follow-up). If busy, still together, or no reason, pick NONE. Do not repeat old messages.',
+            'Output only <pick>exact name</pick> or <pick>NONE</pick>.',
+        ].filter(Boolean).join('\n') : [
             `A question about ${userName()}'s phone in an ongoing story.`,
             'Latest story:', story || '(none)', '',
             texts ? `Latest texts on ${userName()}'s phone:\n${texts}\n` : '',
@@ -2346,12 +2374,14 @@ async function maybeInitiate(reason) {
             'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n');
         const raw = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        if (store() !== st) return; // 판단 도중 다른 채팅으로 바뀌었으면 폐기
         const pk = (raw.match(/<pick>([\s\S]*?)<\/pick>/i)?.[1] || '').trim();
         dlog('auto pick', reason, pk || '(none)');
         if (!pk || /^none$/i.test(pk)) { await persist(); return; }
         const c = cands.find(x => x.name.toLowerCase() === pk.toLowerCase()) || cands.find(x => nameMatches(x.name, pk));
         if (!c) { await persist(); return; }
         await persist();
+        if (store() !== st || (idle && (document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || Math.max(st.lastRealAt || 0, lastMainAt || 0) > activityAt))) return;
         const task = c.id === openTid
             ? (c.type === 'group'
                 ? `${userName()} has gone quiet in the group chat. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
@@ -2359,7 +2389,7 @@ async function maybeInitiate(reason) {
             : initiateTask(c.id);
         const task2 = reason === 'pfp' ? `${c.type === 'group' ? 'Someone in the group' : c.name} texts because of the profile picture change (see "Recent profile picture changes"). Write that.` : task;
         generateTexts(c.id,
-            task2 + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
+            task2 + (elapsed ? ` ${elapsed} Use this elapsed-time context for the current [TIME] and decide naturally.` : '') + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
             { notify: true, allowNoReply: true });
     } catch (e) {
         dlog('auto error', String(e?.message || e).slice(0, 120));
@@ -4096,9 +4126,6 @@ function openPhone(tid) {
     const ae = document.activeElement;
     if (ae && ae !== document.body && !$root[0].contains(ae) && /^(TEXTAREA|INPUT)$/.test(ae.tagName)) { try { ae.blur(); } catch { /* ignore */ } }
     phoneOpen = true;
-    // 한참(20분+) 조용하다가 앱을 열면 선톡 판단 한 번
-    const lr = store()?.lastRealAt;
-    if (lr && Date.now() - lr >= 20 * 60 * 1000 && Date.now() - lastMainAt >= 10 * 60 * 1000) setTimeout(() => maybeInitiate('return'), 3000);
     openedAt = Date.now();
     dlog('open phone');
     updateViewport();
@@ -5017,6 +5044,7 @@ jQuery(async () => {
 
     document.addEventListener('visibilitychange', () => {
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
+        if (idleAutoReady(store())) maybeInitiate('return');
     });
     $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) closePhone(); });
     $(window).on('resize', () => { applyLauncher(); applyLook(); updateViewport(); });
