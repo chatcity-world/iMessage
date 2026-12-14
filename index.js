@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.24';
+const ISM_VERSION = '3.34.25';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1768,13 +1768,19 @@ async function runQueue() {
                 }
                 burstSender = items[i].sender;
                 const burstTime = toStamp(new Date(baseMs + accSec * 1000));
-                // 실제 사람처럼: 첫 말풍선 전 2~5초 입력 중, 이후엔 글자 수에 따라 1.5~5초 (사람이 바뀌면 조금 더)
+                // 실제 표시 간격: 첫 답장 3~5초, 이후 문자 길이에 따라 랜덤 지연. 단톡에서 발신자가 바뀌면 2~4초 추가.
                 if (!isUser) {
                     setTyping(job.tid, true);
-                    const len = items[i].text.length;
-                    const wait = i === 0
-                        ? 2000 + Math.random() * 3000
-                        : Math.min(5000, 1500 + len * 40) + (items[i - 1]?.sender !== items[i].sender ? 1000 : 0);
+                    const len = Array.from(items[i].text.replace(/§P\d+§/g, '').trim()).length;
+                    const firstReply = i === 0 || items.slice(0, i).every(it => it.sender === 'user');
+                    const range = firstReply ? [3000, 5000]
+                        : len <= 10 ? [2000, 4000]
+                        : len <= 30 ? [4000, 7000]
+                        : [7000, 12000];
+                    const switched = !firstReply && contactById(job.tid)?.type === 'group'
+                        && items[i - 1]?.sender !== 'user' && items[i - 1]?.sender !== items[i].sender;
+                    const wait = range[0] + Math.random() * (range[1] - range[0])
+                        + (switched ? 2000 + Math.random() * 2000 : 0);
                     await sleep(wait);
                 }
                 // 캐릭터가 보낸 사진
