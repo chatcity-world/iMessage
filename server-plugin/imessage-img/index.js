@@ -11,7 +11,7 @@ export const info = {
     description: 'Generates photos for the iMessage extension with Codex CLI image_gen (ChatGPT login, no API key).',
 };
 
-const PLUGIN_VERSION = '1.2.6'; // package.json 버전과 같이 올릴 것
+const PLUGIN_VERSION = '1.2.7'; // package.json 버전과 같이 올릴 것
 const HOME = os.homedir();
 const EXTRA_PATHS = [
     path.dirname(process.execPath),
@@ -89,8 +89,8 @@ async function generate(prompt, refs = []) {
     const refText = refFiles.length ? [
         '',
         'Reference images are attached: ' + refFiles.map((r, i) => `image ${i + 1} = ${r.name || 'a person'}'s profile picture`).join('; ') + '.',
-        'If the photo shows any of these people, they MUST look like their reference (same face, hair, features, overall look) so they are clearly the same person.',
-        'Take their face, hair and body ONLY from the reference image — ignore any facial/body description in the text for them, and keep natural, realistic proportions (no exaggerated or distorted features).',
+        'For each depicted person with a reference, preserve their facial identity, facial features and hair from their own reference so they are clearly recognizable as the same person.',
+        'Use the reference for face and hair only. For height, physique, muscle mass, shoulder width, body proportions, tattoos and scars, follow that person’s established textual description above, even if the reference suggests a different build. If a body feature is unspecified in text, use visible reference evidence if available, otherwise use natural proportions; do not infer physique from a face-only crop. Keep marks visible only where the pose and clothing allow. Apply the correct details to each person.',
         'But make a NEW photo exactly as described (pose, outfit, place, framing) — do not copy the reference picture itself. If the reference is a drawing, keep the person recognizable but render them as described.',
     ] : [];
     const task = [
@@ -102,7 +102,7 @@ async function generate(prompt, refs = []) {
         'Default look (unless the description says otherwise): a candid, realistic photo taken on a smartphone and sent in a text message — natural light, casual framing, not a studio shot, no text overlays, no borders.',
         'Poses are natural and low-key, like a quick everyday snap a normal person sends a friend: relaxed posture, simple framing, a small natural expression.',
         'Every person in the photo looks very attractive — beautiful or handsome face, flattering angle and light, well-groomed — while still looking like a real phone photo of that person.',
-        'Men are tall with broad shoulders, a small face, long legs and a well-proportioned, model-like build — head-to-body ratio like a fashion model.',
+        'For depicted adult men, default to tall stature, broad shoulders, a small face, long legs and a well-proportioned, model-like build when compatible with their established textual physique. Explicit character-specific body details override this default. Keep realistic proportions and do not add people or change the requested framing to show the body.',
         ...refText,
     ].join('\n');
     try {

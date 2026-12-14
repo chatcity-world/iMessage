@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.27';
+const ISM_VERSION = '3.34.28';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1238,7 +1238,7 @@ async function probePicPlugin() {
 }
 
 /* ---------- 사진 플러그인 업데이트 알림 ---------- */
-const PLUGIN_LATEST = '1.2.6';
+const PLUGIN_LATEST = '1.2.7';
 const PLUGIN_RAW = 'https://raw.githubusercontent.com/chatcity-world/iMessage/main/server-plugin/imessage-img';
 const PLUGIN_UPDATE_CMD = `cd plugins/imessage-img && curl -fsSLO ${PLUGIN_RAW}/index.js && curl -fsSLO ${PLUGIN_RAW}/package.json`;
 let pluginNoticeShown = false;
@@ -1360,7 +1360,7 @@ function picAppearanceRule(tid) {
     const tc = contactById(tid);
     const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
     const names = [...new Set([...people.map(p => p.name), userName()].filter(Boolean))];
-    return `For any visible person${names.length ? ' (including ' + names.join(', ') + ')' : ''}, include a brief, plain description of established appearance (hair, age as an adult if known, build and distinguishing features) from the character card/profile or story. Do not invent unknown details, exaggerate proportions or describe people who are not in the photo. The text-only image fallback needs these details; if a reference image is attached, it takes priority over the description.`;
+    return `For each visible person${names.length ? ' (including ' + names.join(', ') + ')' : ''}, explicitly include their established height (exact cm if known), build, muscle mass, shoulder width, body proportions and distinguishing marks (tattoos/scars), as applicable, from their character card/profile or story, even if a face reference exists. Attribute details to the correct person. Also describe established hair and facial features briefly for the text-only fallback. Face references take priority for facial identity and hair only; established textual body details take priority for physique. Do not infer physique from a headshot, invent unknown details, exaggerate proportions or describe people who are not in the photo.`;
 }
 
 /** 사진 속 인물 외모 참고용 프사: 사진에 나오는 사람만 (음식·풍경·물건 사진엔 안 붙임)
