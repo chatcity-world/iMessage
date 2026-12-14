@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.30';
+const ISM_VERSION = '3.34.31';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1897,19 +1897,19 @@ async function runQueue() {
                 }
                 burstSender = items[i].sender;
                 const burstTime = toStamp(new Date(baseMs + accSec * 1000));
-                // 실제 표시 간격: 첫 답장 3~5초, 이후 문자 길이에 따라 랜덤 지연. 단톡에서 발신자가 바뀌면 2~4초 추가.
+                // 실제 표시 간격: 첫 답장 3~4.5초, 짧은 문자 2~3초, 일반 2.5~4초, 긴 문자 4~6초. 단톡 발신자 변경 시 1~1.5초 추가.
                 if (!isUser) {
                     setTyping(job.tid, true);
                     const len = Array.from(items[i].text.replace(/§P\d+§/g, '').trim()).length;
                     const firstReply = i === 0 || items.slice(0, i).every(it => it.sender === 'user');
-                    const range = firstReply ? [3000, 5000]
-                        : len <= 10 ? [2000, 4000]
-                        : len <= 30 ? [4000, 7000]
-                        : [7000, 12000];
+                    const range = firstReply ? [3000, 4500]
+                        : len <= 10 ? [2000, 3000]
+                        : len <= 30 ? [2500, 4000]
+                        : [4000, 6000];
                     const switched = !firstReply && contactById(job.tid)?.type === 'group'
                         && items[i - 1]?.sender !== 'user' && items[i - 1]?.sender !== items[i].sender;
                     const wait = range[0] + Math.random() * (range[1] - range[0])
-                        + (switched ? 2000 + Math.random() * 2000 : 0);
+                        + (switched ? 1000 + Math.random() * 500 : 0);
                     await sleep(wait);
                 }
                 if (groupJob && !isUser && !threadPeople(job.tid).includes(items[i].sender)) continue;
