@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.21';
+const ISM_VERSION = '3.34.22';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -784,7 +784,7 @@ function buildQuietPrompt(tid, task) {
         ...langRules(tc?.type === 'group'),
         reactRule(tid, tc?.type === 'group'),
         ...(picReady() ? [
-            `- Optional photo (rare; or when ${user} asks), as its own line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression (natural, low-key everyday poses) — consistent with established facts, no invented specifics (numbers, signs, names). ${picAppearanceRule(tid)}`,
+            `- Photos: when ${user} explicitly asks for a photo or selfie and it is natural and possible in the story, include an actual [PIC: WHO | English description] line inside <sms>, not just a promise to send a photo. Place it among the first few message lines so it is not cut off. Unsolicited photos are rare. Write the photo on its own unformatted line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression (natural, low-key everyday poses) — consistent with established facts, no invented specifics (numbers, signs, names). ${picAppearanceRule(tid)}`,
         ] : []),
         s.extraInstruction ? `- ${s.extraInstruction}` : '',
     ];
@@ -1330,13 +1330,25 @@ const POLLINATIONS_INTERVAL = 45000;
 let pollinationsQueue = Promise.resolve();
 let pollinationsNextAt = 0;
 
-function picViaPollinations(prompt) {
+// 외모 보정은 Pollinations에만 추가. WHO가 none인 음식·풍경 사진에는 인물을 추가하지 않음.
+function pollinationsPortraitPrompt(prompt, rawPic) {
+    const who = String(rawPic || '').match(/^\s*([^|]{1,120})\|/);
+    const hasPeople = who
+        ? !/^(none|no one|nobody|no people|없음|-)$/i.test(who[1].trim())
+        : /\b(selfie|portrait|man|woman|men|women|male|female|guy|person|people|couple)\b/i.test(String(prompt || ''));
+    if (!hasPeople) return '';
+    return 'Every person already present in the photo looks very attractive — beautiful or handsome face, flattering angle and light, well-groomed — while still looking like a real phone photo of that person. Adult men, if present, are tall and handsome with broad shoulders, a small face, long legs and a well-proportioned, model-like build — head-to-body ratio like a fashion model. Keep natural, realistic proportions, preserve established appearance and the requested composition; do not add any extra people.';
+}
+
+function picViaPollinations(prompt, rawPic) {
     const job = pollinationsQueue.then(async () => {
         const description = String(prompt || '').trim();
         if (!description) throw new Error('Pollinations 사진 설명이 비어 있어요');
-        const finalPrompt = [description.slice(0, 2000),
+        const portrait = pollinationsPortraitPrompt(description, rawPic);
+        const finalPrompt = [description.slice(0, 1600),
             'candid smartphone photo sent in a text message, natural light, casual framing, natural proportions, no added text or border',
-        ].join(', ');
+            portrait,
+        ].filter(Boolean).join(', ');
         const url = new URL(POLLINATIONS_CLASSIC + encodeURIComponent(finalPrompt));
         url.searchParams.set('width', '768');
         url.searchParams.set('height', '768');
@@ -1348,12 +1360,13 @@ function picViaPollinations(prompt) {
             await sleep(delay);
         }
         pollinationsNextAt = Date.now() + POLLINATIONS_INTERVAL;
-        dlog('pic pollinations start');
+        dlog('pic pollinations start', portrait ? 'portrait' : 'scene', 'prompt chars:', finalPrompt.length);
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 120000);
         let blob;
         try {
             const response = await fetch(url.toString(), { signal: controller.signal, credentials: 'omit', cache: 'no-store' });
+            dlog('pic pollinations HTTP', response.status, response.headers.get('Content-Type') || '(no content-type)');
             if (!response.ok) {
                 if (response.status === 402 || response.status === 429) {
                     const retryAfter = response.headers.get('Retry-After');
@@ -1425,7 +1438,7 @@ async function generatePic(tid, id) {
         }
         // Codex 미연결/실패 → 무료 Classic. refs, API 키, ST 이미지 설정 불필요.
         if (!p && find()) {
-            try { p = await picViaPollinations(prompt); }
+            try { p = await picViaPollinations(prompt, m.pic); }
             catch (e) {
                 errors.push(String(e?.message || e));
                 dlog('pic pollinations fail', String(e?.message || e).slice(0, 150));
@@ -1680,13 +1693,14 @@ async function runQueue() {
                 const pics = [];
                 if (!job.fixedLines) {
                     const en = settings().outputLang === 'en';
-                    raw = raw.replace(/\[PIC:\s*([^\]]{3,1200})\]/gi, (_, d) => {
+                    raw = raw.replace(/(?:\*\*|`)?\[PIC\s*[:：]\s*([^\]]{3,1200})\](?:\*\*|`)?/gi, (_, d) => {
                         pics.push(d.replace(/\s+/g, ' ').trim());
                         const k = `§P${pics.length - 1}§`;
                         return en ? `${k} ||| ${k}` : k;
                     });
                 }
                 job.pics = pics;
+                if (!job.fixedLines) dlog('pic directives', pics.length);
                 if (photo) {
                     const pm = raw.match(/\[PHOTO:\s*([^\]\n]{1,300})\]/i);
                     if (pm) { photo.cap = pm[1].trim(); }
