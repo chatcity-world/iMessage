@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.25';
+const ISM_VERSION = '3.34.27';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -293,6 +293,75 @@ function groupMembers(gc) {
     return (gc?.members || []).map(contactById).filter(Boolean);
 }
 
+// 참여 이력: 대화방 ID는 유지하고, 멤버가 바뀌기 직전까지의 열람 범위를 고정한다.
+function groupRecord(tid) { return store()?.groups.find(g => 'grp:' + g.id === tid); }
+function membershipTracked(tid) { return !!groupRecord(tid)?.membershipTracked; }
+function messageAudience(tid, m) { return Array.isArray(m?.audience) ? m.audience : threadPeople(tid); }
+function audienceNames(ids) { return [...new Set([userName(), ...ids.map(threadName)])].join(', '); }
+function snapshotMembership(tid) {
+    const g = groupRecord(tid), th = thread(tid);
+    if (!g || !th) return;
+    const ids = [...g.members];
+    for (const m of th.messages) if (!Array.isArray(m.audience)) m.audience = [...ids];
+    if (th.summary && !Array.isArray(th.summaryAudience)) th.summaryAudience = [...ids];
+    g.membershipTracked = true;
+}
+function membershipMemory(tid, viewers) {
+    const out = [];
+    for (const [gid, g] of (store()?.groups || []).map(g => ['grp:' + g.id, g])) {
+        if (gid !== tid && contactById(tid)?.type === 'group') continue;
+        for (const id of viewers) {
+            const r = g.departures?.[id];
+            if (!r) continue;
+            const state = g.members.includes(id) ? 're-added since leaving' : 'still out of the chat';
+            out.push(`[Only ${threadName(id)}'s personal memory: left group "${g.name}" because ${r.reason}; ${state}; re-added ${r.rejoins || 0} time(s).]`);
+        }
+    }
+    return contactById(tid)?.type === 'group' ? out : out.slice(-6);
+}
+function membershipNotices(tid, viewers, narrator = false) {
+    return (store()?.threads?.[tid]?.memberEvents || []).filter(ev => Array.isArray(ev.audience)).slice(-4).flatMap(ev => {
+        const known = viewers.filter(id => ev.audience.includes(id));
+        if (!narrator && !known.length) return [];
+        const names = (ev.names || []).join(', ');
+        const notice = `${names} ${ev.kind === 'leave' ? 'left' : 'joined'} the group.`;
+        return [narrator || known.length !== viewers.length ? `[Known only to ${audienceNames(narrator ? ev.audience : known)}] ${notice}` : notice];
+    });
+}
+function scopedLines(tid, msgs, viewers, { narrator = false } = {}) {
+    if (!membershipTracked(tid)) return msgs.map(m => lineForPrompt(m, tid));
+    return msgs.flatMap(m => {
+        const ids = messageAudience(tid, m);
+        const known = viewers.filter(id => ids.includes(id));
+        if (!narrator && !known.length) return [];
+        const text = lineForPrompt(m, tid);
+        return [narrator || known.length !== viewers.length ? `[Known only to ${audienceNames(narrator ? ids : known)}] ${text}` : text];
+    });
+}
+function scopedSummary(tid, viewers, narrator = false) {
+    const th = store()?.threads?.[tid];
+    if (!th?.summary) return '';
+    if (!membershipTracked(tid)) return th.summary;
+    const ids = th.summaryAudience || threadPeople(tid);
+    const known = viewers.filter(id => ids.includes(id));
+    if (!narrator && !known.length) return '';
+    return narrator || known.length !== viewers.length ? `[Known only to ${audienceNames(narrator ? ids : known)}] ${th.summary}` : th.summary;
+}
+function leaveGroup(tid, who, reason, time) {
+    const g = groupRecord(tid), th = thread(tid);
+    if (!g || !th || !g.members.includes(who)) return false;
+    snapshotMembership(tid);
+    g.departures ||= {};
+    const prev = g.departures[who];
+    g.departures[who] = { reason: String(reason || 'chose to leave').replace(/[\r\n<>\[\]]/g, ' ').trim().slice(0, 150), rejoins: prev?.rejoins || 0, time };
+    const msgs = th.messages;
+    (th.memberEvents ||= []).push({ kind: 'leave', ids: [who], names: [threadName(who)], audience: [...g.members], after: msgs[msgs.length - 1]?.id || null, index: msgs.length, time });
+    g.members = g.members.filter(id => id !== who);
+    delete th.pending;
+    dlog('group leave', threadName(who), g.name);
+    return true;
+}
+
 function mainContact() { return charContacts()[0] || null; }
 
 function available() { return !!mainContact(); }
@@ -565,8 +634,9 @@ function lineForPrompt(m, tid) {
     if (m.img || m.pic) {
         const desc = String(m.cap || m.pic || '').replace(/^\s*[^|]{1,120}\|\s*/, '');
         // 캐릭터가 보낸 사진 설명은 이미지용으로 지어낸 묘사 → 사실로 쓰지 않게 표시
+        const seenBy = membershipTracked(tid) ? "the recipients at the time saw it" : "everyone in this chat saw it";
         const tag = m.sender === 'user' ? (desc ? `[sent a photo: ${desc}]` : '[sent a photo]')
-            : (desc ? `[sent a photo — everyone in this chat saw it. Picture: ${desc} (what the picture shows; not new story facts)]` : '[sent a photo — everyone in this chat saw it]');
+            : (desc ? `[sent a photo — ${seenBy}. Picture: ${desc} (what the picture shows; not new story facts)]` : `[sent a photo — ${seenBy}]`);
         m = { ...m, text: tag + (m.text ? ' ' + m.text : '') };
     }
     if (m.reactions) m = { ...m, text: `${m.text} (reacted: ${Object.entries(m.reactions).map(([w, r]) => `${w === 'user' ? userName() : threadName(w)} ${reactText(r)}`).join(', ')})` };
@@ -632,13 +702,17 @@ function updateInjection(forceEmpty = false) {
                     `## ${threadLabel(tid)}`,
                     `[Private chat knowledge — participants: ${audience}. Only these people can know its contents directly. Every other character, including off-screen or unregistered NPCs, is unaware unless the story has established that they were told, shown, or otherwise actually learned the specific information.]`,
                 ];
-                if (t.summary) parts.push(`Earlier (summary): ${t.summary}`);
+                const tracked = membershipTracked(tid);
+                const summary = scopedSummary(tid, threadPeople(tid), true);
+                if (tracked) parts.push('Membership changed: line-level Known only labels below override the current participant list. Former members retain earlier knowledge; re-added members never saw messages sent while absent.');
+                if (summary) parts.push(`Earlier (summary): ${summary}`);
+                if (tracked) parts.push(...membershipNotices(tid, threadPeople(tid), true), ...membershipMemory(tid, Object.keys(groupRecord(tid)?.departures || {})));
                 const recent = recentForMain(tid);
                 // 최근 문자 밖으로 밀려난 사진 5장은 따로 (무슨 사진이 오갔는지 메인도 알게)
                 const inRecent = new Set(recent.map(m => m.id));
                 const pics = threadMessages(tid).filter(m => (m.img || m.pic) && !inRecent.has(m.id)).slice(-5);
-                if (pics.length) parts.push(`Photos posted earlier in this chat:\n${pics.map(m => lineForPrompt(m, tid)).join('\n')}`);
-                if (recent.length) parts.push(recent.map(m => lineForPrompt(m, tid)).join('\n'));
+                if (pics.length) parts.push(`Photos posted earlier in this chat:\n${scopedLines(tid, pics, threadPeople(tid), { narrator: true }).join('\n')}`);
+                if (recent.length) parts.push(scopedLines(tid, recent, threadPeople(tid), { narrator: true }).join('\n'));
                 parts.push(`[End of private chat knowledge for ${audience}]`);
                 return parts.join('\n');
             });
@@ -714,6 +788,13 @@ function crossContext(tid) {
     const privates = []; // 일부만 아는 방 → 아는 사람별로 따로 묶음
     for (const [oid, th] of Object.entries(st.threads)) {
         if (oid === tid || !contactById(oid)) continue;
+        if (membershipTracked(oid)) {
+            const label = `group chat "${threadName(oid)}"`;
+            const summary = scopedSummary(oid, mineList);
+            const msgs = scopedLines(oid, (th.messages || []).slice(-25), mineList);
+            if (summary || msgs.length) privates.push([`[${label}: only each message's named recipients know it; unmarked lines are known by all current writers.]`, summary ? `earlier: ${summary}` : '', ...msgs].filter(Boolean).join('\n'));
+            continue;
+        }
         const theirs = threadPeople(oid);
         const inBoth = theirs.filter(p => mine.has(p));
         if (!inBoth.length) continue;
@@ -790,8 +871,13 @@ function buildQuietPrompt(tid, task) {
     const now = storyNow();
     const tc = contactById(tid);
     const user = userName();
-    const sum = store()?.threads?.[tid]?.summary;
-    const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + earlierPhotos(tid, 40) + (threadAsText(tid, 40) || '(no messages yet)');
+    const viewers = threadPeople(tid);
+    const sum = scopedSummary(tid, viewers);
+    const tracked = membershipTracked(tid);
+    const msgs = threadMessages(tid);
+    const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 40)).filter(m => m.img || m.pic).slice(-3), viewers) : [];
+    const recentHistory = tracked ? scopedLines(tid, msgs.slice(-40), viewers).join('\n') : threadAsText(tid, 40);
+    const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (tracked ? (oldPics.length ? oldPics.join('\n') + '\n' : '') : earlierPhotos(tid, 40)) + (recentHistory || '(no messages yet)');
     const lines = [];
     const common = [
         `- It's ${user}'s phone: only texts exchanged with ${user} (never texts between other people).`,
@@ -820,10 +906,12 @@ function buildQuietPrompt(tid, task) {
             pfpRule(),
             ...crossContext(tid),
             'Group chat so far (oldest → newest):', history, '',
+            ...(tracked ? ['Membership changed. Each writer knows only messages they received while present; Known only labels are strict. Never react to absent-period messages unless told about them.', ...membershipNotices(tid, viewers), ...membershipMemory(tid, viewers)] : []),
             `Task: ${task}`, '',
             'Rules:',
             `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Not everyone replies; whoever naturally would. Everyone in the group is an equal member.`,
             '- Real group-chat flow: people react to each other, interrupt, double-text — not a round-robin.',
+            '- A member may voluntarily leave if strongly justified by their personality and the conversation (not routine silence or minor annoyance). After any farewell, output one line "Name: [LEAVE: brief reason and feeling]" inside <sms>. Only the actual member may leave; no further messages from them after leaving. Do not force a departure.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now, output ONLY [NO_REPLY].'] : []),
             ...common,
             knowCheckRule(tid),
@@ -847,6 +935,7 @@ function buildQuietPrompt(tid, task) {
             pfpRule(),
             ...crossContext(tid),
             `Text thread between ${name} and ${user} so far (oldest → newest):`, history, '',
+            ...membershipMemory(tid, viewers),
             `Task: ${task}`, '',
             'Rules:',
             `- Write only ${name}'s messages, one bubble per line, no name prefix.`,
@@ -1020,11 +1109,23 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
     const en = settings().outputLang === 'en';
     const out = [];
     let lastSender = members[0]?.id;
+    const leaving = new Set();
+    const former = isGroup ? Object.keys(groupRecord(tid)?.departures || {}).filter(id => !members.some(m => m.id === id)).map(contactById).filter(Boolean) : [];
 
     for (const rawLine of t.split(/\n+/)) {
         let line = rawLine.trim().replace(/^\[[^\]]*\]\s*/, '');
         if (!line || /^`{3}/.test(line) || /^[`'"~\-–—*_.\s]+$/.test(line)) continue;
         if (looksLikeMeta(line)) continue;
+        const leave = isGroup && line.match(/^\**([^:：\n]{1,40}?)\**\s*[:：]\s*\[LEAVE\s*[:：]\s*([^\]\n]{1,300})\]\s*$/i);
+        if (leave) {
+            const who = members.find(m => m.name.toLowerCase() === leave[1].trim().toLowerCase());
+            if (who && !leaving.has(who.id)) {
+                out.push({ sender: who.id, text: '', leave: leave[2].trim().slice(0, 150) });
+                leaving.add(who.id);
+            }
+            continue;
+        }
+        if (/\[LEAVE\b/i.test(line)) continue;
         let sender = isGroup ? null : tc?.id;
         // 메인 채팅에서 유저가 보낸 문자 (">>"로 시작)
         if (/^>>\s*/.test(line)) {
@@ -1050,6 +1151,7 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
                 }
                 continue;
             }
+            if (isGroup && !hit && former.some(m => nameMatches(m.name, nm))) continue;
             if (hit) { sender = hit.id; line = pm[2]; }
             else if (/^{{char}}$/i.test(nm)) { line = pm[2]; }
             else if (isGroup && nm.length <= 20 && !/\s{2,}/.test(nm)) {
@@ -1069,6 +1171,7 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
             }
         }
         if (isGroup && !sender) sender = lastSender;
+        if (isGroup && (!sender || leaving.has(sender))) continue;
         let text = line.split(/\s*\|\|\|\s*/)[0], tr = '';
         if (en && !/\|\|/.test(line) && !(HANGUL.test(line) && !LATIN.test(line.replace(/[ㅋㅎㅠㅜ]/g, ''))) && line.length > 60) continue;
         if (!en && !HANGUL.test(line) && line.length > 60) continue;
@@ -1106,7 +1209,7 @@ function forceChIdFor(tid) {
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
 function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null } = {}) {
-    if (!available() || !contactById(tid)) return;
+    if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
     queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
@@ -1499,7 +1602,7 @@ function pendingPhoto(tid) {
     const msgs = threadMessages(tid);
     for (let i = msgs.length - 1; i >= 0; i--) {
         if (msgs[i].sender !== 'user') return null;
-        if (msgs[i].img) return msgs[i].noVision ? null : msgs[i];
+        if (msgs[i].img) return msgs[i].noVision || (membershipTracked(tid) && !threadPeople(tid).every(id => messageAudience(tid, msgs[i]).includes(id))) ? null : msgs[i];
     }
     return null;
 }
@@ -1636,6 +1739,9 @@ async function runQueue() {
         while (queue.length) {
             const job = queue.shift();
             await waitMainIdle();
+            const groupJob = contactById(job.tid)?.type === 'group';
+            const initialMembers = groupJob ? new Set(threadPeople(job.tid)) : null;
+            if (groupJob && !initialMembers.size) continue;
             // 내 메인 메시지에서 나온 작업인데 그 사이 AI 답이 나왔으면 건너뜀 (그 답에 문자가 있으면 그쪽에서 옮김 → 두 번 들어가는 것 방지)
             if (Number.isInteger(job.fromUserIdx) && (ctx().chat || []).slice(job.fromUserIdx + 1).some(m => !m.is_user && !m.is_system && looksLikeTexting(m.mes))) {
                 dlog('skip job (AI replied after my message)', threadName(job.tid));
@@ -1702,7 +1808,7 @@ async function runQueue() {
                         let who = null;
                         if (tcx?.type === 'group') who = groupMembers(tcx).find(mm => nm && nameMatches(mm.name, nm.trim()))?.id;
                         else who = tcx?.id;
-                        if (who) { setReaction(job.tid, lastMine.id, who, r, false); job.reacted = true; dlog('react', threadName(who), r); }
+                        if (who && (!groupJob || (initialMembers.has(who) && messageAudience(job.tid, lastMine).includes(who)))) { setReaction(job.tid, lastMine.id, who, r, false); job.reacted = true; dlog('react', threadName(who), r); }
                         return '';
                     });
                 }
@@ -1773,6 +1879,13 @@ async function runQueue() {
             let baseMs = null, accSec = 0, burstSender = null;
             for (let i = 0; i < items.length; i++) {
                 const isUser = items[i].sender === 'user';
+                if (groupJob && !isUser && (!initialMembers.has(items[i].sender) || !threadPeople(job.tid).includes(items[i].sender))) continue;
+                if (items[i].leave) {
+                    if (groupJob && !isUser && leaveGroup(job.tid, items[i].sender, items[i].leave, toStamp(new Date(baseMs === null ? fromStamp(nextStamp(job.tid, items[i].sender, job.timeHint)).getTime() : baseMs + accSec * 1000)))) {
+                        setTyping(job.tid, false); rerender(); await persist();
+                    }
+                    continue;
+                }
                 if (baseMs === null) {
                     baseMs = fromStamp(nextStamp(job.tid, items[i].sender, job.timeHint)).getTime();
                     accSec = Math.floor(Math.random() * 20);
@@ -1799,6 +1912,7 @@ async function runQueue() {
                         + (switched ? 2000 + Math.random() * 2000 : 0);
                     await sleep(wait);
                 }
+                if (groupJob && !isUser && !threadPeople(job.tid).includes(items[i].sender)) continue;
                 // 캐릭터가 보낸 사진
                 const pk = items[i].text.match(/§P(\d+)§/);
                 if (pk && job.pics?.[+pk[1]] && !isUser) {
@@ -1836,7 +1950,7 @@ async function runQueue() {
             fillMissingTr(job.tid); // 모델이 " ||| 번역"을 빼먹은 말풍선은 따로 번역
             // 단톡 등에서 방금 문자한 사람 = 지금 폰 보는 중 → 그 사람과의 개인 대화에 내 문자가 답 없이 남아 있으면 답장하게
             if (contactById(job.tid)?.type === 'group') {
-                const active = [...new Set(items.filter(x => x.sender !== 'user').map(x => x.sender))];
+                const active = [...new Set(items.filter(x => x.sender !== 'user' && !x.leave && threadPeople(job.tid).includes(x.sender)).map(x => x.sender))];
                 for (const who of active) nudgeUnansweredDm(who, job.tid);
             }
         }
@@ -1887,6 +2001,9 @@ async function summarizeThread(tid, force = false) {
     const old = msgs.slice(0, Math.max(0, msgs.length - keep)).filter(m => !m.s);
     if (!old.length || (!force && old.length < Math.max(2, +s.summaryBatch || 10))) return false;
 
+    const group = groupRecord(tid);
+    const membersAtSummary = group ? [...group.members] : null;
+    const summaryAudience = group ? old.reduce((ids, m) => ids.filter(id => messageAudience(tid, m).includes(id)), th.summary ? [...(th.summaryAudience || membersAtSummary)] : [...messageAudience(tid, old[0])]) : null;
     const lang = settings().outputLang === 'en' ? 'English' : 'Korean (한국어)';
     const prompt = [
         `Below are phone text messages from the conversation: ${threadLabel(tid)}.`,
@@ -1915,6 +2032,7 @@ async function summarizeThread(tid, force = false) {
     // 생성 도중 대화가 바뀌었으면 버림
     if (store()?.threads?.[tid] !== th) return false;
     th.summary = out.slice(0, 2000);
+    if (group) th.summaryAudience = summaryAudience;
     old.forEach(m => { m.s = 1; });
     await persist();
     return true;
@@ -2195,7 +2313,7 @@ async function maybeInitiate(reason) {
     if (Date.now() - (st.autoAt || 0) < gap) return;
     if (reason === 'texting' && Math.random() < 0.5) return; // 너무 자주 안 오게
     // 지금 보고 있는 방도 후보 (단톡은 내가 조용해도 멤버끼리 이어서 떠듦)
-    const cands = [...visibleContacts(), ...groupThreads()];
+    const cands = [...visibleContacts(), ...groupThreads().filter(g => groupMembers(g).length)];
     const openTid = phoneOpen && view === 'thread' ? currentThread : null;
     if (!cands.length) return;
     autoBusy = true;
@@ -3094,6 +3212,7 @@ function bindUI() {
             if (th) {
                 th.messages = [];
                 th.summary = '';
+                delete th.summaryAudience;
                 delete th.memberEvents;
                 delete th.pending; delete th.seenAt; delete th.seenId;
                 delete drafts?.[currentThread];
@@ -3795,6 +3914,7 @@ function deleteMessage(id, confirmed = false) {
     // 이미 요약에 들어간 문자를 지웠으면 요약을 처음부터 다시 만듦
     if (gone?.s && th.summary) {
         th.summary = '';
+        delete th.summaryAudience;
         th.messages.forEach(m => { delete m.s; });
         summarizeThread(tid, true).then(rerender);
     }
@@ -3818,7 +3938,8 @@ async function regenerateLast() {
     if (ourGenerating || !currentThread) return;
     const th = thread(currentThread);
     let removed = 0;
-    while (th.messages.length && th.messages[th.messages.length - 1].sender !== 'user') { th.messages.pop(); removed++; }
+    const boundary = Math.max(0, ...(th.memberEvents || []).map(ev => { const i = th.messages.findIndex(m => m.id === ev.after); return i >= 0 ? i + 1 : Math.min(th.messages.length, ev.index || 0); }));
+    while (th.messages.length > boundary && th.messages[th.messages.length - 1].sender !== 'user') { th.messages.pop(); removed++; }
     if (!removed) return;
     rerender();
     await persist();
@@ -3859,11 +3980,13 @@ function addPeopleToThread(tid, selected) {
     if (tc.type === 'group') {
         const g = st.groups.find(x => 'grp:' + x.id === tid);
         if (!g) return null;
+        snapshotMembership(tid);
         g.members = [...existing, ...added];
+        for (const id of added) if (g.departures?.[id]) g.departures[id].rejoins = (g.departures[id].rejoins || 0) + 1;
         const th = thread(tid);
         if (th) {
             const msgs = th.messages || [];
-            (th.memberEvents ||= []).push({ after: msgs[msgs.length - 1]?.id || null, index: msgs.length, names: added.map(threadName) });
+            (th.memberEvents ||= []).push({ kind: 'join', ids: added, audience: [...g.members], after: msgs[msgs.length - 1]?.id || null, index: msgs.length, names: added.map(threadName) });
         }
         return tid;
     }
@@ -3878,11 +4001,13 @@ function addPeopleToThread(tid, selected) {
 function startCompose() {
     if (!composeSel.length) return;
     if (composeInviteTid) {
+        const returning = composeSel.filter(id => groupRecord(composeInviteTid)?.departures?.[id] && !threadPeople(composeInviteTid).includes(id));
         const tid = addPeopleToThread(composeInviteTid, composeSel);
         if (!tid) return;
         resetCompose();
         persist();
         openThread(tid);
+        if (returning.length && settings().autoReply) generateTexts(tid, `${returning.map(threadName).join(', ')} just got re-added after leaving. Let them react naturally if they would, remembering why they left. Other members may respond. Returning members did not see messages sent during their absence.`, { notify: false, allowNoReply: true });
         return;
     }
     if (composeSel.length === 1) { openThread(composeSel[0]); return; }
@@ -4212,7 +4337,7 @@ function renderThread() {
         const anchor = ev.after ? msgs.findIndex(m => m.id === ev.after) : -1;
         const pos = anchor >= 0 ? anchor + 1 : Math.min(msgs.length, Math.max(0, ev.index || 0));
         const names = (ev.names || []).map(esc).join(', ');
-        if (names) memberNotices.set(pos, (memberNotices.get(pos) || '') + `<div class="ism-member-notice">${names} 님이 대화에 추가되었습니다.</div>`);
+        if (names) memberNotices.set(pos, (memberNotices.get(pos) || '') + `<div class="ism-member-notice">${names} 님이 대화${ev.kind === 'leave' ? '에서 나갔습니다.' : '에 추가되었습니다.'}</div>`);
     }
 
     let lastUserIdx = -1;
