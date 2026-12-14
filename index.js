@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.22';
+const ISM_VERSION = '3.34.23';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2702,6 +2702,7 @@ let threadAtBottom = true, pinBottomUntil = 0; // 대화방 안에서 앱을 닫
 let currentThread = null;
 let typingThread = null;
 let composeSel = [];
+let composeInviteTid = null; // 사람 추가를 시작한 대화방, 일반 새 메시지와 구분
 let searchQ = '';
 
 function themeClass() {
@@ -2825,6 +2826,7 @@ function buildUI() {
           <button class="ism-cstart ism-link" disabled>시작</button>
         </div>
         <div class="ism-cto"><span class="ism-cto-label">받는 사람:</span><span class="ism-chips"></span></div>
+        <label class="ism-invite-search" hidden>${SVG_SEARCH}<input type="search" placeholder="연락처 검색" autocomplete="off"></label>
         <input class="ism-cgname" type="text" placeholder="그룹 이름 (2명 이상 선택 시)">
         <div class="ism-clist"></div>
       </section>
@@ -3038,6 +3040,7 @@ function bindUI() {
   <div class="ism-sheet-box">
     <div class="ism-sheet-preview">${esc(tc.name)}</div>
     ${tc.type === 'group' ? '<button data-h="rename">그룹 이름 변경</button>' : ''}
+    <button data-h="invite">사람 추가</button>
     <button data-h="clear" class="danger">대화 내용 전체 삭제</button>
   </div>
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
@@ -3046,6 +3049,12 @@ function bindUI() {
     $root.on('click', '.ism-sheet [data-h]', function () {
         const h = this.dataset.h;
         if (h === 'rename') { closeSheet(); setTimeout(openRenameGroup, 260); return; }
+        if (h === 'invite') {
+            if (!contactById(currentThread)) return;
+            $root.find('.ism-sheet').remove();
+            openCompose(currentThread);
+            return;
+        }
         if (h === 'clear') {
             closeSheet();
             setTimeout(() => showSheet(`
@@ -3064,6 +3073,7 @@ function bindUI() {
             if (th) {
                 th.messages = [];
                 th.summary = '';
+                delete th.memberEvents;
                 delete th.pending; delete th.seenAt; delete th.seenId;
                 delete drafts?.[currentThread];
             }
@@ -3085,8 +3095,13 @@ function bindUI() {
         this.value = '';
         if (f && currentThread) sendUserPhoto(currentThread, f);
     });
-    $root.on('click', '.ism-compose', () => { composeSel = []; $root.find('.ism-cgname').val(''); setView('compose'); });
-    $root.on('click', '.ism-ccancel', () => setView('list'));
+    $root.on('click', '.ism-compose', () => openCompose());
+    $root.on('click', '.ism-ccancel', () => {
+        const tid = composeInviteTid;
+        resetCompose();
+        if (tid && contactById(tid)) openThread(tid);
+        else setView('list');
+    });
     $root.on('click', '.ism-lrow', function (e) {
         const id = $(this).data('id');
         if (listMode === 'select') { listSel.has(id) ? listSel.delete(id) : listSel.add(id); renderList(); return; }
@@ -3174,9 +3189,11 @@ function bindUI() {
     // compose
     $root.on('click', '.ism-crow', function () {
         const id = $(this).data('id');
+        if (inviteMemberIds().includes(id) || !visibleContacts().some(p => p.id === id)) return;
         composeSel = composeSel.includes(id) ? composeSel.filter(x => x !== id) : [...composeSel, id];
         renderCompose();
     });
+    $root.on('input', '.ism-invite-search input', renderCompose);
     $root.on('click', '.ism-cstart', startCompose);
 
     // input
@@ -3795,8 +3812,59 @@ async function regenerateLast() {
     generateTexts(currentThread, task, { notify: false });
 }
 
+function resetCompose() {
+    composeSel = [];
+    composeInviteTid = null;
+    $root?.find('.ism-cgname, .ism-invite-search input').val('');
+}
+
+function openCompose(inviteTid = null) {
+    resetCompose();
+    composeInviteTid = inviteTid;
+    setView('compose');
+}
+
+function inviteMemberIds() {
+    const tc = composeInviteTid && contactById(composeInviteTid);
+    return !tc ? [] : tc.type === 'group' ? [...new Set(tc.members || [])] : [tc.id];
+}
+
+function addPeopleToThread(tid, selected) {
+    const tc = contactById(tid), st = store();
+    if (!tc || !st) return null;
+    const existing = tc.type === 'group' ? [...new Set(tc.members || [])] : [tc.id];
+    const allowed = new Set(visibleContacts().map(p => p.id));
+    const added = [...new Set(selected)].filter(id => allowed.has(id) && !existing.includes(id) && id !== 'user');
+    if (!added.length) return null;
+    if (tc.type === 'group') {
+        const g = st.groups.find(x => 'grp:' + x.id === tid);
+        if (!g) return null;
+        g.members = [...existing, ...added];
+        const th = thread(tid);
+        if (th) {
+            const msgs = th.messages || [];
+            (th.memberEvents ||= []).push({ after: msgs[msgs.length - 1]?.id || null, index: msgs.length, names: added.map(threadName) });
+        }
+        return tid;
+    }
+    // 개인톡은 그대로 두고 새 그룹 ID와 빈 기록을 사용한다. 유저는 원래 그룹 모델에서 암묵적 멤버.
+    const members = [...existing, ...added];
+    const g = { id: uid(), name: members.map(threadName).join(', '), members };
+    st.groups.push(g);
+    thread('grp:' + g.id);
+    return 'grp:' + g.id;
+}
+
 function startCompose() {
     if (!composeSel.length) return;
+    if (composeInviteTid) {
+        const tid = addPeopleToThread(composeInviteTid, composeSel);
+        if (!tid) return;
+        resetCompose();
+        persist();
+        openThread(tid);
+        return;
+    }
     if (composeSel.length === 1) { openThread(composeSel[0]); return; }
     const st = store();
     const names = composeSel.map(threadName);
@@ -3897,7 +3965,8 @@ function closePhone(e) {
     if (e?.type === 'click' && Date.now() - openedAt < 600) { dlog('close ignored (just opened)'); return; }
     dlog('close phone', e?.type || 'code', e?.target?.className?.toString?.().slice(0, 40) || '');
     phoneOpen = false;
-    resumeThread = view === 'thread' && currentThread ? currentThread : null;
+    resumeThread = view === 'thread' && currentThread ? currentThread : (view === 'compose' ? composeInviteTid : null);
+    resetCompose();
     closeSheet();
     closeContext();
     closeViewer();
@@ -4078,15 +4147,26 @@ function deleteThreads(ids) {
 }
 
 function renderCompose() {
+    const invite = !!composeInviteTid;
+    const existing = new Set(inviteMemberIds());
     const people = visibleContacts();
+    // 이미 참여 중인 사람은 연락처 목록에서 숨겨졌더라도 표시한다.
+    if (invite) for (const id of existing) {
+        const c = contactById(id);
+        if (c && !people.some(p => p.id === id)) people.push(c);
+    }
+    const q = invite ? String($root.find('.ism-invite-search input').val() || '').trim().toLowerCase() : '';
+    $root.find('.ism-chead b').text(invite ? '사람 추가' : '새로운 메시지');
+    $root.find('.ism-cto-label').text(invite ? '추가할 사람:' : '받는 사람:');
+    $root.find('.ism-invite-search').prop('hidden', !invite);
     $root.find('.ism-chips').html(composeSel.map(id => `<span class="ism-chip">${esc(threadName(id))}</span>`).join(''));
-    $root.find('.ism-cgname').toggle(composeSel.length > 1);
-    $root.find('.ism-cstart').prop('disabled', !composeSel.length).text(composeSel.length > 1 ? '그룹 만들기' : '시작');
+    $root.find('.ism-cgname').toggle(!invite && composeSel.length > 1);
+    $root.find('.ism-cstart').prop('disabled', !composeSel.length).text(invite ? '완료' : composeSel.length > 1 ? '그룹 만들기' : '시작');
     $root.find('.ism-clist').html(
-        people.map(p => `
-<div class="ism-crow${composeSel.includes(p.id) ? ' sel' : ''}" data-id="${esc(p.id)}">
+        people.filter(p => !q || p.name.toLowerCase().includes(q)).map(p => `
+<div class="ism-crow${existing.has(p.id) ? ' ism-member-existing' : composeSel.includes(p.id) ? ' sel' : ''}" data-id="${esc(p.id)}"${existing.has(p.id) ? ' aria-disabled="true"' : ''}>
   ${avatarHtml(p, 36)}
-  <div class="ism-cname"><b>${esc(p.name)}</b></div>
+  <div class="ism-cname"><b>${esc(p.name)}</b>${existing.has(p.id) ? '<span>이미 참여 중</span>' : ''}</div>
   <span class="ism-chk">${SVG_CHECK}</span>
 </div>`).join('') +
         (npcContacts().length ? '' : '<div class="ism-hint">인물은 확장 탭 → iMessage → 인물에서 추가할 수 있어요.</div>'),
@@ -4108,12 +4188,21 @@ function renderThread() {
     const now = displayNow();
     let html = `<div class="ism-thread-top">${avatarHtml(tc, 76)}<div>${esc(tc.name)}</div><span>${isGroup ? groupMembers(tc).map(m => esc(m.name)).join(', ') : 'iMessage'}</span></div>`;
     let prevTime = null;
+    const memberEvents = isGroup ? store()?.threads?.[tid]?.memberEvents || [] : [];
+    const memberNotices = new Map();
+    for (const ev of memberEvents) {
+        const anchor = ev.after ? msgs.findIndex(m => m.id === ev.after) : -1;
+        const pos = anchor >= 0 ? anchor + 1 : Math.min(msgs.length, Math.max(0, ev.index || 0));
+        const names = (ev.names || []).map(esc).join(', ');
+        if (names) memberNotices.set(pos, (memberNotices.get(pos) || '') + `<div class="ism-member-notice">${names} 님이 대화에 추가되었습니다.</div>`);
+    }
 
     let lastUserIdx = -1;
     msgs.forEach((m, i) => { if (m.sender === 'user') lastUserIdx = i; });
     const repliedAfter = lastUserIdx >= 0 && msgs.slice(lastUserIdx + 1).some(m => m.sender !== 'user');
 
     msgs.forEach((m, i) => {
+        if (memberNotices.has(i)) html += memberNotices.get(i);
         const d = fromStamp(m.time) || now;
         const sepBefore = !prevTime || (d - prevTime) > 60 * 60 * 1000 || !sameDay(d, prevTime);
         if (sepBefore) html += `<div class="ism-sep">${fmtSeparator(d, now)}</div>`;
@@ -4158,6 +4247,7 @@ function renderThread() {
         }
         prevTime = d;
     });
+    if (memberNotices.has(msgs.length)) html += memberNotices.get(msgs.length);
     // 맨 아래 보고 있을 때만 새 문자 따라 내려감. 위로 올려 읽는 중이면 그 자리 유지
     const el = $t[0];
     const stick = forceBottom || renderedTid !== tid || !el || (el.scrollHeight - el.scrollTop - el.clientHeight < 120);
