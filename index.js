@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.23';
+const ISM_VERSION = '3.34.24';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2826,7 +2826,6 @@ function buildUI() {
           <button class="ism-cstart ism-link" disabled>시작</button>
         </div>
         <div class="ism-cto"><span class="ism-cto-label">받는 사람:</span><span class="ism-chips"></span></div>
-        <label class="ism-invite-search" hidden>${SVG_SEARCH}<input type="search" placeholder="연락처 검색" autocomplete="off"></label>
         <input class="ism-cgname" type="text" placeholder="그룹 이름 (2명 이상 선택 시)">
         <div class="ism-clist"></div>
       </section>
@@ -3193,7 +3192,6 @@ function bindUI() {
         composeSel = composeSel.includes(id) ? composeSel.filter(x => x !== id) : [...composeSel, id];
         renderCompose();
     });
-    $root.on('input', '.ism-invite-search input', renderCompose);
     $root.on('click', '.ism-cstart', startCompose);
 
     // input
@@ -3815,7 +3813,7 @@ async function regenerateLast() {
 function resetCompose() {
     composeSel = [];
     composeInviteTid = null;
-    $root?.find('.ism-cgname, .ism-invite-search input').val('');
+    $root?.find('.ism-cgname').val('');
 }
 
 function openCompose(inviteTid = null) {
@@ -4155,18 +4153,16 @@ function renderCompose() {
         const c = contactById(id);
         if (c && !people.some(p => p.id === id)) people.push(c);
     }
-    const q = invite ? String($root.find('.ism-invite-search input').val() || '').trim().toLowerCase() : '';
     $root.find('.ism-chead b').text(invite ? '사람 추가' : '새로운 메시지');
     $root.find('.ism-cto-label').text(invite ? '추가할 사람:' : '받는 사람:');
-    $root.find('.ism-invite-search').prop('hidden', !invite);
     $root.find('.ism-chips').html(composeSel.map(id => `<span class="ism-chip">${esc(threadName(id))}</span>`).join(''));
     $root.find('.ism-cgname').toggle(!invite && composeSel.length > 1);
     $root.find('.ism-cstart').prop('disabled', !composeSel.length).text(invite ? '완료' : composeSel.length > 1 ? '그룹 만들기' : '시작');
     $root.find('.ism-clist').html(
-        people.filter(p => !q || p.name.toLowerCase().includes(q)).map(p => `
+        people.map(p => `
 <div class="ism-crow${existing.has(p.id) ? ' ism-member-existing' : composeSel.includes(p.id) ? ' sel' : ''}" data-id="${esc(p.id)}"${existing.has(p.id) ? ' aria-disabled="true"' : ''}>
   ${avatarHtml(p, 36)}
-  <div class="ism-cname"><b>${esc(p.name)}</b>${existing.has(p.id) ? '<span>이미 참여 중</span>' : ''}</div>
+  <div class="ism-cname"><b>${esc(p.name)}</b></div>
   <span class="ism-chk">${SVG_CHECK}</span>
 </div>`).join('') +
         (npcContacts().length ? '' : '<div class="ism-hint">인물은 확장 탭 → iMessage → 인물에서 추가할 수 있어요.</div>'),

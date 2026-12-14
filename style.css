@@ -1999,10 +1999,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 .ism-face-del { background: transparent; border: 0; color: inherit; font-size: 18px; opacity: .6; cursor: pointer; padding: 0 4px; }
 
 /* 사람 추가: 기존 새 메시지 화면 안에서만 적용 */
-#ism-root .ism-invite-search { display: flex; flex: 0 0 auto; align-items: center; gap: 7px; margin: 8px 16px; padding: 7px 10px; border-radius: 10px; background: var(--ism-line); color: var(--ism-sub); }
-#ism-root .ism-invite-search[hidden] { display: none !important; }
-#ism-root .ism-invite-search svg { flex: 0 0 18px; width: 18px; height: 18px; }
-#ism-root .ism-invite-search input { all: unset; min-width: 0; flex: 1; font-size: 15px; color: var(--ism-text); }
-#ism-root .ism-invite-search input::placeholder { color: var(--ism-sub); }
-#ism-root .ism-crow.ism-member-existing { opacity: .4; cursor: default; }
+#ism-root .ism-crow.ism-member-existing { cursor: default; }
+/* 흐림은 연락처 내용에만 적용하여 행 구분선은 새 메시지와 동일하게 유지 */
+#ism-root .ism-crow.ism-member-existing > * { opacity: .4; }
 #ism-root .ism-member-notice { margin: 10px 16px; text-align: center; font-size: 12px; color: var(--ism-sub); overflow-wrap: anywhere; }
