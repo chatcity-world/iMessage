@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.20';
+const ISM_VERSION = '3.34.21';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1098,15 +1098,22 @@ function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSk
 
 /* ---------- 캐릭터가 보내는 사진 ----------
  * 1순위: 서버 플러그인 imessage-img (Codex CLI image_gen, ChatGPT 로그인)
- * 2순위: 실리태번 기본 '이미지 생성' 확장 (/sd 명령, 그 확장에서 고른 소스로 생성)
+ * 2순위: Pollinations Classic (무료, API 키 불필요, 레퍼런스 미전송)
+ * 3순위: 실리태번 기본 '이미지 생성' 확장 (/sd 명령, 그 확장에서 고른 소스로 생성)
  */
 let picPlugin = false;
-async function checkPicPlugin() {
+let picPluginCheck = null;
+function checkPicPlugin() {
+    if (picPluginCheck) return picPluginCheck;
+    picPluginCheck = probePicPlugin().finally(() => { picPluginCheck = null; });
+    return picPluginCheck;
+}
+async function probePicPlugin() {
     try {
-        const r = await fetch('/api/plugins/imessage-img/ping');
+        const r = await fetch('/api/plugins/imessage-img/ping', { signal: AbortSignal.timeout(35000) });
         const j = r.ok ? await r.json() : null;
-        picPlugin = !!j?.ok;
-        dlog('pic plugin', picPlugin ? `${j.version || 'ok'}${j.login ? ' · 로그인: ' + String(j.login).slice(0, 60) : ''}` : (r.ok && j ? `Codex 실행 실패: ${String(j.version || j.error || '').slice(0, 160)}` : `없음 (${r.status})`), '· 플러그인', j?.pluginVersion || '옛 버전', '· 이미지 생성 확장', sdAvailable() ? '있음' : '없음');
+        picPlugin = !!j?.ok && !/not logged in|not authenticated|no authentication/i.test(String(j?.login || ''));
+        dlog('pic plugin', picPlugin ? `${j.version || 'ok'}${j.login ? ' · 로그인: ' + String(j.login).slice(0, 60) : ''}` : (r.ok && j ? `Codex 실행 실패: ${String(j.version || j.error || '').slice(0, 160)}` : `없음 (${r.status})`), '· 플러그인', j?.pluginVersion || '옛 버전', '· Pollinations Classic 무료 fallback', '· 이미지 생성 확장', sdAvailable() ? '있음' : '없음');
         if (r.ok && j) notifyPluginUpdate(j.pluginVersion);
     } catch { picPlugin = false; }
 }
@@ -1175,7 +1182,7 @@ function sdAvailable() {
 }
 
 /** 사진 기능을 쓸 수 있나 (프롬프트에 사진 안내를 넣을지) */
-function picReady() { return picPlugin || sdAvailable(); }
+function picReady() { return true; } // 키 없이 쓸 수 있는 Pollinations Classic을 항상 후보로 둠
 
 /** 프사 주소 → 원본 크기 주소 (썸네일은 너무 작음) */
 function fullAvatarSrc(src) {
@@ -1218,7 +1225,7 @@ function reactRule(tid, group) {
     return `- Optional tapback on one of ${user}'s latest messages (${list}), as its own line: ${pre}[REACT: <number> haha or one emoji] — pick the message it fits. Sometimes, at most one per person.`;
 }
 
-/** 프사(레퍼런스)가 있는 사람은 사진 설명에 얼굴·체형 묘사를 쓰지 않게 (과장돼서 얼굴이 이상해짐) — 프사가 얼굴을 대신함 */
+/** 실재하는 얼굴 레퍼런스인지 검사 (Codex에서만 사용) */
 function hasRealAvatar(src) { return !!src && !/^data:image\/svg/.test(src) && !/img\/ai4\.png$/.test(src); }
 /** 사진 생성 때 참고할 얼굴: 따로 넣은 얼굴 사진 → 없으면 프사 */
 function faceOf(id, avatar) {
@@ -1233,14 +1240,8 @@ function faceOf(id, avatar) {
 function picAppearanceRule(tid) {
     const tc = contactById(tid);
     const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
-    const withPhoto = people.filter(p => hasRealAvatar(faceOf(p.id, p.avatar))).map(p => p.name);
-    if (hasRealAvatar(faceOf('user', userAvatarUrl()))) withPhoto.push(userName());
-    const without = people.filter(p => !hasRealAvatar(faceOf(p.id, p.avatar))).map(p => p.name);
-    if (!hasRealAvatar(faceOf('user', userAvatarUrl()))) without.push(userName());
-    return [
-        withPhoto.length ? `Do NOT describe the face, facial features, hair, skin, body or build of ${withPhoto.join(', ')} — their profile picture is used as the appearance reference, so just name them.` : '',
-        without.length ? `For ${without.join(', ')} (no profile picture), briefly describe their appearance as in their character card/profile (age, hair, build), plainly and without exaggeration.` : '',
-    ].filter(Boolean).join(' ');
+    const names = [...new Set([...people.map(p => p.name), userName()].filter(Boolean))];
+    return `For any visible person${names.length ? ' (including ' + names.join(', ') + ')' : ''}, include a brief, plain description of established appearance (hair, age as an adult if known, build and distinguishing features) from the character card/profile or story. Do not invent unknown details, exaggerate proportions or describe people who are not in the photo. The text-only image fallback needs these details; if a reference image is attached, it takes priority over the description.`;
 }
 
 /** 사진 속 인물 외모 참고용 프사: 사진에 나오는 사람만 (음식·풍경·물건 사진엔 안 붙임)
@@ -1323,6 +1324,66 @@ async function describeViaPlugin(dataUrl) {
     return String(j.text).trim();
 }
 
+/** Pollinations Classic: API 키 없이 텍스트만 전달. IP당 한 번에 하나, 요청 간격 45초. */
+const POLLINATIONS_CLASSIC = 'https://image.pollinations.ai/prompt/';
+const POLLINATIONS_INTERVAL = 45000;
+let pollinationsQueue = Promise.resolve();
+let pollinationsNextAt = 0;
+
+function picViaPollinations(prompt) {
+    const job = pollinationsQueue.then(async () => {
+        const description = String(prompt || '').trim();
+        if (!description) throw new Error('Pollinations 사진 설명이 비어 있어요');
+        const finalPrompt = [description.slice(0, 2000),
+            'candid smartphone photo sent in a text message, natural light, casual framing, natural proportions, no added text or border',
+        ].join(', ');
+        const url = new URL(POLLINATIONS_CLASSIC + encodeURIComponent(finalPrompt));
+        url.searchParams.set('width', '768');
+        url.searchParams.set('height', '768');
+        url.searchParams.set('seed', String(Math.floor(Math.random() * 2147483647)));
+        url.searchParams.set('safe', 'true');
+        const delay = Math.max(0, pollinationsNextAt - Date.now());
+        if (delay) {
+            dlog('pic pollinations queue', Math.ceil(delay / 1000) + 's');
+            await sleep(delay);
+        }
+        pollinationsNextAt = Date.now() + POLLINATIONS_INTERVAL;
+        dlog('pic pollinations start');
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 120000);
+        let blob;
+        try {
+            const response = await fetch(url.toString(), { signal: controller.signal, credentials: 'omit', cache: 'no-store' });
+            if (!response.ok) {
+                if (response.status === 402 || response.status === 429) {
+                    const retryAfter = response.headers.get('Retry-After');
+                    const seconds = Number(retryAfter);
+                    const retryMs = retryAfter && Number.isFinite(seconds) ? Math.max(0, seconds * 1000) : (retryAfter ? Date.parse(retryAfter) - Date.now() : 0);
+                    pollinationsNextAt = Math.max(pollinationsNextAt, Date.now() + (Number.isFinite(retryMs) && retryMs > 0 ? retryMs : POLLINATIONS_INTERVAL));
+                    throw new Error(`Pollinations 무료 생성 제한 (HTTP ${response.status}) — 잠시 후 다시 시도해 주세요`);
+                }
+                throw new Error(`Pollinations HTTP ${response.status}`);
+            }
+            const contentType = response.headers.get('Content-Type') || '';
+            if (!/^image\/(jpeg|png|webp)(?:;|$)/i.test(contentType)) throw new Error('Pollinations가 이미지 대신 다른 응답을 반환했어요');
+            blob = await response.blob();
+            if (!blob.size || blob.size > 20 * 1024 * 1024) throw new Error('Pollinations 이미지 크기가 올바르지 않아요');
+        } catch (e) {
+            if (controller.signal.aborted) throw new Error('Pollinations 사진 생성 시간 초과');
+            if (e instanceof TypeError) throw new Error('Pollinations에 연결할 수 없어요 (네트워크 또는 CORS 확인)');
+            throw e;
+        } finally {
+            clearTimeout(timeout);
+        }
+        // 기존 저장 로직 사용: 서버 업로드가 실패하면 data URL로 보존.
+        const photo = await prepPhoto(blob);
+        dlog('pic pollinations success', photo.w, photo.h);
+        return photo;
+    });
+    pollinationsQueue = job.catch(() => {});
+    return job;
+}
+
 async function picViaSd(prompt) {
     const c = ctx();
     const run = c.executeSlashCommandsWithOptions || c.executeSlashCommands;
@@ -1344,21 +1405,45 @@ async function generatePic(tid, id) {
     const find = () => threadMessages(tid).find(x => x.id === id);
     try {
         const m = find();
-        if (!m?.pic) return;
-        let p = null, err = null;
+        if (!m?.pic || m.img) return;
+        const prompt = String(m.pic).replace(/^\s*[^|]{1,120}\|\s*/, '').trim();
+        let p = null;
+        const errors = [];
+        // 초기 플러그인 검사 중이라면 먼저 결과를 기다림 (Codex 우선 유지).
+        if (picPluginCheck) await picPluginCheck;
         if (picPlugin) {
             let refs = [];
             try { refs = await picRefs(tid, m.sender, m.pic); } catch { /* ignore */ }
             dlog('pic refs', refs.map(r => r.name).join(', ') || 'none');
-            try { p = await picViaPlugin(String(m.pic).replace(/^\s*[^|]{1,120}\|\s*/, ''), refs); } catch (e) { err = e; dlog('pic plugin fail', String(e?.message || e).slice(0, 150)); }
+            try {
+                p = await picViaPlugin(prompt, refs);
+                dlog('pic codex success');
+            } catch (e) {
+                errors.push('Codex: ' + String(e?.message || e));
+                dlog('pic plugin fail', String(e?.message || e).slice(0, 150));
+            }
         }
-        if (!p && sdAvailable()) {
-            try { p = await picViaSd(String(m.pic).replace(/^\s*[^|]{1,120}\|\s*/, '')); err = null; } catch (e) { err = e; dlog('pic sd fail', String(e?.message || e).slice(0, 150)); }
+        // Codex 미연결/실패 → 무료 Classic. refs, API 키, ST 이미지 설정 불필요.
+        if (!p && find()) {
+            try { p = await picViaPollinations(prompt); }
+            catch (e) {
+                errors.push(String(e?.message || e));
+                dlog('pic pollinations fail', String(e?.message || e).slice(0, 150));
+            }
         }
-        if (!p) throw err || new Error('사진을 만들 수 있는 방법이 없어요');
+        // 기존 실리태번 이미지 생성 fallback 유지 (사용자가 설정한 소스 사용).
+        if (!p && find() && sdAvailable()) {
+            try { p = await picViaSd(prompt); }
+            catch (e) {
+                errors.push('ST: ' + String(e?.message || e));
+                dlog('pic sd fail', String(e?.message || e).slice(0, 150));
+            }
+        }
+        if (!find()) return;
+        if (!p) throw new Error(errors.join(' / ') || '사진을 만들 수 있는 방법이 없어요');
         const m2 = find();
         if (!m2) return;
-        m2.img = p.src; m2.iw = p.w; m2.ih = p.h; m2.cap = String(m2.pic).replace(/^\s*[^|]{1,120}\|\s*/, '');
+        m2.img = p.src; m2.iw = p.w; m2.ih = p.h; m2.cap = prompt;
         delete m2.picFail;
         await persist();
         rerender();
@@ -1366,7 +1451,7 @@ async function generatePic(tid, id) {
         dlog('pic fail', String(e?.message || e).slice(0, 200));
         const m2 = find();
         if (m2) { m2.picFail = true; await persist(); rerender(); }
-        window.toastr?.error?.('사진 생성 실패: ' + String(e?.message || e).slice(0, 160), 'iMessage');
+        window.toastr?.error?.('사진 생성 실패: ' + String(e?.message || e).slice(0, 240), 'iMessage');
     } finally {
         picRunning.delete(id);
     }
@@ -2974,11 +3059,12 @@ function bindUI() {
     $root.on('keydown', '.ism-rename-in', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); $root.find('.ism-sheet [data-a=rename]').trigger('click'); } });
     $root.on('click', '[data-retry]', function () {
         const id = this.dataset.retry;
-        const m = threadMessages(currentThread).find(x => x.id === id);
+        const tid = currentThread;
+        const m = threadMessages(tid).find(x => x.id === id);
         if (!m) return;
         delete m.picFail; rerender();
-        if (picReady()) generatePic(currentThread, id);
-        else checkPicPlugin().then(() => picReady() ? generatePic(currentThread, id) : (m.picFail = true, rerender(), window.toastr?.error?.('사진을 만들 방법이 없어요. 이미지 생성 확장을 켜거나 imessage-img 플러그인을 설치해 주세요.', 'iMessage')));
+        checkPicPlugin();
+        generatePic(tid, id);
     });
     $root.on('change', '.ism-file', function () {
         const f = this.files?.[0];
