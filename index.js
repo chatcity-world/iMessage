@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.29';
+const ISM_VERSION = '3.34.30';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1922,7 +1922,7 @@ async function runQueue() {
                     th.messages.push(pmsg);
                     setTyping(job.tid, false);
                     rerender();
-                    if (job.notify && !isThreadVisible(job.tid)) showBanner(job.tid, pmsg);
+                    notifyIncoming(job, pmsg);
                     generatePic(job.tid, pmsg.id);
                     const rest = items[i].text.replace(/§P\d+§/g, '').trim();
                     if (!rest) continue;
@@ -1942,7 +1942,7 @@ async function runQueue() {
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
                 setTyping(job.tid, false);
                 rerender();
-                if (!isUser && job.notify && !isThreadVisible(job.tid)) showBanner(job.tid, msg);
+                if (!isUser) notifyIncoming(job, msg);
             }
             await persist();
             renderBadge();
@@ -2861,7 +2861,7 @@ function scheduleDetect() {
 
 /* ------------------------------------------------------------------ UI */
 
-const ICON_MESSAGES = `<svg viewBox="0 0 60 60" class="ism-appicon"><defs><linearGradient id="ismg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#67FF81"/><stop offset="1" stop-color="#01B41F"/></linearGradient></defs><rect width="60" height="60" rx="13.5" fill="url(#ismg)"/><path d="M30 13c-10.5 0-19 6.9-19 15.4 0 4.8 2.7 9.1 7 11.9-.3 2.3-1.4 4.6-3.4 6.4 3.6-.2 6.8-1.6 9.1-3.5 2 .5 4.1.8 6.3.8 10.5 0 19-6.9 19-15.5S40.5 13 30 13z" fill="#fff"/></svg>`;
+const ICON_MESSAGES = `<svg viewBox="0 0 60 60" class="ism-appicon" style="background:linear-gradient(to bottom,#67FF81,#01B41F)!important;border-radius:22.5%!important;"><path d="M30 13c-10.5 0-19 6.9-19 15.4 0 4.8 2.7 9.1 7 11.9-.3 2.3-1.4 4.6-3.4 6.4 3.6-.2 6.8-1.6 9.1-3.5 2 .5 4.1.8 6.3.8 10.5 0 19-6.9 19-15.5S40.5 13 30 13z" fill="#fff" style="fill:#fff!important;stroke:none!important;"/></svg>`;
 const SVG_SIGNAL = `<svg viewBox="0 0 18 12" width="17" height="11"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="5" y="5.5" width="3" height="6.5" rx="1"/><rect x="10" y="3" width="3" height="9" rx="1"/><rect x="15" y="0" width="3" height="12" rx="1"/></svg>`;
 const SVG_WIFI = `<svg viewBox="0 0 16 12" width="16" height="11"><path d="M8 2.6c2.3 0 4.4.9 6 2.4l1.1-1.1C13.2 2 10.7 1 8 1S2.8 2 .9 3.9L2 5c1.6-1.5 3.7-2.4 6-2.4zm0 3.2c1.4 0 2.7.5 3.7 1.4l1.1-1.1C11.5 4.9 9.8 4.2 8 4.2S4.5 4.9 3.2 6.1l1.1 1.1C5.3 6.3 6.6 5.8 8 5.8zm0 3.2c-.6 0-1.1.2-1.5.6L8 11.1l1.5-1.5c-.4-.4-.9-.6-1.5-.6z"/></svg>`;
 const SVG_BATTERY = `<svg viewBox="0 0 27 13" width="25" height="12"><rect x=".5" y=".5" width="22" height="12" rx="3.5" fill="none" stroke="currentColor" opacity=".4"/><rect x="2" y="2" width="17" height="9" rx="2"/><path d="M24 4.5v4c.8-.3 1.5-1.1 1.5-2s-.7-1.7-1.5-2z" opacity=".4"/></svg>`;
@@ -3454,7 +3454,7 @@ function bindUI() {
         try { $launcher[0].setPointerCapture(e.pointerId); } catch { /* ignore */ }
     });
     $launcher.on('pointermove', (e) => {
-        if (!drag) return;
+        if (!drag || !validLauncherViewport(window.innerWidth, window.innerHeight)) return;
         const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
         if (!drag.moved && Math.hypot(dx, dy) < 6) return;
         drag.moved = true;
@@ -3472,6 +3472,7 @@ function bindUI() {
             const r = $launcher[0].getBoundingClientRect();
             const vv = window.visualViewport;
             const W = vv?.width || window.innerWidth, H = vv?.height || window.innerHeight;
+            if (!validLauncherViewport(W, H) || !validLauncherViewport(window.innerWidth, window.innerHeight)) { drag = null; return; }
             settings()[noFrame() ? 'launcherPos' : 'launcherPosPC'] = { left: (r.left - (vv?.offsetLeft || 0)) / W, top: (r.top - (vv?.offsetTop || 0)) / H };
             applyLauncher();
             save();
@@ -3522,6 +3523,10 @@ function updateViewport() {
     $root.toggleClass('ism-kb', focused || (!!v && window.innerHeight - v.height > 150));
 }
 
+function validLauncherViewport(w, h) {
+    return Number.isFinite(w) && Number.isFinite(h) && w >= 60 && h >= 60;
+}
+
 function applyLauncher() {
     if (!$launcher) return;
     const s = settings();
@@ -3535,10 +3540,12 @@ function applyLauncher() {
         if (s.enabled && available() && !floating) ib.style.removeProperty('display');
         else ib.style.setProperty('display', 'none', 'important');
     }
-    const pc = !noFrame();
-    document.documentElement.classList.toggle('ism-pc-launch', !(pc ? s.launcherPosPC : s.launcherPos) && floating && s.enabled && available());
     const v = window.visualViewport;
     const W = v?.width || window.innerWidth, H = v?.height || window.innerHeight;
+    // 레이아웃 전환/백그라운드에서 1×1 같은 임시 크기가 들어와도 위치를 덮어쓰지 않음.
+    if (!validLauncherViewport(W, H) || !validLauncherViewport(window.innerWidth, window.innerHeight)) return;
+    const pc = !noFrame();
+    document.documentElement.classList.toggle('ism-pc-launch', !(pc ? s.launcherPosPC : s.launcherPos) && floating && s.enabled && available());
     const vx = v?.offsetLeft || 0, vy = v?.offsetTop || 0;
     const off = fixedOffset();
     const place = (x, y) => {
@@ -3562,7 +3569,7 @@ function applyLauncher() {
 /** 다른 탭·패널·메뉴가 위에 열려 있으면(채팅 화면이 안 보이면) 떠 있는 버튼 숨김 */
 function coverCheck() {
     const l = $launcher?.[0];
-    if (!l || l.style.display === 'none') return;
+    if (!l || l.style.display === 'none' || !validLauncherViewport(window.innerWidth, window.innerHeight)) return;
     let hide = false;
     const chat = document.getElementById('chat');
     if (!chat || !chat.getClientRects().length || chat.getBoundingClientRect().width < 50) hide = true;
@@ -3591,11 +3598,13 @@ function healLauncher() {
     if (!$launcher || $launcher[0].style.display === 'none') return;
     const r = $launcher[0].getBoundingClientRect();
     const W = window.innerWidth, H = window.innerHeight;
-    if (r.width && r.right > 20 && r.bottom > 20 && r.left < W - 20 && r.top < H - 20 && r.top >= 0) return;
-    dlog('launcher off-screen → reset', { l: Math.round(r.left), t: Math.round(r.top), W, H });
+    if (!validLauncherViewport(W, H) || !validLauncherViewport(window.visualViewport?.width || W, window.visualViewport?.height || H) || !r.width || !r.height) return;
+    if (r.right > 20 && r.bottom > 20 && r.left < W - 20 && r.top < H - 20 && r.top >= 0) return;
     const s = settings();
-    if (!s.launcherPos && !s.launcherPosPC) return;
-    delete s.launcherPos; delete s.launcherPosPC;
+    const key = noFrame() ? 'launcherPos' : 'launcherPosPC';
+    if (!s[key]) return;
+    dlog('launcher off-screen → reset', { l: Math.round(r.left), t: Math.round(r.top), W, H });
+    delete s[key]; // 현재 화면 모드의 위치만 복구
     save();
     applyLauncher();
 }
@@ -4475,27 +4484,54 @@ function renderBadge() {
 /* -------------------------------------------------------------- banner */
 
 let bannerTimer = null;
+let bannerSerial = 0;
+
+function notifyIncoming(job, msg) {
+    if (msg.sender === 'user') return;
+    const visible = isThreadVisible(job.tid);
+    dlog('notify incoming', { thread: threadName(job.tid), visible, requested: job.notify !== false });
+    // 수동 생성/재생성/재초대 요청이어도, 기다리는 중 방을 나갔다면 새 문자는 알림을 띄움.
+    if (visible) return;
+    showBanner(job.tid, msg);
+}
 
 function showBanner(tid, msg) {
     const s = settings();
-    if (!$banner || !s.bannerEnabled) { if (s.sound) playChime(); return; }
-    applyLook();
-    const tc = contactById(tid);
-    const sender = contactById(msg.sender) || tc;
-    const isGroup = tc?.type === 'group';
-    $banner.data('tid', tid).html(`
-      <div class="ism-bn-avatar"><img src="${esc(sender?.avatar || '')}">${ICON_MESSAGES}</div>
-      <div class="ism-bn-body">
-        <div class="ism-bn-top"><b>${esc(sender?.name)}</b><span>지금</span></div>
-        ${isGroup ? `<div class="ism-bn-sub">${esc(tc.name)}</div>` : ''}
-        <div class="ism-bn-text">${msg.img || msg.pic ? '사진' : esc(msg.text)}</div>
-      </div>`);
-    $banner.removeClass('show');
-    void $banner[0].offsetWidth;
-    $banner.addClass('show');
+    const serial = ++bannerSerial;
+    dlog('notify start', { banner: !!s.bannerEnabled, sound: !!s.sound });
+    // 같은 수신 이벤트에서 배너와 소리를 시작하되, 한쪽 오류가 다른 쪽을 막지 않게 함.
+    try {
+        if (s.bannerEnabled) {
+            if (!$banner?.[0]) throw new Error('banner element missing');
+            if (!document.documentElement.contains($banner[0])) document.documentElement.appendChild($banner[0]);
+            applyLook();
+            const tc = contactById(tid);
+            const sender = contactById(msg.sender) || tc;
+            const isGroup = tc?.type === 'group';
+            $banner.data('tid', tid).html(`
+              <div class="ism-bn-avatar"><img src="${esc(sender?.avatar || '')}">${ICON_MESSAGES}</div>
+              <div class="ism-bn-body">
+                <div class="ism-bn-top"><b>${esc(sender?.name)}</b><span>지금</span></div>
+                ${isGroup ? `<div class="ism-bn-sub">${esc(tc.name)}</div>` : ''}
+                <div class="ism-bn-text">${msg.img || msg.pic ? '사진' : esc(msg.text)}</div>
+              </div>`);
+            $banner.removeClass('show');
+            void $banner[0].offsetWidth;
+            $banner.addClass('show');
+            clearTimeout(bannerTimer);
+            bannerTimer = setTimeout(hideBanner, Math.max(2, +s.bannerDuration || 5) * 1000);
+            dlog('notify banner shown');
+            // 애니메이션 뒤에도 숨겨져 있는지 실제 표시 상태 확인.
+            setTimeout(() => {
+                if (serial !== bannerSerial || !$banner?.[0] || !$banner.hasClass('show')) return;
+                try {
+                    const el = $banner[0], cs = getComputedStyle(el), r = el.getBoundingClientRect();
+                    dlog('notify banner state', { display: cs.display, visibility: cs.visibility, opacity: cs.opacity, x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) });
+                } catch (e) { dlog('notify banner state error', String(e?.message || e)); }
+            }, 550);
+        }
+    } catch (e) { dlog('notify banner error', String(e?.message || e)); }
     if (s.sound) playChime();
-    clearTimeout(bannerTimer);
-    bannerTimer = setTimeout(hideBanner, Math.max(2, +s.bannerDuration || 5) * 1000);
 }
 
 function hideBanner() { $banner?.removeClass('show'); }
@@ -4511,7 +4547,7 @@ function unlockAudio() {
     respectSilentMode();
     try {
         audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
-        if (audioCtx.state !== 'running') audioCtx.resume();
+        if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
         // 무음 1프레임 재생으로 잠금 해제
         const b = audioCtx.createBuffer(1, 1, 22050);
         const src = audioCtx.createBufferSource();
@@ -4521,12 +4557,18 @@ function unlockAudio() {
 ['touchend', 'pointerdown', 'keydown', 'click'].forEach(ev => document.addEventListener(ev, unlockAudio, { passive: true }));
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') unlockAudio(); });
 
-function playChime() {
+async function playChime() {
     respectSilentMode();
     try { navigator.vibrate?.([30, 60, 30]); } catch { /* 아이폰 사파리는 진동 미지원 */ }
     try {
         audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
-        if (audioCtx.state !== 'running') audioCtx.resume();
+        if (audioCtx.state !== 'running') {
+            let timer;
+            try {
+                await Promise.race([audioCtx.resume(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('AudioContext resume timeout: ' + audioCtx.state)), 1500); })]);
+            } finally { clearTimeout(timer); }
+        }
+        if (audioCtx.state !== 'running') throw new Error('AudioContext ' + audioCtx.state);
         const t0 = audioCtx.currentTime + 0.02;
         [[1318.5, 0], [1046.5, 0.12], [1568, 0.24]].forEach(([f, dt]) => {
             const o = audioCtx.createOscillator();
@@ -4540,7 +4582,8 @@ function playChime() {
             o.start(t0 + dt);
             o.stop(t0 + dt + 0.35);
         });
-    } catch { /* ignore */ }
+        dlog('notify sound scheduled', audioCtx.state);
+    } catch (e) { dlog('notify sound error', String(e?.message || e)); }
 }
 
 /* ------------------------------------------------------------ settings */
