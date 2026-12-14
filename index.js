@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.28';
+const ISM_VERSION = '3.34.29';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -2548,11 +2548,73 @@ function pickSender(text, pos, msg) {
     return isMultiCard(mainContact()) ? null : mainContact();
 }
 
-/** 메인 메시지에 문자 장면이 있나 (키워드 / "이름: 내용" 줄 2개 이상) */
+/** 문자 수신 서술: 단순 진동/잠금 화면만으로는 문자를 만들지 않음.
+ *  명시적인 발신자 표현이나 휴대폰+문자 맥락이 함께 있을 때만 확장 감지.
+ *  인덱스를 보존해야 발신자 판정에서 같은 위치를 사용할 수 있음. */
+function textingCue(text, isUser = false) {
+    text = String(text || '');
+    const legacyLower = text.replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』/g, m => ' '.repeat(m.length)).toLowerCase();
+    const lower = legacyLower.replace(/`[^`\n]*`/g, m => ' '.repeat(m.length));
+    let hit = null, pos = -1, senderPos = null;
+    for (const k of keywordList()) {
+        const i = legacyLower.indexOf(k.toLowerCase());
+        if (i >= 0 && (pos < 0 || i < pos)) { hit = k; pos = i; }
+    }
+    if (!isUser) {
+        const device = /\b(?:smart\s*phone|cell\s*phone|mobile\s*phone|phone|handset|lock\s*screen|notification\s*(?:banner|preview)|message\s*app|imessage)\b|휴대폰|핸드폰|스마트폰|잠금\s*화면|폰\s*화면/i;
+        const signal = /\b(?:buzz(?:ed|es|ing)?|vibrat(?:e[ds]?|ion[s]?|ing)|bzz+t+|ding(?:ed|s)?|ping(?:ed|s)?|lit\s+up|lights?\s+up|flashed|glowed|popped\s+up|appeared|arrived|came\s+in)\b|진동|알림음|울렸|울린|화면이\s*켜|화면에\s*떴/i;
+        const message = /\b(?:texts?|messages?|sms|imessage|message\s+preview)\b|문자|메시지|메세지|카톡/i;
+        const bt = [...text.matchAll(/^\s*`([^`\n]+)`[ \t]*$/gm)];
+        // "a quiet message from Andrew", "a text from Mia" 등. 발신자 앞 위치를 기억.
+        for (const m of lower.matchAll(/\b(?:text(?:\s+message)?|message|sms|imessage|notification|reply)\s+from\s+(?=[\p{L}\p{N}])/giu)) {
+            const around = lower.slice(Math.max(0, m.index - 300), m.index + m[0].length + 180);
+            if (!device.test(around) && !/\b(?:received|got|arrived|incoming|unread|read|opened|displayed|showed|appeared|sat|popped\s+up)\b/.test(around)) continue;
+            if (!hit) { hit = '(incoming message from)'; pos = m.index; }
+            senderPos = m.index + m[0].length;
+            break;
+        }
+        if (!hit) {
+            // 진동이나 화면 점등은 문자 내용/알림과 가까이 있을 때만 감지.
+            for (const m of lower.matchAll(new RegExp(device.source, 'giu'))) {
+                const around = lower.slice(Math.max(0, m.index - 120), m.index + m[0].length + 360);
+                if (signal.test(around) && (message.test(around) || bt.some(b => b.index >= m.index && b.index <= m.index + 500))) {
+                    hit = '(phone message cue)'; pos = m.index; break;
+                }
+            }
+        }
+        if (!hit && extractNamedLines(text, peopleContacts()).length >= 2) { hit = '(group lines)'; pos = 0; }
+        if (!hit && bt.length >= 2) { hit = '(backtick lines)'; pos = bt[0].index; }
+        if (!hit && bt.length === 1) {
+            const around = lower.slice(Math.max(0, bt[0].index - 300), bt[0].index);
+            if (device.test(around) && (signal.test(around) || message.test(around))) { hit = '(phone backtick)'; pos = bt[0].index; }
+        }
+    }
+    if (!hit && isUser && extractNamedLines(text, peopleContacts()).length >= 2) { hit = '(group lines)'; pos = 0; }
+    if (!hit && isUser && backtickLines(text).length) { hit = '(backtick)'; pos = text.indexOf('`'); }
+    return { hit, pos, senderPos };
+}
+
+/** 명시적인 message from 뒤의 연락처 이름을 우선 사용. 다른 등장인물 이름에 끌려가지 않음. */
+function incomingSender(text, senderPos) {
+    if (!Number.isInteger(senderPos)) return null;
+    const tail = text.slice(senderPos);
+    const matches = [];
+    for (const p of peopleContacts()) {
+        const variants = new Set([p.name, ...String(p.name).split(/\s+/).filter(w => w.length >= 2), ...aliasesOf(p.name)]);
+        for (const nm of variants) {
+            if (!nm) continue;
+            const re = new RegExp(`^${reEsc(nm)}(?![\\p{L}\\p{N}])`, 'iu');
+            if (re.test(tail)) matches.push({ p, len: nm.length });
+        }
+    }
+    matches.sort((a,b) => b.len - a.len);
+    if (matches.length > 1 && matches[0].len === matches[1].len && matches.some(m => m.len === matches[0].len && m.p.id !== matches[0].p.id)) return null;
+    return matches[0]?.p || null;
+}
+
+/** 메인 메시지 감지와 중복 답장 확인에 같은 기준 사용 */
 function looksLikeTexting(text) {
-    const lower = String(text || '').toLowerCase();
-    if (keywordList().some(k => lower.includes(k.toLowerCase()))) return true;
-    return extractNamedLines(text, peopleContacts()).length >= 2;
+    return !!textingCue(text).hit;
 }
 
 async function checkMainChat(atIndex) {
@@ -2564,22 +2626,7 @@ async function checkMainChat(atIndex) {
     if (!msg || msg.is_system) return;
     if (msg.is_user && !s.detectUserMessages) return;
     const text = String(msg.mes || '');
-    // 따옴표 안 대사는 키워드 검색에서 뺌 ("단톡에서 맨날 싸우더라" 같은 말은 문자 장면이 아님). 위치는 그대로 유지
-    const lower = text.replace(/"[^"\n]*"|“[^”\n]*”|「[^」\n]*」|『[^』\n]*』/g, m => ' '.repeat(m.length)).toLowerCase();
-    let hit = null, pos = -1;
-    for (const k of keywordList()) {
-        const i = lower.indexOf(k.toLowerCase());
-        if (i >= 0 && (pos < 0 || i < pos)) { hit = k; pos = i; }
-    }
-    // 키워드가 없어도 "이름: 내용" 줄이 2개 이상이면 단톡 장면으로 봄
-    if (!hit && extractNamedLines(text, peopleContacts()).length >= 2) { hit = '(group lines)'; pos = 0; }
-    // 내 메시지에서 백틱(`…`)으로 감싼 줄 = 내가 보낸 문자 (이 채팅의 표기 방식)
-    if (!hit && msg.is_user && backtickLines(text).length) { hit = '(backtick)'; pos = text.indexOf('`'); }
-    // 캐릭터 메시지: 줄 전체가 백틱인 줄이 2개 이상이면 문자 장면 (예: _Ding!_ 다음에 `…` 줄들)
-    if (!hit && !msg.is_user) {
-        const bt = String(text).split(/\n/).filter(l => /^\s*`[^`]+`\s*$/.test(l));
-        if (bt.length >= 2) { hit = '(backtick lines)'; pos = text.indexOf(bt[0].trim()); }
-    }
+    const { hit, pos, senderPos } = textingCue(text, msg.is_user);
     if (!hit) { dlog(`#${idx}`, 'no texting cue'); return; }
     dlog(`#${idx}`, msg.is_user ? 'user' : (msg.name || 'char'), 'hit:', hit);
 
@@ -2658,7 +2705,7 @@ async function checkMainChat(atIndex) {
         return;
     }
 
-    const who = pickSender(text, pos, msg);
+    const who = incomingSender(text, senderPos) || pickSender(text, pos, msg);
     dlog(`#${idx}`, '1:1 ->', who?.name || '(none)');
     if (!who) return;
     // 내 메시지에 문자 내용이 따옴표/백틱으로 있으면 그대로 내 말풍선으로 넣고, 상대 답장은 따로 생성
