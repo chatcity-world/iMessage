@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.33';
+const ISM_VERSION = '3.34.34';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -885,6 +885,7 @@ function buildQuietPrompt(tid, task) {
         '- Never repeat what was already said or already agreed in the texts (plans, times, "see you later") — every new text says something new. If there is nothing new to say, send nothing.',
         ...langRules(tc?.type === 'group'),
         reactRule(tid, tc?.type === 'group'),
+        userTypingRule(tid),
         ...(picReady() ? [
             `- Photos: when ${user} explicitly asks for a photo or selfie and it is natural and possible in the story, include an actual [PIC: WHO | English description] line inside <sms>, not just a promise to send a photo. Place it among the first few message lines so it is not cut off. Unsolicited photos are rare. Write the photo on its own unformatted line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression (natural, low-key everyday poses) — consistent with established facts, no invented specifics (numbers, signs, names). ${picAppearanceRule(tid)}`,
         ] : []),
@@ -1208,9 +1209,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, autoInitiated = false } = {}) {
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, autoInitiated, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -1739,6 +1740,8 @@ async function runQueue() {
         while (queue.length) {
             const job = queue.shift();
             await waitMainIdle();
+            // 이미 보낸 문자에 대한 답장/스토리 문자에는 적용하지 않음.
+            if (job.autoInitiated && waitForUserTyping(job.tid)) continue;
             const groupJob = contactById(job.tid)?.type === 'group';
             const initialMembers = groupJob ? new Set(threadPeople(job.tid)) : null;
             if (groupJob && !initialMembers.size) continue;
@@ -1769,6 +1772,7 @@ async function runQueue() {
                     try { await ensureVoices(job.tid); } catch { /* ignore */ }
                     try { await ensureRelations(job.tid); } catch { /* ignore */ }
                 }
+                if (job.autoInitiated && waitForUserTyping(job.tid)) { setTyping(job.tid, false); continue; }
                 let prompt = buildQuietPrompt(job.tid, job.task);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
@@ -2331,7 +2335,7 @@ async function maybeInitiate(reason) {
     if (Date.now() - (st.autoAt || 0) < gap) return;
     if (reason === 'texting' && Math.random() < 0.5) return; // 너무 자주 안 오게
     // 지금 보고 있는 방도 후보 (단톡은 내가 조용해도 멤버끼리 이어서 떠듦)
-    const cands = [...visibleContacts(), ...groupThreads().filter(g => groupMembers(g).length)];
+    const cands = [...visibleContacts(), ...groupThreads().filter(g => groupMembers(g).length)].filter(c => !waitForUserTyping(c.id));
     const openTid = phoneOpen && view === 'thread' ? currentThread : null;
     if (!cands.length) return;
     autoBusy = true;
@@ -2344,7 +2348,7 @@ async function maybeInitiate(reason) {
         const activityAt = Math.max(st.lastRealAt || 0, lastMainAt || 0);
         const list = cands.map(c => {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
-            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? '; the members can keep chatting among themselves even if ' + userName() + ' is quiet' : ''}` : ''}`;
+            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? (isUserTyping(c.id) ? '; the user is typing; members may keep chatting but cannot see the draft' : '; the members can keep chatting among themselves even if ' + userName() + ' is quiet') : ''}` : ''}`;
         }).join('\n');
         // 토큰 절약: 메인 대화 전체 대신 최근 스토리 몇 개 + 최근 문자만 짧게 보냄 (실제 선톡 문자는 전체 맥락으로 씀)
         const story = (ctx().chat || []).filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
@@ -2382,15 +2386,16 @@ async function maybeInitiate(reason) {
         if (!c) { await persist(); return; }
         await persist();
         if (store() !== st || (idle && (document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || Math.max(st.lastRealAt || 0, lastMainAt || 0) > activityAt))) return;
+        if (waitForUserTyping(c.id)) return; // 판단 도중 입력을 시작했으면 새 선톡 생성 생략
         const task = c.id === openTid
             ? (c.type === 'group'
-                ? `${userName()} has gone quiet in the group chat. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
+                ? `${userName()} ${isUserTyping(c.id) ? 'is currently typing in the group chat; nobody can see the unsent text' : 'has gone quiet in the group chat'}. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
                 : `${userName()} hasn't replied for a bit. ${c.name} sends a follow-up text on their own only if they have something NEW to say (add something, or bring up something new — not repeating anything already said or agreed). If not, output ONLY [NO_REPLY].`)
             : initiateTask(c.id);
         const task2 = reason === 'pfp' ? `${c.type === 'group' ? 'Someone in the group' : c.name} texts because of the profile picture change (see "Recent profile picture changes"). Write that.` : task;
         generateTexts(c.id,
             task2 + (elapsed ? ` ${elapsed} Use this elapsed-time context for the current [TIME] and decide naturally.` : '') + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
-            { notify: true, allowNoReply: true });
+            { notify: true, allowNoReply: true, autoInitiated: true });
     } catch (e) {
         dlog('auto error', String(e?.message || e).slice(0, 120));
         noteApiError(e);
@@ -2918,6 +2923,36 @@ let swallowClicksUntil = 0;
 let threadAtBottom = true, pinBottomUntil = 0; // 대화방 안에서 앱을 닫았으면 다시 열 때 그 방으로
 let currentThread = null;
 let typingThread = null;
+// 내 입력 중 상태는 메모리에만 유지. 미전송 초안은 프롬프트에 넣지 않음.
+const USER_TYPING_TTL = 6000;
+let userTypingTid = null, userTypingAt = 0;
+function clearUserTyping() {
+    userTypingTid = null;
+    userTypingAt = 0;
+}
+function noteUserTyping(tid, hasText, at = Date.now()) {
+    if (!tid || !hasText || !phoneOpen || view !== 'thread' || currentThread !== tid || document.visibilityState !== 'visible') {
+        clearUserTyping();
+        return;
+    }
+    userTypingTid = tid;
+    userTypingAt = at;
+}
+function isUserTyping(tid, at = Date.now()) {
+    return !!tid && userTypingTid === tid && phoneOpen && view === 'thread'
+        && currentThread === tid && document.visibilityState === 'visible'
+        && at - userTypingAt < USER_TYPING_TTL;
+}
+function waitForUserTyping(tid) {
+    return isUserTyping(tid) && contactById(tid)?.type !== 'group';
+}
+function userTypingRule(tid) {
+    if (!isUserTyping(tid)) return '';
+    return contactById(tid)?.type === 'group'
+        ? '- The user is typing in this group right now. Members may keep chatting with each other, but cannot see or react to the unsent text.'
+        : '- The user is typing in this chat right now. Wait for their next text instead of unnecessary follow-ups; answer already sent messages if appropriate. Never guess or react to the unsent text.';
+}
+
 let composeSel = [];
 let composeInviteTid = null; // 사람 추가를 시작한 대화방, 일반 새 메시지와 구분
 let searchQ = '';
@@ -3070,6 +3105,7 @@ function buildUI() {
 
 const drafts = {};
 function setView(v) {
+    clearUserTyping();
     view = v;
     $root.find('.ism-screen').attr('data-view', v);
     if (v === 'thread') {
@@ -3419,8 +3455,13 @@ function bindUI() {
         $ta[0].style.height = Math.min(110, $ta[0].scrollHeight) + 'px';
         $root.find('.ism-field').toggleClass('has-text', !!$ta.val().trim());
     };
-    const send = () => { const v = $ta.val(); $ta.val(''); if (currentThread) delete drafts[currentThread]; resize(); if (currentThread) sendUserText(currentThread, v); };
-    $ta.on('input', () => { if (currentThread && view === 'thread') drafts[currentThread] = $ta.val(); resize(); });
+    const send = () => { const v = $ta.val(); clearUserTyping(); $ta.val(''); if (currentThread) delete drafts[currentThread]; resize(); if (currentThread) sendUserText(currentThread, v); };
+    $ta.on('input', e => {
+        if (currentThread && view === 'thread') drafts[currentThread] = $ta.val();
+        // 방을 열 때 복원한 초안의 synthetic input은 실제 타이핑이 아님.
+        if (e.originalEvent?.isTrusted) noteUserTyping(currentThread, !!String($ta.val() || '').trim());
+        resize();
+    });
     const refreshCaret = () => {
         // iOS: 키보드가 올라오며 화면이 움직인 뒤 커서가 안 그려지는 버그 → 값을 살짝 바꿔 커서를 새로 그리게 함
         const el = $ta[0];
@@ -3444,7 +3485,7 @@ function bindUI() {
     window.visualViewport?.addEventListener('resize', () => setTimeout(refreshCaret, 120));
     $root.on('pointerdown', '.ism-inputbar', (e) => dlog('tap inputbar', e.target.tagName + '.' + String(e.target.className).slice(0, 20)));
     document.addEventListener('focusin', (e) => { if (phoneOpen && !$root[0].contains(e.target)) dlog('focus went outside app', e.target.id || e.target.tagName); }, true);
-    $ta.on('blur', () => { $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
+    $ta.on('blur', () => { clearUserTyping(); $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
     $ta.on('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
     });
@@ -4193,6 +4234,7 @@ function closePhone(e) {
     if (e?.type === 'click' && Date.now() - openedAt < 600) { dlog('close ignored (just opened)'); return; }
     dlog('close phone', e?.type || 'code', e?.target?.className?.toString?.().slice(0, 40) || '');
     phoneOpen = false;
+    clearUserTyping();
     resumeThread = view === 'thread' && currentThread ? currentThread : (view === 'compose' ? composeInviteTid : null);
     resetCompose();
     closeSheet();
@@ -5043,6 +5085,7 @@ jQuery(async () => {
     if (T.GROUP_UPDATED) ev.on(T.GROUP_UPDATED, () => rerender());
 
     document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') clearUserTyping();
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
         if (idleAutoReady(store())) maybeInitiate('return');
     });
