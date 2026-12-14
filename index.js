@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.35';
+const ISM_VERSION = '3.34.36';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -545,30 +545,27 @@ function storyNow() {
  * 새 문자 시각: 스토리 시간 기준, 과거로 가지 않게.
  * 스토리 시간이 안 흘렀으면 같은 사람이 이어 보낸 건 같은 분, 상대가 바뀌면 +1분.
  */
-function nextStamp(tid, sender, hint = null) {
+function nextStamp(tid, sender, hint = null, contextualTime = false) {
     let t = storyNow();
-    let last = lastMessageTime();
+    const last = lastMessageTime();
     if (hint) {
-        // 모델이 알려준 '지금 이야기 속 시각' 우선. 날짜는 기존 기준 유지
-        // 폰 시계는 하나: 모든 대화방(단톡·개인톡)을 통틀어 마지막 문자보다 과거로 못 감
-        // 날짜 기준: 메인 이야기 날짜와 마지막 문자 날짜 중 더 늦은 쪽 (이야기가 다음 날로 넘어갔으면 그 날짜로)
-        const storyD = settings().timeMode === 'real' ? new Date() : detectStoryTime();
+        const mode = settings().timeMode;
+        const storyD = mode === 'real' ? new Date() : detectStoryTime();
         const ref = [last, storyD, t].filter(Boolean).sort((a, b) => b - a)[0];
         let c = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), hint.h, hint.min);
-        if (last && c < last && last - c > 6 * 3600 * 1000) c = new Date(c.getTime() + 24 * 3600 * 1000); // 자정 넘김
-        // 메인 이야기 시각보다 너무 앞서가면 모델이 혼자 시간을 건너뛴 것 → 무시
-        // 허용 폭: 30분, 또는 앱이 실제로 조용했던 시간 × 6 중 더 긴 쪽
-        const story = settings().timeMode === 'real' ? new Date() : detectStoryTime();
-        const cap = Math.max(story?.getTime() || 0, last?.getTime() || 0);
-        // 최근 10분 안에 메인 채팅이 진행됐으면 이야기 시각은 메인이 알고 있으니 크게 건너뛰지 않음
-        const mainActive = Date.now() - lastMainAt < 10 * 60 * 1000;
-        const quiet = !mainActive && store()?.lastRealAt ? Date.now() - store().lastRealAt : 0;
-        const allow = Math.max(30 * 60 * 1000, quiet * 6); // 쉰 시간 × 6 (10분 쉬면 1시간, 20분 쉬면 2시간)
-        if (cap && c.getTime() > cap + allow) dlog('time hint ignored', `${hint.h}:${String(hint.min).padStart(2, '0')}`, `(조용 ${Math.round(quiet / 60000)}분)`);
-        else t = c;
+        // 자정을 넘기는 맥락은 허용하되 단순한 과거 시각을 다음 날로 오인하지 않음.
+        if (mode === 'auto' && c < ref && ref.getHours() >= 18 && hint.h < 6) {
+            c.setDate(c.getDate() + 1);
+        }
+        // 유휴 선톡의 자동 시간 모드만 맥락에 맞춰 시각을 선택.
+        // 일반 답장/메인 감지/수동·실제 시간 모드는 기존의 짧은 허용 폭 유지.
+        const natural = contextualTime && mode === 'auto';
+        if (c < ref || (!natural && c.getTime() > ref.getTime() + 30 * 60 * 1000)) {
+            dlog('time hint ignored', `${hint.h}:${String(hint.min).padStart(2, '0')}`, '(story clock)');
+        } else t = c;
     }
     const st0 = store();
-    if (st0) st0.lastRealAt = Date.now(); // 앱에 마지막으로 문자가 오간 실제 시각
+    if (st0) st0.lastRealAt = Date.now();
     if (last && t <= last) {
         const msgs = tid ? threadMessages(tid) : [];
         const prev = msgs[msgs.length - 1];
@@ -1209,9 +1206,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false } = {}) {
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -1882,13 +1879,13 @@ async function runQueue() {
                 const isUser = items[i].sender === 'user';
                 if (groupJob && !isUser && (!initialMembers.has(items[i].sender) || !threadPeople(job.tid).includes(items[i].sender))) continue;
                 if (items[i].leave) {
-                    if (groupJob && !isUser && leaveGroup(job.tid, items[i].sender, items[i].leave, toStamp(new Date(baseMs === null ? fromStamp(nextStamp(job.tid, items[i].sender, job.timeHint)).getTime() : baseMs + accSec * 1000)))) {
+                    if (groupJob && !isUser && leaveGroup(job.tid, items[i].sender, items[i].leave, toStamp(new Date(baseMs === null ? fromStamp(nextStamp(job.tid, items[i].sender, job.timeHint, job.contextualTime)).getTime() : baseMs + accSec * 1000)))) {
                         setTyping(job.tid, false); rerender(); await persist();
                     }
                     continue;
                 }
                 if (baseMs === null) {
-                    baseMs = fromStamp(nextStamp(job.tid, items[i].sender, job.timeHint)).getTime();
+                    baseMs = fromStamp(nextStamp(job.tid, items[i].sender, job.timeHint, job.contextualTime)).getTime();
                     accSec = Math.floor(Math.random() * 20);
                 } else {
                     const len = items[i].text.length;
@@ -2220,7 +2217,6 @@ let autoBusy = false;
 
 /* ---------- 프사 바뀜 감지 ---------- */
 let pfpBusy = false;
-let lastMainAt = 0; // 메인 채팅이 마지막으로 진행된 실제 시각
 async function pfpSig(url) {
     if (!hasRealAvatar(url)) return 'none';
     if (/^data:/.test(url)) return 'd' + url.length + url.slice(-24);
@@ -2294,18 +2290,55 @@ function storyTick() {
     if (st.autoTick >= 4) setTimeout(() => maybeInitiate('story'), 9000);
 }
 
-// 유휴 선톡: 기존 30초 타이머만 사용. 실제 문자/메인 진행과 기존 선톡 판단 모두 기준으로 10분 제한.
-const IDLE_AUTO_GAP = 10 * 60 * 1000;
-function idleAutoReady(st, at = Date.now()) {
-    return !!st?.lastRealAt && document.visibilityState === 'visible'
-        && at - Math.max(st.lastRealAt, lastMainAt || 0, st.autoAt || 0) >= IDLE_AUTO_GAP;
+// 유휴 선톡: 채팅별 활동과 판단 이력을 메타데이터에 저장.
+const IDLE_AUTO_INTERVALS = [5, 10, 15, 30].map(m => m * 60 * 1000);
+function ensureIdleClock(st, at = Date.now()) {
+    if (!st || st.idleSince || st.lastRealAt || st.lastMainAt) return false;
+    // 기존 버전 데이터 이관: 선톡 판단 이력이 있으면 재접속 시에도 중복하지 않음.
+    st.idleSince = st.autoAt || at;
+    return true;
 }
-function idleAutoTime(st, at = Date.now()) {
-    // 마지막 메인 진행 이후의 공백만 계산해 이미 진행된 스토리 시간을 중복 가산하지 않음.
-    const minutes = Math.max(0, Math.floor((at - Math.max(st.lastRealAt, lastMainAt || 0)) * 6 / 60000));
-    const base = displayNow();
-    const estimate = new Date(base.getTime() + minutes * 60000);
-    return `About ${minutes} in-story minutes may have elapsed since ${fmtForPrompt(base)} (estimated now ${fmtForPrompt(estimate)}). This is a plausible time advance, not a fixed event: reassess whether earlier activities have ended; do not assume they are still happening or invent completed events without context.`;
+function idleActivityAt(st) {
+    return Math.max(st?.idleSince || 0, st?.lastRealAt || 0, st?.lastMainAt || 0);
+}
+function idleCheckCount(st) {
+    return st.idleCheckActivityAt === idleActivityAt(st) ? Math.max(0, Number(st.idleCheckCount) || 0) : 0;
+}
+function idleAutoDueAt(st) {
+    const activity = idleActivityAt(st);
+    if (!activity) return Infinity;
+    const count = idleCheckCount(st);
+    const gap = IDLE_AUTO_INTERVALS[Math.min(count, IDLE_AUTO_INTERVALS.length - 1)];
+    // 기존 다른 선톡 판단도 공유. 복귀 시 밀린 판단을 몰아서 호출하지 않음.
+    return Math.max(activity, st.autoAt || 0) + gap;
+}
+function idleAutoReady(st, at = Date.now()) {
+    return !!st && document.visibilityState === 'visible' && at >= idleAutoDueAt(st);
+}
+function recordIdleCheck(st) {
+    const count = idleCheckCount(st);
+    st.idleCheckActivityAt = idleActivityAt(st);
+    st.idleCheckCount = Math.min(count + 1, IDLE_AUTO_INTERVALS.length - 1);
+}
+function noteMainActivity() {
+    const st = store();
+    if (!st || !available()) return;
+    st.lastMainAt = Date.now();
+    void persist();
+}
+function initIdleClock() {
+    if (!available()) return;
+    const st = store();
+    if (ensureIdleClock(st)) void persist();
+    if (idleAutoReady(st)) maybeInitiate('return');
+}
+function idleStoryContext() {
+    const now = displayNow();
+    const mode = settings().timeMode;
+    const timing = mode === 'auto'
+        ? 'Choose a plausible current story time from the established schedule and situation, not from real-world elapsed time. Advance only as naturally justified; never go backward or invent major events.'
+        : 'Respect the configured clock and established story; do not independently fast-forward.';
+    return `Last established phone/story time: ${fmtForPrompt(now)}. ${timing}`;
 }
 
 let pfpTick = 0;
@@ -2315,7 +2348,9 @@ setInterval(() => {
         else { maybeInitiate('pfp'); return; }
     }
     if (++pfpTick % 4 === 0) checkPfps(); // 2분마다 프사 확인
-    if (idleAutoReady(store())) maybeInitiate('idle');
+    const st = available() ? store() : null;
+    if (ensureIdleClock(st)) void persist();
+    if (idleAutoReady(st)) maybeInitiate('idle');
     else if (phoneOpen && Date.now() - lastUserTextAt < 15 * 60 * 1000) maybeInitiate('texting');
 }, 30 * 1000);
 
@@ -2329,20 +2364,21 @@ async function maybeInitiate(reason) {
     const gap = reason === 'pfp' ? 0 : (reason === 'texting' ? 5 : 10) * 60 * 1000;
     // 한창 주고받는 중(1분 안에 내가 문자 보냄)엔 건너뜀 — 틈이 생기면 다시 체크
     if (reason === 'texting' && Date.now() - lastUserTextAt < 60 * 1000) return;
-    if (Date.now() - (st.autoAt || 0) < gap) return;
+    if (!idle && Date.now() - (st.autoAt || 0) < gap) return;
     if (reason === 'texting' && Math.random() < 0.5) return; // 너무 자주 안 오게
     // 지금 보고 있는 방도 후보 (단톡은 내가 조용해도 멤버끼리 이어서 떠듦)
     const cands = [...visibleContacts(), ...groupThreads().filter(g => groupMembers(g).length)];
     const openTid = phoneOpen && view === 'thread' ? currentThread : null;
     if (!cands.length) return;
     autoBusy = true;
+    if (idle) recordIdleCheck(st);
     st.autoAt = Date.now();
     if (reason === 'pfp') delete st.pfpPending;
     st.autoTick = 0;
     try {
         const now = storyNow();
-        const elapsed = idle ? idleAutoTime(st, st.autoAt) : '';
-        const activityAt = Math.max(st.lastRealAt || 0, lastMainAt || 0);
+        const timing = idle ? idleStoryContext() : '';
+        const activityAt = idleActivityAt(st);
         const list = cands.map(c => {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
             const typing = userTypingContext(c.id);
@@ -2358,7 +2394,7 @@ async function maybeInitiate(reason) {
             `Who would naturally text ${userName()} now, if anyone?`,
             `Latest story: ${story || '(none)'}`,
             texts ? `Recent texts: ${texts}` : '',
-            elapsed,
+            timing,
             `Candidates:\n${list}`,
             'Pick only someone not physically with the user who has a natural reason to text (e.g. finished practice, got home, follow-up). If busy, still together, or no reason, pick NONE. Do not repeat old messages.',
             'Output only <pick>exact name</pick> or <pick>NONE</pick>.',
@@ -2375,6 +2411,11 @@ async function maybeInitiate(reason) {
             `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone if it would be natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, keep a chat going, are bored, it has been a while). If nobody would, say NONE.`,
             'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n');
+        // 판단 시각을 요청 전에 저장해 새로고침·복귀로 같은 호출이 반복되지 않게 함.
+        if (idle) {
+            await persist();
+            if (store() !== st || document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || idleActivityAt(st) > activityAt) return;
+        }
         const raw = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         if (store() !== st) return; // 판단 도중 다른 채팅으로 바뀌었으면 폐기
         const pk = (raw.match(/<pick>([\s\S]*?)<\/pick>/i)?.[1] || '').trim();
@@ -2383,7 +2424,7 @@ async function maybeInitiate(reason) {
         const c = cands.find(x => x.name.toLowerCase() === pk.toLowerCase()) || cands.find(x => nameMatches(x.name, pk));
         if (!c) { await persist(); return; }
         await persist();
-        if (store() !== st || (idle && (document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || Math.max(st.lastRealAt || 0, lastMainAt || 0) > activityAt))) return;
+        if (store() !== st || (idle && (document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || idleActivityAt(st) > activityAt))) return;
         const task = c.id === openTid
             ? (c.type === 'group'
                 ? `${userTypingContext(c.id) || `${userName()} has gone quiet in the group chat.`} The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
@@ -2391,8 +2432,8 @@ async function maybeInitiate(reason) {
             : initiateTask(c.id);
         const task2 = reason === 'pfp' ? `${c.type === 'group' ? 'Someone in the group' : c.name} texts because of the profile picture change (see "Recent profile picture changes"). Write that.` : task;
         generateTexts(c.id,
-            task2 + (elapsed ? ` ${elapsed} Use this elapsed-time context for the current [TIME] and decide naturally.` : '') + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
-            { notify: true, allowNoReply: true });
+            task2 + (timing ? ` ${timing} Set [TIME] to the natural current in-story time.` : '') + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
+            { notify: true, allowNoReply: true, contextualTime: idle });
     } catch (e) {
         dlog('auto error', String(e?.message || e).slice(0, 120));
         noteApiError(e);
@@ -5095,6 +5136,7 @@ jQuery(async () => {
         setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); $('#ism_sumbox').empty(); }, 50);
         setTimeout(() => scanNpcs(), 3000); // 처음 여는 채팅이면 바로 인물 수집
         setTimeout(resumePics, 500);
+        setTimeout(initIdleClock, 6000);
     });
     ev.on(T.GENERATION_STARTED, (type, opts, dryRun) => {
         if (dryRun || type === 'quiet') return;
@@ -5116,16 +5158,16 @@ jQuery(async () => {
         setTimeout(() => scanNpcs(), 4000);
     });
     if (T.GENERATION_STOPPED) ev.on(T.GENERATION_STOPPED, () => { mainGenerating = false; });
-    ev.on(T.MESSAGE_RECEIVED, () => { lastMainAt = Date.now(); scheduleDetect(); });
+    ev.on(T.MESSAGE_RECEIVED, () => { if (!ourGenerating) noteMainActivity(); scheduleDetect(); });
     if (T.CHARACTER_MESSAGE_RENDERED) ev.on(T.CHARACTER_MESSAGE_RENDERED, scheduleDetect);
     if (T.MESSAGE_SWIPED) ev.on(T.MESSAGE_SWIPED, () => setTimeout(scheduleDetect, 500));
-    ev.on(T.MESSAGE_SENT, () => { lastMainAt = Date.now(); if (settings().detectUserMessages) scheduleDetect(); });
+    ev.on(T.MESSAGE_SENT, () => { noteMainActivity(); if (settings().detectUserMessages) scheduleDetect(); });
     if (T.GROUP_UPDATED) ev.on(T.GROUP_UPDATED, () => rerender());
 
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState !== 'visible') clearUserTyping();
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
-        if (idleAutoReady(store())) maybeInitiate('return');
+        if (document.visibilityState === 'visible') initIdleClock();
     });
     $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) closePhone(); });
     $(window).on('resize', () => { applyLauncher(); applyLook(); updateViewport(); });
@@ -5144,5 +5186,6 @@ jQuery(async () => {
     }, { passive: true });
 
     updateInjection();
+    setTimeout(initIdleClock, 6000);
     console.log('[iMessage] loaded');
 });
