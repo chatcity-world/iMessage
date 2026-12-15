@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.48';
+const ISM_VERSION = '3.34.49';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -778,10 +778,66 @@ function replyQuoteHtml(tid,m,side) {
     const grp=contactById(tid)?.type==='group'?' grp':'';
     const body=q?(q.img||q.pic?(isEnUI()?'Photo':'사진'):String(q.text||'')):(isEnUI()?'Message unavailable':'메시지를 사용할 수 없음');
     const name=q&&grp?(q.sender==='user'?userName():threadName(q.sender)):'';
-    const tail='<svg class="ism-inline-tail" viewBox="0 0 21 13" aria-hidden="true" focusable="false"><path class="ism-inline-tail-fill" d="M4.5 .5 H21 V12.5 H16 C12 12.5 10.2 11.1 8.6 9.4 C6.3 11.2 3.7 12.2 .8 12 C3.2 9.6 4.5 5.7 4.5 .5Z"/><path class="ism-inline-tail-stroke" d="M4.5 .5 C4.5 5.7 3.2 9.6 .8 12 C3.7 12.2 6.3 11.2 8.6 9.4 C10.2 11.1 12 12.5 16 12.5 H21"/></svg>';
-    const sameSide=source===side;
-    const curve=sameSide?'<svg class="ism-inline-curve short" viewBox="0 0 8 15" aria-hidden="true" focusable="false"><path d="M3 2 V12"/></svg>':'<svg class="ism-inline-curve" viewBox="0 0 29 35" aria-hidden="true" focusable="false"><path d="M3 2 V15 C3 25 10 31 19 31 H25"/></svg>';
-    return `<div class="ism-inline-quote ${source} to-${side}${grp}"><button type="button" class="ism-quote-jump" data-quote="${esc(m.replyTo)}" ${q?'':'disabled'}>${q?.img?`<img src="${esc(q.img)}" alt="${isEnUI()?'Photo':'사진'}">`:''}<span>${name?`<small>${esc(name)}</small>`:''}<span class="ism-inline-original">${esc(body)}</span></span>${tail}</button>${curve}</div>`;
+    const outline='<svg class="ism-inline-outline" aria-hidden="true" focusable="false"><path/></svg>';
+    const curve='<svg class="ism-inline-curve" aria-hidden="true" focusable="false"><path/></svg>';
+    return `<div class="ism-inline-quote ${source} to-${side}${grp}">${curve}<button type="button" class="ism-quote-jump" data-quote="${esc(m.replyTo)}" ${q?'':'disabled'}>${outline}${q?.img?`<img src="${esc(q.img)}" alt="${isEnUI()?'Photo':'사진'}">`:''}<span>${name?`<small>${esc(name)}</small>`:''}<span class="ism-inline-original">${esc(body)}</span></span></button></div>`;
+}
+// Measure each quote and its own first reply bubble, not the sender header or message run.
+let inlineReplyObserver=null, inlineReplyFrame=0;
+function inlineReplyGeometry(thread) {
+    if(!thread?.isConnected)return;
+    for(const quote of thread.querySelectorAll('.ism-inline-quote')){
+        const button=quote.querySelector('.ism-quote-jump');
+        const outline=quote.querySelector('.ism-inline-outline path');
+        const curve=quote.querySelector('.ism-inline-curve path');
+        let row=quote.nextElementSibling;
+        if(row?.classList.contains('ism-sender'))row=row.nextElementSibling;
+        const bubble=row?.classList.contains('ism-row')?row.querySelector('.ism-bubble'):null;
+        if(!button||!outline||!curve||!bubble)continue;
+        const w=button.offsetWidth,h=button.offsetHeight;
+        const qr=quote.getBoundingClientRect(),br=button.getBoundingClientRect(),tr=bubble.getBoundingClientRect();
+        if(!w||!h||!qr.width||!qr.height||!tr.height)continue;
+        const sx=qr.width/quote.offsetWidth||1,sy=qr.height/quote.offsetHeight||1;
+        const left=(br.left-qr.left)/sx,right=(br.right-qr.left)/sx;
+        const targetLeft=(tr.left-qr.left)/sx,targetRight=(tr.right-qr.left)/sx;
+        const r=Math.min(12,(h-1)/2,(w-1)/2),b=h-.5,e=w-.5;
+        // One continuous outline, including the tail; no masking rectangle over text.
+        outline.setAttribute('d',`M ${r} .5 H ${w-r} Q ${e} .5 ${e} ${r} V ${h-r} Q ${e} ${b} ${w-r} ${b} H 13 Q 8 ${b} 5 ${h-3} Q 1 ${b} -4 ${b} Q .5 ${h-5} .5 ${h-r} V ${r} Q .5 .5 ${r} .5 Z`);
+        const fromMe=quote.classList.contains('me'),toMe=quote.classList.contains('to-me');
+        if(fromMe)outline.setAttribute('transform',`translate(${w} 0) scale(-1 1)`);else outline.removeAttribute('transform');
+        const y0=(br.bottom-qr.top)/sy+5,y1=(tr.top+tr.height/2-qr.top)/sy;
+        if(y1<=y0){curve.removeAttribute('d');continue;}
+        const dir=fromMe?-1:1;
+        const edge=fromMe?targetRight:targetLeft;
+        const gap=6;
+        let x=fromMe?right-12:left+12;
+        if(fromMe===toMe){
+            // Same-side replies use the outside gutter, clear of the avatar/name and bubble.
+            x=edge-dir*gap;
+            curve.setAttribute('d',`M ${x} ${y0} V ${y1}`);
+        }else{
+            // Opposite-side replies retain the short iMessage hook, ending at bubble mid-height.
+            // Clamp it to the free space so wide replies cannot cover the connector.
+            x=dir===1?Math.min(x,edge-gap-2):Math.max(x,edge+gap+2);
+            const run=Math.max(0,Math.min(23,dir*(edge-dir*gap-x)));
+            const bend=Math.min(12,run,(y1-y0)/2);
+            curve.setAttribute('d',bend>=2?`M ${x} ${y0} V ${y1-bend} Q ${x} ${y1} ${x+dir*bend} ${y1} H ${x+dir*run}`:`M ${x} ${y0} V ${y1}`);
+        }
+    }
+}
+function observeInlineReplies(thread){
+    inlineReplyObserver?.disconnect();
+    if(inlineReplyFrame)cancelAnimationFrame(inlineReplyFrame);
+    inlineReplyFrame=0;
+    if(!thread?.querySelector('.ism-inline-quote'))return;
+    const schedule=()=>{if(!inlineReplyFrame)inlineReplyFrame=requestAnimationFrame(()=>{inlineReplyFrame=0;inlineReplyGeometry(thread);});};
+    inlineReplyGeometry(thread);
+    schedule();
+    if(typeof ResizeObserver==='function'){
+        inlineReplyObserver=new ResizeObserver(schedule);
+        inlineReplyObserver.observe(thread);
+        for(const el of thread.querySelectorAll('.ism-inline-quote .ism-quote-jump, .ism-row .ism-bubble, .ism-sender'))inlineReplyObserver.observe(el);
+    }
 }
 function replyFocusKey(tid,id){return JSON.stringify([tid,id]);}
 function activeReplyFocus(tid=currentThread){return replyFocus?.tid===tid?replyFocus:null;}
@@ -5343,6 +5399,7 @@ function renderThread() {
     const keepTop = el ? el.scrollTop : 0;
     const sameRoom = renderedTid === tid, forced = forceBottom;
     $t.html(html);
+    observeInlineReplies(el);
     renderReplyFocus(tid);
     // 다시 그리면 스크롤 위치가 맨 위로 리셋되며 튀는 것 방지: 원래 위치 복원 후 부드럽게 내림
     if (el && sameRoom) el.scrollTop = keepTop;
