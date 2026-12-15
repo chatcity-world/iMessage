@@ -8,9 +8,10 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.58';
+const ISM_VERSION = '3.34.59';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
+const DEFAULT_PROFILE_IMAGE = 'initials';
 
 const DEFAULT_KEYWORDS = [
     '문자를 보냈', '문자를 보내왔', '문자가 왔', '문자가 도착', '문자 한 통',
@@ -172,7 +173,7 @@ function charContacts() {
         const ch = c.characters[idx];
         const custom = settings().charNames?.[ch.avatar];
         const img = settings().charImages?.[ch.avatar];
-        return { id: 'char:' + ch.avatar, type: 'char', name: custom || ch.name, origName: ch.name, avatar: img || thumbUrl(ch.avatar), origAvatar: thumbUrl(ch.avatar), chId: idx };
+        return { id: 'char:' + ch.avatar, type: 'char', name: custom || ch.name, origName: ch.name, avatar: img === DEFAULT_PROFILE_IMAGE ? initialsAvatar(custom || ch.name) : img || thumbUrl(ch.avatar), origAvatar: thumbUrl(ch.avatar), chId: idx };
     };
     if (c.groupId) {
         const g = currentGroup();
@@ -1540,7 +1541,7 @@ function looksLikeMeta(line) {
     return false;
 }
 
-function cleanReply(raw, tid, { allowUser = false } = {}) {
+function cleanReply(raw, tid, { allowUser = false, strictGroup = false } = {}) {
     let t = extractBody(raw);
     t = t.replace(/<\/?sms>/gi, '');
     t = t.replace(/\[OOC[\s\S]*?\]/gi, '');
@@ -1605,6 +1606,7 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
             if (isGroup && !hit && former.some(m => nameMatches(m.name, nm))) continue;
             if (hit) { sender = hit.id; line = pm[2]; }
             else if (/^{{char}}$/i.test(nm)) { line = pm[2]; }
+            else if (strictGroup && isGroup) continue;
             else if (isGroup && nm.length <= 20 && !/\s{2,}/.test(nm)) {
                 // 모르는 이름(예: 한글 표기) → 이번 답에서 아직 말 안 한 멤버가 한 명뿐이면 그 사람, 아니면 메인 캐릭터 우선
                 const spoken = new Set(out.map(o => o.sender));
@@ -1621,6 +1623,7 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
                 }
             }
         }
+        if (strictGroup && isGroup && !sender) continue;
         if (isGroup && !sender) sender = lastSender;
         if (isGroup && (!sender || leaving.has(sender))) continue;
         const reply = line.match(/^\[REPLY\s*:\s*([^\]\s]{1,100})\]\s*/i);
@@ -1665,9 +1668,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [] } = {}) {
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -2210,6 +2213,7 @@ async function runQueue() {
         while (queue.length) {
             const job = queue.shift();
             await waitMainIdle();
+            if(!pfpJobValid(job))continue;
             const groupJob = contactById(job.tid)?.type === 'group';
             const initialMembers = groupJob ? new Set(threadPeople(job.tid)) : null;
             if (groupJob && !initialMembers.size) continue;
@@ -2268,6 +2272,7 @@ async function runQueue() {
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
                     raw = String(await callTexts(job.tid, p2, null) || '');
                 }
+                if(!pfpJobValid(job)){setTyping(job.tid,false);continue;}
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
                 if (!job.fixedLines) {
                     const tcx = contactById(job.tid);
@@ -2281,7 +2286,7 @@ async function runQueue() {
                         let who = null;
                         if (tcx?.type === 'group') who = groupMembers(tcx).find(mm => nm && nameMatches(mm.name, nm.trim()))?.id;
                         else who = tcx?.id;
-                        if (who && (!groupJob || (initialMembers.has(who) && messageAudience(job.tid, lastMine).includes(who)))) { setReaction(job.tid, lastMine.id, who, r, false); job.reacted = true; dlog('react', threadName(who), r); }
+                        if (who && (!job.pfpSenders||job.pfpSenders.includes(who)) && (!groupJob || (initialMembers.has(who) && messageAudience(job.tid, lastMine).includes(who)))) { setReaction(job.tid, lastMine.id, who, r, false); job.reacted = true; dlog('react', threadName(who), r); }
                         return '';
                     });
                 }
@@ -2311,8 +2316,9 @@ async function runQueue() {
                 if (job.fixedLines) {
                     items = parseNumbered(raw, job.fixedLines);
                 } else {
-                    items = cleanReply(raw.replace(/\[(NO_REPLY|SEEN|NOT_FOR_USER)\]/gi, ''), job.tid, { allowUser: !!job.allowUserLines });
+                    items = cleanReply(raw.replace(/\[(NO_REPLY|SEEN|NOT_FOR_USER)\]/gi, ''), job.tid, { allowUser: !!job.allowUserLines, strictGroup: !!job.pfpSenders });
                 }
+                if(job.pfpSenders)items=items.filter(it=>job.pfpSenders.includes(it.sender)&&!it.groupAction&&!it.wallpaperAction&&!it.leave);
                 const th0 = thread(job.tid);
                 const others = items.filter(x => x.sender !== 'user');
                 if (notMine) {
@@ -2325,12 +2331,12 @@ async function runQueue() {
                     }
                     items = [];
                     // 답장 안 함: 메인 스토리가 진행되면 다시 시도
-                    th0.pending = true;
+                    if(!job.pfpSenders)th0.pending = true;
                     const lastUser = [...th0.messages].reverse().find(m => m.sender === 'user');
                     if (nr[1].toUpperCase() === 'SEEN' && lastUser) { th0.seenAt = nextStamp(job.tid, '__seen'); th0.seenId = lastUser.id; }
                     else { delete th0.seenAt; delete th0.seenId; }
                     await persist();
-                } else if (th0) {
+                } else if (th0 && !job.pfpSenders) {
                     delete th0.pending;
                 }
             } catch (e) {
@@ -2344,6 +2350,7 @@ async function runQueue() {
             dlog('job', threadName(job.tid), job.fixedLines ? 'fixed' : 'gen', 'items:', items.length);
             // 이야기에서 가져온 문장은 생성이 실패해도 원문 그대로 넣음
             if (job.fixedLines && !items.length) items = job.fixedLines.map(f => ({ sender: f.sender, text: f.text, tr: '', src: hash(normText(f.text)) }));
+            if(!pfpJobValid(job)){setTyping(job.tid,false);continue;}
             const th = thread(job.tid);
             if (job.reacted) { await persist(); rerender(); }
             if (!th || !items.length) {
@@ -2362,6 +2369,7 @@ async function runQueue() {
             // (초 단위로 쌓다가 분이 넘어가면 시간이 바뀜 → 같은 분에 몰리기도, 1~2분씩 벌어지기도 함)
             let baseMs = null, accSec = 0, burstSender = null;
             for (let i = 0; i < items.length; i++) {
+                if(!pfpJobValid(job))break;
                 const isUser = items[i].sender === 'user';
                 if (groupJob && !isUser && (!initialMembers.has(items[i].sender) || !threadPeople(job.tid).includes(items[i].sender))) continue;
                 if (items[i].wallpaperAction) {
@@ -2408,6 +2416,7 @@ async function runQueue() {
                         + (switched ? 1000 + Math.random() * 500 : 0);
                     await sleep(wait);
                 }
+                if(!pfpJobValid(job)){setTyping(job.tid,false);break;}
                 if (groupJob && !isUser && !threadPeople(job.tid).includes(items[i].sender)) continue;
                 // 캐릭터가 보낸 사진
                 const pk = items[i].text.match(/§P(\d+)§/);
@@ -2731,6 +2740,16 @@ async function pfpSig(url) {
         return `${fullAvatarSrc(url)}#${b.size}`;
     } catch { return null; }
 }
+// Seed the old signature for an explicit edit even before the first periodic scan.
+async function rememberPfpBeforeEdit(id,avatar) {
+    const st=store(); if(!st)return;
+    const persona=personaKey();
+    st.pfpSig ||= {};
+    if(id==='user'&&st.pfpPersona!==persona){delete st.pfpSig.user;st.pfpPersona=persona;}
+    if(st.pfpSig[id]!==undefined)return;
+    const sig=await pfpSig(avatar);
+    if(store()===st&&(id!=='user'||personaKey()===persona)&&st.pfpSig[id]===undefined&&sig!==null)st.pfpSig[id]=sig;
+}
 async function checkPfps() {
     if (pfpBusy || !available()) return;
     const st = store();
@@ -2755,13 +2774,13 @@ async function checkPfps() {
             st.pfpNews = (st.pfpNews || []).filter(x => x.id !== p.id);
             // 지금까지 방마다 문자 개수 → 이후 문자에서 프사 얘기가 나왔는지 확인용
             const base = Object.fromEntries(Object.entries(st.threads || {}).map(([tid, th]) => [tid, (th.messages || []).length]));
-            st.pfpNews.push({ id: p.id, desc, removed: sig === 'none', at: Date.now(), base });
-            st.pfpPending = true;
+            st.pfpNews.push({ id: p.id, eventId: uid(), desc, removed: sig === 'none', at: Date.now(), base });
+            if(settings().autoFirst)st.pfpPending=[...new Set([...(Array.isArray(st.pfpPending)?st.pfpPending:[]),st.pfpNews.at(-1).eventId])];
             changed = true;
             dlog('pfp changed', p.name, desc || (sig === 'none' ? '(지움)' : '(설명 없음)'));
         }
         await persist();
-        if (changed) { updateInjection(); setTimeout(() => maybeInitiate('pfp'), 3000); }
+        if (changed) { updateInjection(); if(settings().autoFirst&&st.pfpPending)setTimeout(() => maybeInitiate('pfp'), 3000); }
     } finally { pfpBusy = false; }
 }
 const PFP_TALK = /프사|프로필\s*사진|프로필\s*바꿨|profile\s*(pic|picture|photo)|\bpfp\b|display\s*pic/i;
@@ -2848,7 +2867,7 @@ function idleStoryContext() {
 let pfpTick = 0;
 setInterval(() => {
     if (store()?.pfpPending) {
-        if (!settings().autoFirst) delete store().pfpPending; // 선톡 꺼져 있으면 프롬프트에만 반영
+        if (!settings().autoFirst) {delete store().pfpPending;void persist();} // 선톡 꺼져 있으면 프롬프트에만 반영
         else { maybeInitiate('pfp'); return; }
     }
     if (++pfpTick % 4 === 0) checkPfps(); // 2분마다 프사 확인
@@ -2858,14 +2877,84 @@ setInterval(() => {
     else if (phoneOpen && Date.now() - lastUserTextAt < 15 * 60 * 1000) maybeInitiate('texting');
 }, 30 * 1000);
 
+function parsePfpPicks(raw,choices) {
+    const body=String(raw||'').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi,'').match(/<picks>([\s\S]*?)<\/picks>/i)?.[1];
+    let picks;try{picks=JSON.parse(body||'[]');}catch{return [];}
+    if(!Array.isArray(picks))return [];
+    const used=new Set(),routes=new Map();
+    for(const p of picks){
+        if(!p||!Number.isInteger(p.person)||!Number.isInteger(p.room))continue;
+        const c=choices.find(x=>x.person===p.person&&x.room===p.room);
+        if(!c||used.has(c.sender))continue;
+        used.add(c.sender);
+        if(!routes.has(c.tid))routes.set(c.tid,[]);
+        routes.get(c.tid).push(c.sender);
+    }
+    return [...routes].map(([tid,senders])=>({tid,senders}));
+}
+function pfpJobValid(job) {
+    return !job.pfpSenders || (!!settings().enabled&&!!settings().autoFirst&&store()===job.pfpStore&&job.pfpEpoch===pfpEpoch&&job.pfpEvents.every(ev=>store()?.pfpNews?.some(x=>x.id===ev.id&&x.at===ev.at&&x.eventId===ev.eventId)));
+}
+let pfpEpoch=0;
+async function initiatePfp(st) {
+    if(!st.pfpPending||pfpBusy)return;
+    const people=visibleContacts();
+    const rooms=[...people,...groupThreads().filter(g=>groupMembers(g).length)];
+    const pending=st.pfpPending;
+    const events=(st.pfpNews||[]).filter(x=>Date.now()-x.at<12*3600*1000&&(Array.isArray(pending)?pending.includes(x.eventId):!pfpTalked(x)));
+    delete st.pfpPending;
+    const epoch=pfpEpoch;
+    autoBusy=true;
+    try {
+        await persist();
+        if(!events.length||!people.length||!settings().autoFirst||!settings().enabled||store()!==st||epoch!==pfpEpoch)return;
+        const choices=[];
+        rooms.forEach((room,ri)=>people.forEach((p,pi)=>{
+            if(room.type==='group'?!room.members.includes(p.id):room.id!==p.id)return;
+            choices.push({person:pi+1,room:ri+1,sender:p.id,tid:room.id});
+        }));
+        const eventText=events.map(x=>{
+            const who=x.id==='user'?userName():contactById(x.id)?.name;
+            return who?who+(x.removed?' removed their profile picture and now has the default initials avatar':' changed their profile picture'+(x.desc?' (new picture: '+x.desc+')':'')):'';
+        }).filter(Boolean).join('; ');
+        if(!eventText)return;
+        const story=(ctx().chat||[]).filter(m=>!m.is_system&&m.mes).slice(-4).map(m=>(m.is_user?userName():m.name||'')+': '+String(m.mes).slice(-2200)).join('\n\n');
+        const peopleText=people.map((p,i)=>(i+1)+'. '+p.name+' — '+[p.desc,p.voice,relOf(p.id)].filter(Boolean).join(' / ')).join('\n');
+        const roomText=rooms.map((r,i)=>(i+1)+'. '+r.name+(r.type==='group'?' (group; '+groupMembers(r).map(p=>p.name).join(', ')+')':' (private)')+'; allowed person numbers: '+choices.filter(c=>c.room===i+1).map(c=>c.person).join(', ')+(relOf(r.id)?'; relationship: '+relOf(r.id):'')+'; recent: '+threadMessages(r.id).slice(-3).map(m=>lineForPrompt(m,r.id)).join(' / ').slice(-550)).join('\n');
+        const prompt=[
+            'Decide whether anyone would spontaneously send a text specifically because of these profile picture changes. This is an optional event, not a request to produce messages.',
+            'Change: '+eventText,'Latest story: '+(story||'(none)'),'Story time: '+fmtForPrompt(storyNow()),
+            'People (numbered):\n'+peopleText,'Chat destinations (numbered):\n'+roomText,
+            'Select zero, one or multiple individual people, including people who would start a topic in a group chat. Each selected person must be physically apart from the user, plausibly free to text, and have a genuinely natural reason to contact them about THIS change based on personality, current relationship, mood and circumstances. If separation or availability is unclear, do not select them.',
+            'A distant acquaintance, awkward or strained relationship, conflict, indifference, being busy, asleep, in class, driving, or simply having no reason to comment can mean nobody texts. Do not force positive or negative reactions. A group being available does not mean its members would text. A person may show off their own new picture only if naturally motivated.',
+            'Choose at most one destination per person. Use only the allowed person numbers in each room. Different people can choose the same group or different private/group chats. Do not create unrelated conversations or duplicate a reaction in multiple chats.',
+            'Return ONLY <picks>[{"person":1,"room":2}]</picks> with the chosen number pairs, or <picks>[]</picks> if nobody would text.'
+        ].join('\n');
+        const raw=await callRaw(prompt);
+        if(store()!==st||!settings().autoFirst||!settings().enabled||epoch!==pfpEpoch)return;
+        const routes=parsePfpPicks(raw,choices);
+        dlog('pfp picks',routes);
+        const snapshot=events.map(({id,at,eventId})=>({id,at,eventId}));
+        for(const route of routes){
+            if(!contactById(route.tid)||!route.senders.every(id=>threadPeople(route.tid).includes(id)))continue;
+            if(!pfpJobValid({pfpSenders:route.senders,pfpStore:st,pfpEpoch:epoch,pfpEvents:snapshot}))break;
+            const task='Profile picture change: '+eventText+'. Only '+route.senders.map(threadName).join(', ')+' may send messages in this chat for this event. They may start a topic or react to each other naturally. Nobody else sends a message. Recheck the current story: only send if physically apart from '+userName()+', available, and genuinely motivated. A changed relationship, awkwardness, conflict, busyness or no natural reason can mean no messages at all. If nobody would text, output ONLY [NO_REPLY]. Do not force reactions or start unrelated topics.';
+            currentOrigin=null;
+            generateTexts(route.tid,task,{allowNoReply:true,pfpSenders:route.senders,pfpStore:st,pfpEpoch:epoch,pfpEvents:snapshot});
+        }
+    }catch(e){dlog('pfp auto error',String(e?.message||e));noteApiError(e);}
+    finally{autoBusy=false;}
+}
+
 async function maybeInitiate(reason) {
     if (autoBusy || !settings().enabled || !settings().autoFirst || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
     const st = store();
     if (!st) return;
     if (document.visibilityState !== 'visible') return;
+    if(reason==='pfp')return initiatePfp(st);
     const idle = reason === 'idle' || reason === 'return';
     if (idle && (!idleAutoReady(st) || summarizing || trFilling || pendingTranslations || npcScanning || pfpBusy)) return;
-    const gap = reason === 'pfp' ? 0 : (reason === 'texting' ? 5 : 10) * 60 * 1000;
+    const gap = (reason === 'texting' ? 5 : 10) * 60 * 1000;
     // 한창 주고받는 중(1분 안에 내가 문자 보냄)엔 건너뜀 — 틈이 생기면 다시 체크
     if (reason === 'texting' && Date.now() - lastUserTextAt < 60 * 1000) return;
     if (!idle && Date.now() - (st.autoAt || 0) < gap) return;
@@ -2877,7 +2966,6 @@ async function maybeInitiate(reason) {
     autoBusy = true;
     if (idle) recordIdleCheck(st);
     st.autoAt = Date.now();
-    if (reason === 'pfp') delete st.pfpPending;
     st.autoTick = 0;
     try {
         const now = storyNow();
@@ -2910,7 +2998,6 @@ async function maybeInitiate(reason) {
             list,
             reason === 'texting' ? `${userName()} recently sent a text.` : '',
             reason === 'return' ? `${userName()} just picked up their phone again after a while of no texting. Time may have passed in the story since the last text — someone may text about what happened meanwhile (finished practice, got home, etc.), or nobody.` : '',
-            reason === 'pfp' ? `${pfpRule()}\nWould anyone react to this by texting ${userName()} now? Pick only someone who realistically would care (close friend, crush, partner, sibling, the person who changed it showing it off). If nobody would, say NONE.` : '',
             `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone if it would be natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, keep a chat going, are bored, it has been a while). If nobody would, say NONE.`,
             'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n');
@@ -2933,9 +3020,8 @@ async function maybeInitiate(reason) {
                 ? `${userName()} has not sent a new message in the group chat for a while. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
                 : `${userName()} hasn't replied for a bit. ${c.name} sends a follow-up text on their own only if they have something NEW to say (add something, or bring up something new — not repeating anything already said or agreed). If not, output ONLY [NO_REPLY].`)
             : initiateTask(c.id);
-        const task2 = reason === 'pfp' ? `${c.type === 'group' ? 'Someone in the group' : c.name} texts because of the profile picture change (see "Recent profile picture changes"). Write that.` : task;
         generateTexts(c.id,
-            task2 + (timing ? ` ${timing} Set [TIME] to the natural current in-story time.` : '') + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
+            task + (timing ? ` ${timing} Set [TIME] to the natural current in-story time.` : '') + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
             { notify: true, allowNoReply: true, contextualTime: idle });
     } catch (e) {
         dlog('auto error', String(e?.message || e).slice(0, 120));
@@ -3601,6 +3687,7 @@ function personaSet(map, url) { for (const k of personaKeys()) { if (url) map[k]
 function userAvatarUrl() {
     const c = ctx();
     const mine = personaGet(settings().userImages);
+    if (mine === DEFAULT_PROFILE_IMAGE) return initialsAvatar(userName());
     if (mine) return mine;
     const file = personaFile();
     if (file) return `/thumbnail?type=persona&file=${encodeURIComponent(file)}`;
@@ -5605,6 +5692,7 @@ function buildSettings() {
         else if (this.type === 'number') s[k] = Number(this.value);
         else s[k] = this.value;
         save();
+        if((k==='autoFirst'||k==='enabled')&&!s[k]){pfpEpoch++;const st=store();if(st?.pfpPending){delete st.pfpPending;void persist();}}
         if (k === 'enabled' && !s[k]) closePhone();
         rerender();
         applyLauncher();
@@ -5675,25 +5763,45 @@ function buildSettings() {
         catch (e) { window.toastr?.error?.('사진을 읽지 못했어요', 'iMessage'); }
     });
     $('#ism_me').on('click', '.ism-me-img', function () { imgTarget = null; imgChar = null; imgMe = true; $('#ism_npcfile').val('').trigger('click'); });
-    $('#ism_me').on('click', '.ism-me-imgdel', function () {
+    $('#ism_me').on('click', '.ism-me-imgdel', async function () {
+        const key=personaKey();await rememberPfpBeforeEdit('user',userAvatarUrl());if(personaKey()!==key)return;
         if (s.userImages) personaSet(s.userImages, '');
+        save(); renderNpcSettings(); rerender(); checkPfps();
+    });
+    $('#ism_me').on('click', '.ism-me-imgclear', async function () {
+        const key=personaKey();
+        await rememberPfpBeforeEdit('user',userAvatarUrl());
+        if(personaKey()!==key)return;
+        s.userImages ||= {}; personaSet(s.userImages,DEFAULT_PROFILE_IMAGE);
         save(); renderNpcSettings(); rerender(); checkPfps();
     });
     $('#ism_npcs').on('click', '.ism-npc-img', function () { imgMe = false; imgChar = null; imgTarget = $(this).closest('.ism-npc').data('id'); $('#ism_npcfile').val('').trigger('click'); });
     $('#ism_chars').on('click', '.ism-char-img', function () { imgMe = false; imgTarget = null; imgChar = $(this).closest('.ism-npc').data('av'); $('#ism_npcfile').val('').trigger('click'); });
-    $('#ism_chars').on('click', '.ism-char-imgdel', function () {
+    $('#ism_chars').on('click', '.ism-char-imgdel', async function () {
         const av = $(this).closest('.ism-npc').data('av');
+        const c=contactById('char:'+av);if(!c)return;await rememberPfpBeforeEdit(c.id,c.avatar);
         if (s.charImages) delete s.charImages[av];
+        save(); renderNpcSettings(); rerender(); checkPfps();
+    });
+    $('#ism_chars').on('click', '.ism-char-imgclear', async function () {
+        const av=String($(this).closest('.ism-npc').data('av'));
+        const c=contactById('char:'+av); if(!c)return;
+        await rememberPfpBeforeEdit(c.id,c.avatar);
+        s.charImages ||= {}; s.charImages[av]=DEFAULT_PROFILE_IMAGE;
         save(); renderNpcSettings(); rerender(); checkPfps();
     });
     $('#ism_npcfile').on('change', async function () {
         const f = this.files?.[0];
         if (!f || (!imgTarget && !imgChar && !imgMe)) return;
         try {
+            const me=imgMe,av=imgChar,target=imgTarget,key=personaKey();
+            const id=me?'user':av?'char:'+av:'npc:'+target;
+            const before=me?userAvatarUrl():contactById(id)?.avatar;
             const url = await readImage(f);
-            if (imgMe) { s.userImages ||= {}; personaSet(s.userImages, url); }
-            else if (imgChar) { s.charImages ||= {}; s.charImages[imgChar] = url; }
-            else { const n = s.npcs.find(x => x.id === imgTarget); if (n) n.image = url; }
+            await rememberPfpBeforeEdit(id,before);
+            if (me) { if(personaKey()!==key)return; s.userImages ||= {}; personaSet(s.userImages, url); }
+            else if (av) { s.charImages ||= {}; s.charImages[av] = url; }
+            else { const n = s.npcs.find(x => x.id === target); if (n) n.image = url; }
             save(); renderNpcSettings(); rerender(); checkPfps();
         } catch (e) { window.toastr?.error?.('이미지를 읽을 수 없어요.', 'iMessage'); }
     });
@@ -5729,8 +5837,9 @@ function buildSettings() {
         renderNpcSettings();
         rerender();
     });
-    $('#ism_npcs').on('click', '.ism-npc-imgdel', function () {
+    $('#ism_npcs').on('click', '.ism-npc-imgdel', async function () {
         const n = s.npcs.find(x => x.id === $(this).closest('.ism-npc').data('id'));
+        if(n)await rememberPfpBeforeEdit('npc:'+n.id,n.image);
         if (n) { n.image = ''; save(); renderNpcSettings(); rerender(); checkPfps(); }
     });
 
@@ -5767,7 +5876,7 @@ function renderMeSettings() {
     <span class="ism-main-badge">나</span>
   </div>
   ${faceChip('user', personaGet(settings().userFaces))}
-  ${mine ? '<div class="ism-npc-actions"><button type="button" class="ism-npc-btn ism-me-imgdel">원래 프사로</button></div>' : ''}
+  ${hasRealAvatar(userAvatarUrl()) || mine ? `<div class="ism-npc-actions">${hasRealAvatar(userAvatarUrl()) ? '<button type="button" class="ism-npc-btn ism-me-imgclear">사진 지우기</button>' : ''}${mine ? '<button type="button" class="ism-npc-btn ism-me-imgdel">원래 프사로</button>' : ''}</div>` : ''}
 </div>`);
 }
 
@@ -5781,7 +5890,7 @@ function renderCharSettings() {
     <span class="ism-main-badge">메인 캐릭터</span>
   </div>
   ${faceChip(c.id, settings().charFaces?.[c.id.slice(5)])}
-  ${settings().charImages?.[c.id.slice(5)] ? '<div class="ism-npc-actions"><button type="button" class="ism-npc-btn ism-char-imgdel">원래 프사로</button></div>' : ''}
+  ${hasRealAvatar(c.avatar) || settings().charImages?.[c.id.slice(5)] ? `<div class="ism-npc-actions">${hasRealAvatar(c.avatar) ? '<button type="button" class="ism-npc-btn ism-char-imgclear">사진 지우기</button>' : ''}${settings().charImages?.[c.id.slice(5)] ? '<button type="button" class="ism-npc-btn ism-char-imgdel">원래 프사로</button>' : ''}</div>` : ''}
 </div>`).join(''));
 }
 
