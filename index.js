@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.54';
+const ISM_VERSION = '3.34.55';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1666,9 +1666,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false } = {}) {
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -2350,7 +2350,18 @@ async function runQueue() {
             if (job.fixedLines && !items.length) items = job.fixedLines.map(f => ({ sender: f.sender, text: f.text, tr: '', src: hash(normText(f.text)) }));
             const th = thread(job.tid);
             if (job.reacted) { await persist(); rerender(); }
-            if (!th || !items.length) { setTyping(job.tid, false); continue; }
+            if (!th || !items.length) {
+                setTyping(job.tid, false);
+                // Retry a named story transfer once only, using the original scene and destination.
+                if(th&&job.retryNamedTransfer&&!job.reacted&&!job.namedRetried){
+                    dlog('empty named group transfer; retry once',threadName(job.tid));
+                    queue.unshift({...job,namedRetried:true,task:job.task+'\nRetry: return only the actual messages/photos explicitly described in the source scene in the required <sms> format.'});
+                }else if(th&&job.retryNamedTransfer&&job.namedRetried){
+                    dlog('named group transfer still empty',threadName(job.tid));
+                    window.toastr?.warning?.('단톡 메시지를 가져오지 못했어요: '+threadName(job.tid),'iMessage');
+                }
+                continue;
+            }
             // 시간: 실제 사람처럼 흐르게. 같은 사람이 연달아 치면 몇 초, 다른 사람이 받아치면 10~40초 정도 흐름
             // (초 단위로 쌓다가 분이 넘어가면 시간이 바뀜 → 같은 분에 몰리기도, 1~2분씩 벌어지기도 함)
             let baseMs = null, accSec = 0, burstSender = null;
@@ -3057,7 +3068,24 @@ function splitPrivateLines(text, lines) {
     return { dm, rest };
 }
 
+/** Named group destinations outrank overlapping members and recent activity. */
+function explicitGroupThread(text, groups = groupThreads()) {
+    const normalize = s => String(s || '').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g,' ').replace(/\s*\+\s*/g,'+').trim().toLowerCase();
+    const body = normalize(text);
+    const hits = groups.filter(g => {
+        const name = normalize(g.name);
+        if (!name) return false;
+        return new RegExp('(?:^|[^\\p{L}\\p{N}])'+reEsc(name)+'(?=$|[^\\p{L}\\p{N}])','u').test(body);
+    });
+    // Do not guess between two explicitly named destinations.
+    return hits.length===1 ? hits[0].id : null;
+}
+function storySentPhoto(text) {
+    return /\b(?:sent|sends|sending|posted|posts|posting|shared|shares|sharing|uploaded|uploads|uploading|dropped|drops|fired|fired off|fired back)\b[^.!?\n]{0,240}\b(?:photo(?:graph)?|pic(?:ture)?|snapshot|selfie|image)\b|\b(?:photo(?:graph)?|pic(?:ture)?|snapshot|selfie|image)\b[^.!?\n]{0,160}\b(?:sent|posted|shared|uploaded|dropped)\b|(?:사진|셀카|이미지)[^.!?\n]{0,80}(?:보냈|보낸|올렸|올린|공유했|첨부했)/iu.test(text);
+}
 function detectGroupThread(text) {
+    const explicit=explicitGroupThread(text);
+    if(explicit)return explicit;
     const people = peopleContacts();
     const groupish = /단체\s*(채팅|톡|방|대화)|단톡|그룹\s*(채팅|톡|방)|group\s*(chat|text|thread|message)|\b(the|our|their|a)\s+group\b|groupchat|\bgc\b/i.test(text);
     // 본문의 "이름: 내용" 줄에 나온 사람들
@@ -3198,7 +3226,9 @@ async function checkMainChat(atIndex) {
     if (!msg || msg.is_system) return;
     if (msg.is_user && !s.detectUserMessages) return;
     const text = String(msg.mes || '');
-    const { hit, pos, senderPos } = textingCue(text, msg.is_user);
+    const explicitTid=explicitGroupThread(text);
+    let { hit, pos, senderPos } = textingCue(text, msg.is_user);
+    if(!hit&&explicitTid&&!msg.is_user&&(storySentPhoto(text)||/\b(?:notification|texted|messaged|sent a message|posted a message)\b|알림|문자를\s*보냈|메시지를\s*보냈/i.test(text))){hit='(named group activity)';pos=0;}
     if (!hit) { dlog(`#${idx}`, 'no texting cue'); return; }
     dlog(`#${idx}`, msg.is_user ? 'user' : (msg.name || 'char'), 'hit:', hit);
 
@@ -3232,7 +3262,9 @@ async function checkMainChat(atIndex) {
     await scanNpcs({ force: true });
 
     // 단톡 장면이면 단톡방으로
-    const gtid = detectGroupThread(text);
+    if(store()!==st || (ctx().chat||[])[idx]!==msg){currentOrigin=null;return;}
+    const gtid = explicitTid && contactById(explicitTid)?.type==='group' ? explicitTid : detectGroupThread(text);
+    if(explicitTid&&gtid===explicitTid)dlog(`#${idx}`, 'explicit group ->', threadName(gtid));
     if (gtid) {
         const g = contactById(gtid);
         // 본문에 "이름: 내용" 줄이 있으면 보낸 사람을 코드로 확정하고, 모델은 문장만 다듬게 함
@@ -3259,7 +3291,8 @@ async function checkMainChat(atIndex) {
         }
         dlog(`#${idx}`, 'group', g.name, 'lines:', lines.map(l => `${l.sender === 'user' ? 'me' : threadName(l.sender)}: ${l.text.slice(0, 30)}`));
         if (msg.is_user && lines.length && linesPresent(gtid, lines)) { dlog(`#${idx}`, 'my texts already in thread'); return; }
-        if (lines.length) {
+        const transferPhoto=!!(!msg.is_user&&explicitTid===gtid&&storySentPhoto(text));
+        if (lines.length && !transferPhoto) {
             generateTexts(gtid,
                 `The latest story message shows these messages in the group chat "${g.name}" on ${userName()}'s phone. ` +
                 'Rewrite each numbered message as a phone text, keeping its meaning and the sender\'s voice (just clean it into texting form; do not add anything). ' +
@@ -3272,8 +3305,9 @@ async function checkMainChat(atIndex) {
         generateTexts(gtid,
             `The latest story message shows activity in the group chat "${g.name}" on ${userName()}'s phone (members: ${groupMembers(g).map(m => m.name).join(', ')}). ` +
             'Transcribe the group chat messages that appear in the story, in order, one bubble per line as "Name: message". If the story quotes the exact words, use them; if it only describes them, write the natural messages. ' +
-            `If ${userName()} sent something to the group in this scene, put it on lines starting with ">> ". Do not invent messages the story does not imply.`,
-            { allowSkip: true, allowUserLines: !!msg.is_user, fromUserIdx: msg.is_user ? idx : null });
+            `If ${userName()} sent something to the group in this scene, put it on lines starting with ">> ". Do not invent messages the story does not imply. ` +
+            (explicitTid===gtid ? 'The named group is the exact destination and is visible to the user as a member, including exchanges between other members. Do not redirect to another chat or output NOT_FOR_USER merely because the user was not the sender or addressee. Use ONLY the source scene below; dialogue spoken aloud is not a text. If the scene explicitly says a character sent a photo here, output a separate "Name: [PIC: WHO | English description]" line for each such photo in story order, even if the user did not request it. Do not omit an already-sent photo or replace it with a textual promise.\nSOURCE SCENE:\n'+text : ''),
+            { allowSkip: true, allowUserLines: !!msg.is_user, fromUserIdx: msg.is_user ? idx : null, retryNamedTransfer: explicitTid===gtid&&!msg.is_user });
         return;
     }
 
