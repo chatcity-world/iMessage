@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.43';
+const ISM_VERSION = '3.34.44';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3847,57 +3847,74 @@ function bindUI() {
         if (!replacement) return false;
         // Do not depend on selectionStart surviving a tap/blur on iOS.
         el.value = replacement.value;
-        try { el.focus({preventScroll:true}); } catch { el.focus(); }
+        if (document.activeElement !== el) { try { el.focus({preventScroll:true}); } catch { el.focus(); } }
         try { el.setSelectionRange(replacement.caret,replacement.caret); } catch {}
         $ta.trigger('input');
         $mentionPicker.hide().removeData('mentionSnapshot');
         return true;
     };
-    const mentionDown = (e, button) => {
-        const o=e.originalEvent || e, point=o.touches?.[0] || o;
-        if (o.button !== undefined && o.button !== 0) return;
-        const snap=$mentionPicker.data('mentionSnapshot');
-        if (!snap) return;
-        mentionPress={id:button.dataset.mention,snap,x:point.clientX,y:point.clientY,pointerId:o.pointerId,moved:false};
-        // Keep the input focused. Complete on release, not click after blur.
-        if (o.pointerType !== 'touch' && e.type !== 'touchstart') e.preventDefault();
-        e.stopPropagation();
+    // iOS: cancel the native touchstart default BEFORE Safari can blur the textarea.
+    // A pointerup/click refocus is too late: the keyboard may already be dismissing.
+    const pickerEl = $mentionPicker[0];
+    let lastMentionTouch = -Infinity;
+    const preventMentionDefault = e => { if (e.cancelable) e.preventDefault(); e.stopPropagation(); };
+    const mentionButton = e => e.target.closest?.('button[data-mention]');
+    const beginMentionPress = (button, point, touchId = null) => {
+        const snap = $mentionPicker.data('mentionSnapshot');
+        if (!snap) return null;
+        return {id:button?.dataset.mention || null,snap,x:point.clientX,y:point.clientY,scrollTop:pickerEl.scrollTop,touchId,moved:false};
     };
-    const mentionMove = e => {
-        if (!mentionPress) return;
-        const o=e.originalEvent || e, point=o.touches?.[0] || o;
-        if (Math.abs(point.clientX-mentionPress.x)>10 || Math.abs(point.clientY-mentionPress.y)>10) mentionPress.moved=true;
-    };
-    const mentionUp = (e, button) => {
-        const press=mentionPress; mentionPress=null;
-        if (!press || press.moved || press.id !== button.dataset.mention) {
-            if(document.activeElement!==$ta[0]) $mentionPicker.hide();
-            return;
-        }
-        const o=e.originalEvent||e, point=o.changedTouches?.[0]||o;
-        if (Math.abs(point.clientX-press.x)>10 || Math.abs(point.clientY-press.y)>10) return;
-        e.preventDefault(); e.stopPropagation();
+    pickerEl.addEventListener('touchstart', e => {
+        preventMentionDefault(e);
+        lastMentionTouch=Date.now();
+        const point=e.changedTouches[0];
+        if(e.touches.length!==1 || !point){mentionPress=null;return;}
+        mentionPress=beginMentionPress(mentionButton(e),point,point.identifier);
+    },{passive:false});
+    pickerEl.addEventListener('touchmove', e => {
+        preventMentionDefault(e);
+        const press=mentionPress;
+        if(!press || press.touchId===null)return;
+        const point=Array.from(e.touches).find(t=>t.identifier===press.touchId);
+        if(!point)return;
+        if(Math.abs(point.clientX-press.x)>8 || Math.abs(point.clientY-press.y)>8)press.moved=true;
+        // Default touch scrolling is cancelled to retain keyboard focus; scroll vertically ourselves.
+        if(press.moved)pickerEl.scrollTop=press.scrollTop+press.y-point.clientY;
+    },{passive:false});
+    pickerEl.addEventListener('touchend', e => {
+        preventMentionDefault(e);
+        lastMentionTouch=Date.now();
+        const press=mentionPress;
+        if(!press || press.touchId===null)return;
+        const point=Array.from(e.changedTouches).find(t=>t.identifier===press.touchId);
+        if(!point)return;
+        mentionPress=null;
+        if(!press.moved && press.id && Math.abs(point.clientX-press.x)<=8 && Math.abs(point.clientY-press.y)<=8)selectMention(press.id,press.snap);
+    },{passive:false});
+    pickerEl.addEventListener('touchcancel', e => {preventMentionDefault(e);mentionPress=null;lastMentionTouch=Date.now();},{passive:false});
+    pickerEl.addEventListener('mousedown', e => {
+        if(e.button!==0)return;
+        preventMentionDefault(e);
+        if(Date.now()-lastMentionTouch<700)return;
+        mentionPress=beginMentionPress(mentionButton(e),e);
+    });
+    pickerEl.addEventListener('mousemove', e => {
+        if(mentionPress?.touchId===null && (Math.abs(e.clientX-mentionPress.x)>8 || Math.abs(e.clientY-mentionPress.y)>8))mentionPress.moved=true;
+    });
+    pickerEl.addEventListener('mouseup', e => {
+        if(e.button!==0)return;
+        preventMentionDefault(e);
+        const press=mentionPress;mentionPress=null;
+        if(Date.now()-lastMentionTouch<700 || !press || press.touchId!==null || press.moved || press.id!==mentionButton(e)?.dataset.mention)return;
         selectMention(press.id,press.snap);
-    };
-    const cancelMentionPress = () => {
-        mentionPress=null;
-        if(document.activeElement!==$ta[0]) $mentionPicker.hide();
-    };
-    if (window.PointerEvent) {
-        $root.on('pointerdown','.ism-mention-picker button',function(e){mentionDown(e,this);});
-        $mentionPicker.on('pointermove',mentionMove).on('pointercancel',cancelMentionPress);
-        $root.on('pointerup','.ism-mention-picker button',function(e){mentionUp(e,this);});
-    } else {
-        $root.on('touchstart mousedown','.ism-mention-picker button',function(e){mentionDown(e,this);});
-        $mentionPicker.on('touchmove mousemove',mentionMove).on('touchcancel',cancelMentionPress);
-        $root.on('touchend mouseup','.ism-mention-picker button',function(e){mentionUp(e,this);});
-    }
-    $root.on('click','.ism-mention-picker button',function(e){
-        e.preventDefault(); e.stopPropagation();
-        if (mentionPress?.moved) { cancelMentionPress(); return; }
-        const snap=$mentionPicker.data('mentionSnapshot');
-        mentionPress=null;
-        selectMention(this.dataset.mention,snap);
+    });
+    pickerEl.addEventListener('mouseleave',()=>{if(mentionPress?.touchId===null)mentionPress=null;});
+    // Keyboard/assistive-technology activation; ignore synthesized touch/mouse clicks.
+    pickerEl.addEventListener('click', e => {
+        preventMentionDefault(e);
+        if(e.detail!==0 || Date.now()-lastMentionTouch<700)return;
+        const id=mentionButton(e)?.dataset.mention;
+        if(id)selectMention(id,$mentionPicker.data('mentionSnapshot'));
     });
     const send = () => { mentionPress=null; $mentionPicker.hide().removeData('mentionSnapshot'); const v = $ta.val(); if (String(v || '').trim()) finishUserTyping(currentThread); else stopUserTyping(); $ta.val(''); if (currentThread) delete drafts[currentThread]; resize(); if (currentThread) sendUserText(currentThread, v); };
     $ta.on('input', e => {
