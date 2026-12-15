@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.50';
+const ISM_VERSION = '3.34.51';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -774,13 +774,14 @@ function replyCountHtml(tid,m,n,metaHtml='') {
 }
 function replyQuoteHtml(tid,m,side) {
     const q=quotedMessage(tid,m.replyTo);
-    const source=q?.sender==='user'?'me':'them';
+    // Preview always lives opposite the person replying, regardless of the quoted author.
+    const quoteSide=side==='me'?'left':'right';
     const grp=contactById(tid)?.type==='group'?' grp':'';
     const body=q?(q.img||q.pic?(isEnUI()?'Photo':'사진'):String(q.text||'')):(isEnUI()?'Message unavailable':'메시지를 사용할 수 없음');
     const name=q&&grp?(q.sender==='user'?userName():threadName(q.sender)):'';
     const outline='<svg class="ism-inline-outline" aria-hidden="true" focusable="false"><path/></svg>';
     const curve='<svg class="ism-inline-curve" aria-hidden="true" focusable="false"><path/></svg>';
-    return `<div class="ism-inline-quote ${source} to-${side}${grp}">${curve}<button type="button" class="ism-quote-jump" data-quote="${esc(m.replyTo)}" ${q?'':'disabled'}>${outline}${q?.img?`<img src="${esc(q.img)}" alt="${isEnUI()?'Photo':'사진'}">`:''}<span>${name?`<small>${esc(name)}</small>`:''}<span class="ism-inline-original">${esc(body)}</span></span></button></div>`;
+    return `<div class="ism-inline-quote quote-${quoteSide} to-${side}${grp}">${curve}<button type="button" class="ism-quote-jump" data-quote="${esc(m.replyTo)}" ${q?'':'disabled'}>${outline}${q?.img?`<img src="${esc(q.img)}" alt="${isEnUI()?'Photo':'사진'}">`:''}<span>${name?`<small>${esc(name)}</small>`:''}<span class="ism-inline-original">${esc(body)}</span></span></button></div>`;
 }
 // Measure each quote and its own first reply bubble, not the sender header or message run.
 let inlineReplyObserver=null, inlineReplyFrame=0;
@@ -803,22 +804,19 @@ function inlineReplyGeometry(thread) {
         const r=Math.min(12,(h-1)/2,(w-1)/2),b=h-.5,e=w-.5;
         // One continuous outline, including the tail; no masking rectangle over text.
         outline.setAttribute('d',`M ${r} .5 H ${w-r} Q ${e} .5 ${e} ${r} V ${h-r} Q ${e} ${b} ${w-r} ${b} H 11 C 8 ${b} 6 ${h-1.6} 4.5 ${h-3.2} C 2 ${h-1.3} -.5 ${b} -4 ${b} C -.5 ${h-3} .5 ${h-6} .5 ${h-r} V ${r} Q .5 .5 ${r} .5 Z`);
-        const fromMe=quote.classList.contains('me'),toMe=quote.classList.contains('to-me');
-        if(fromMe)outline.setAttribute('transform',`translate(${w} 0) scale(-1 1)`);else outline.removeAttribute('transform');
+        const onRight=quote.classList.contains('quote-right');
+        if(onRight)outline.setAttribute('transform',`translate(${w} 0) scale(-1 1)`);else outline.removeAttribute('transform');
         const y0=(br.bottom-qr.top)/sy+5,y1=(tr.top+tr.height/2-qr.top)/sy;
         if(y1<=y0){curve.removeAttribute('d');continue;}
-        const dir=fromMe?-1:1;
-        const edge=fromMe?targetRight:targetLeft;
+        // The quote side controls the tail, the hook origin and its direction.
+        // My reply: left quote + right-facing hook. Character reply: right quote + left-facing hook.
+        const dir=onRight?-1:1;
+        const edge=onRight?targetRight:targetLeft;
         const gap=5;
         const limit=edge-dir*gap;
-        // Start beneath the source, then bend toward the reply's actual midpoint.
-        // Same-side quotes have an extra gutter; neither the sender nor the reply
-        // content sits under the connector.
-        let x=fromMe?right-7:left+7;
-        const sameSide=fromMe===toMe;
-        if(sameSide)x=edge-dir*(quote.classList.contains('grp')&&!fromMe?16:11);
-        else x=dir===1?Math.min(x,limit-2):Math.max(x,limit+2);
-        const run=Math.max(0,Math.min(sameSide?11:23,dir*(limit-x)));
+        let x=onRight?right-7:left+7;
+        x=dir===1?Math.min(x,limit-2):Math.max(x,limit+2);
+        const run=Math.max(0,Math.min(23,dir*(limit-x)));
         const bend=Math.min(12,run,(y1-y0)/2);
         curve.setAttribute('d',`M ${x} ${y0} V ${y1-bend} Q ${x} ${y1} ${x+dir*bend} ${y1} H ${x+dir*run}`);
     }

@@ -2116,13 +2116,9 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-reply-count-row .ism-translating{align-self:center}
 #ism-root .ism-reply-count{flex:0 0 auto;font:500 12px/17px var(--ism-font)!important;color:var(--ism-blue,#007aff)!important;padding:0!important;margin:0!important;border:0!important;box-shadow:none!important;background:none!important;width:auto!important;min-width:0!important;cursor:pointer;white-space:nowrap}
 #ism-root .ism-inline-quote{--ism-quote-stroke:rgba(142,142,147,.42);position:relative;display:flex;align-items:flex-start;padding:0 2px;margin-top:10px;min-width:0;overflow:visible}
-#ism-root .ism-inline-quote.me{justify-content:flex-end}
-#ism-root .ism-inline-quote.them.grp{padding-left:38px}
-/* A same-side quote sits over its connector gutter rather than over the reply text. */
-#ism-root .ism-inline-quote.them.to-them .ism-quote-jump{transform:translateX(-10px)}
-#ism-root .ism-inline-quote.them.to-them.grp .ism-quote-jump{transform:translateX(-23px)}
-#ism-root .ism-inline-quote.me.to-me .ism-quote-jump{transform:translateX(10px)}
-#ism-root .ism-inline-quote.them.to-them+.ism-sender img{transform:translateX(-11px)}
+#ism-root .ism-inline-quote.quote-left{justify-content:flex-start}
+#ism-root .ism-inline-quote.quote-left.grp{padding-left:38px}
+#ism-root .ism-inline-quote.quote-right{justify-content:flex-end}
 #ism-root .ism-inline-quote .ism-quote-jump{position:relative;isolation:isolate;display:flex;align-items:center;gap:6px;max-width:76%;min-width:0;width:auto!important;min-height:24px;box-sizing:border-box;padding:3px 10px!important;background:transparent!important;border:1px solid transparent!important;border-radius:12px!important;box-shadow:none!important;color:var(--ism-sub)!important;font:400 12px/16px var(--ism-font)!important;opacity:1;overflow:visible;cursor:pointer;text-align:left;z-index:1}
 #ism-root .ism-inline-quote .ism-quote-jump>span{position:relative;z-index:1;display:flex;flex-direction:column;flex:1 1 auto;min-width:0;overflow:hidden}
 #ism-root .ism-inline-quote .ism-inline-original{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
