@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.55';
+const ISM_VERSION = '3.34.56';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3069,55 +3069,108 @@ function splitPrivateLines(text, lines) {
 }
 
 /** Named group destinations outrank overlapping members and recent activity. */
-function explicitGroupThread(text, groups = groupThreads()) {
-    const normalize = s => String(s || '').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\s+/g,' ').replace(/\s*\+\s*/g,'+').trim().toLowerCase();
-    const body = normalize(text);
-    const hits = groups.filter(g => {
-        const name = normalize(g.name);
-        if (!name) return false;
+const GROUP_DEST_RE = /단체\s*(채팅|톡|방|대화)|단톡|그룹\s*(채팅|톡|방)|group\s*(chat|text|thread|message)|\b(the|our|their|a)\s+group\b|groupchat|\bgc\b/i;
+function groupDestNorm(s) {
+    return String(s||'').normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/\s+/g,' ').replace(/\s*\+\s*/g,'+').trim().toLowerCase();
+}
+function sameGroupMembers(a,b) {
+    const aa=new Set(a),bb=new Set(b);
+    return aa.size===bb.size&&[...aa].every(id=>bb.has(id));
+}
+function groupMemberLists(text, people, user, standalone=false) {
+    const names=new Map();
+    for(const p of [...people,{id:'user',name:user}]){
+        for(const alias of [p.name,...aliasesOf(p.name)]){
+            const n=groupDestNorm(alias);
+            if(!n)continue;
+            if(!names.has(n))names.set(n,new Set());
+            names.get(n).add(p.id);
+        }
+    }
+    const keys=[...names.keys()].sort((a,b)=>b.length-a.length);
+    if(!keys.length)return [];
+    const name='(?:'+keys.map(reEsc).join('|')+')';
+    const sep='(?:\\s*[,，、/&+]\\s*(?:(?:and|및|그리고)\\s+)?|\\s+(?:and|및|그리고)\\s+|\\s*(?:와|과|랑|하고)\\s+)';
+    const body=groupDestNorm(text);
+    const pattern=new RegExp('(?:^|[^\\p{L}\\p{N}])('+name+'(?:'+sep+name+')+)(?=$|[^\\p{L}\\p{N}])','gu');
+    const result=[];
+    for(const m of body.matchAll(pattern)){
+        const list=m[1],at=m.index+m[0].length-list.length;
+        const before=body.slice(Math.max(0,at-90),at),after=body.slice(at+list.length,at+list.length+90);
+        const quoted=/[\x60"'“‘「『]\s*$/.test(before)&&/^\s*[\x60"'”’」』]/.test(after);
+        // A list in ordinary prose (e.g. who is in a room) is not a group roster.
+        const attached=GROUP_DEST_RE.test(before.split(/[.!?]/).pop()||'')||GROUP_DEST_RE.test(after.split(/[.!?]/)[0]||'');
+        if(standalone ? list!==body : !quoted&&!attached&&list!==body)continue;
+        const parts=list.split(new RegExp(sep,'u')).map(groupDestNorm);
+        if(parts.some(n=>names.get(n)?.size!==1))continue;
+        const ids=[...new Set(parts.map(n=>[...names.get(n)][0]).filter(id=>id!=='user'))];
+        if(ids.length>=2&&!result.some(r=>sameGroupMembers(r,ids)))result.push(ids);
+    }
+    return result;
+}
+function groupDestinationEvidence(text,groups,people,user) {
+    const body=groupDestNorm(text);
+    const custom=groups.filter(g=>{
+        const name=groupDestNorm(g.name);
+        if(!name)return false;
+        // Default titles are member lists: never match a shorter title inside a longer roster.
+        if(groupMemberLists(g.name,people,user,true).some(ids=>sameGroupMembers(ids,g.members)))return false;
         return new RegExp('(?:^|[^\\p{L}\\p{N}])'+reEsc(name)+'(?=$|[^\\p{L}\\p{N}])','u').test(body);
     });
-    // Do not guess between two explicitly named destinations.
-    return hits.length===1 ? hits[0].id : null;
+    if(custom.length)return {ids:custom.map(g=>g.id),reason:'exact name',explicit:true};
+    const rosters=groupMemberLists(text,people,user);
+    if(rosters.length>1)return {ids:[],reason:'multiple member lists',explicit:true,ambiguous:true};
+    if(rosters.length===1){
+        const roster=rosters[0];
+        return {ids:groups.filter(g=>sameGroupMembers(g.members,roster)).map(g=>g.id),reason:'member roster',explicit:true,roster};
+    }
+    return {ids:[],reason:'',explicit:false};
 }
+/** Resolve without recent-app-activity guesses; only actual story evidence can break a tie. */
+function resolveGroupDestination(text,groups,people,user,senderIds,recentTexts=[]) {
+    const e=groupDestinationEvidence(text,groups,people,user);
+    const groupish=e.explicit||GROUP_DEST_RE.test(text)||senderIds.length>=2;
+    if(!groupish)return {tid:null,reason:'not group',groupish:false};
+    if(e.explicit){
+        if(e.ids.length===1)return {tid:e.ids[0],reason:e.reason,groupish:true};
+        if(e.roster&&!e.ids.length&&!groups.some(g=>g.members.some(id=>e.roster.includes(id))))return {tid:null,createIds:e.roster,reason:'new explicit roster',groupish:true};
+        // Multiple groups with the same members are still different threads.
+        return {tid:null,reason:e.reason+' unresolved',groupish:true};
+    }
+    const candidates=groups.filter(g=>senderIds.every(id=>g.members.includes(id)));
+    if(senderIds.length&&candidates.length===1)return {tid:candidates[0].id,reason:'all message senders',groupish:true};
+    // The nearest earlier explicit group reference is useful only if all current senders fit.
+    // An ambiguous or incompatible reference is a boundary, not a reason to search further back.
+    for(const prev of recentTexts){
+        const prior=groupDestinationEvidence(prev,groups,people,user);
+        if(!prior.explicit)continue;
+        if(prior.ids.length===1&&candidates.some(g=>g.id===prior.ids[0]))return {tid:prior.ids[0],reason:'previous story destination',groupish:true};
+        break;
+    }
+    if(senderIds.length>=2&&!groups.some(g=>g.members.some(id=>senderIds.includes(id))))return {tid:null,createIds:senderIds,reason:'new group senders',groupish:true};
+    return {tid:null,reason:candidates.length>1?'ambiguous group membership':'insufficient group evidence',groupish:true};
+}
+function detectGroupThread(text,recentTexts=[]) {
+    const people=peopleContacts(),groups=groupThreads(),user=userName();
+    const lineSenders=new Set(extractNamedLines(text,people).map(l=>l.sender).filter(id=>id!=='user'));
+    const speakers=people.filter(p=>lineSenders.has(p.id)||aliasesOf(p.name).some(n=>new RegExp('(?:^|\\n|[\\s"“\x27(\x60])'+reEsc(n)+'\\s*[:：]','i').test(text)));
+    const result=resolveGroupDestination(text,groups,people,user,speakers.map(p=>p.id),recentTexts);
+    if(result.createIds){
+        const st=store();
+        if(st){
+            const g={id:uid(),name:result.createIds.map(threadName).join(', '),members:result.createIds};
+            st.groups.push(g);result.tid='grp:'+g.id;
+        }
+    }
+    return result;
+}
+function isGroupTitleBacktick(value,group,people,user){
+    return groupDestNorm(value)===groupDestNorm(group.name)||groupMemberLists(value,people,user,true).some(ids=>sameGroupMembers(ids,group.members));
+}
+
 function storySentPhoto(text) {
     return /\b(?:sent|sends|sending|posted|posts|posting|shared|shares|sharing|uploaded|uploads|uploading|dropped|drops|fired|fired off|fired back)\b[^.!?\n]{0,240}\b(?:photo(?:graph)?|pic(?:ture)?|snapshot|selfie|image)\b|\b(?:photo(?:graph)?|pic(?:ture)?|snapshot|selfie|image)\b[^.!?\n]{0,160}\b(?:sent|posted|shared|uploaded|dropped)\b|(?:사진|셀카|이미지)[^.!?\n]{0,80}(?:보냈|보낸|올렸|올린|공유했|첨부했)/iu.test(text);
 }
-function detectGroupThread(text) {
-    const explicit=explicitGroupThread(text);
-    if(explicit)return explicit;
-    const people = peopleContacts();
-    const groupish = /단체\s*(채팅|톡|방|대화)|단톡|그룹\s*(채팅|톡|방)|group\s*(chat|text|thread|message)|\b(the|our|their|a)\s+group\b|groupchat|\bgc\b/i.test(text);
-    // 본문의 "이름: 내용" 줄에 나온 사람들
-    const lineSenders = new Set(extractNamedLines(text, people).map(l => l.sender).filter(x => x !== 'user'));
-    const speakers = people.filter(p => {
-        if (lineSenders.has(p.id)) return true;
-        const names = aliasesOf(p.name);
-        return names.some(n => new RegExp(`(^|\\n|[\\s"“'(\`])${reEsc(n)}\\s*[:：]`, 'i').test(text));
-    });
-    if (!groupish && speakers.length < 2) return null;
-    const ids = speakers.map(p => p.id);
-    const groups = groupThreads();
-    let best = null, score = 0;
-    for (const g of groups) {
-        const ov = g.members.filter(m => ids.includes(m)).length;
-        if (ov > score) { best = g; score = ov; }
-    }
-    if (best && score >= Math.min(2, ids.length) && score > 0) return best.id;
-    if (ids.length >= 2) {
-        const st = store();
-        const g = { id: uid(), name: speakers.map(p => p.name).join(', '), members: ids };
-        st.groups.push(g);
-        return 'grp:' + g.id;
-    }
-    if (groupish && groups.length) {
-        // 가장 최근에 쓴 단톡
-        const last = groups.map(g => ({ g, t: threadMessages(g.id).slice(-1)[0]?.time || '' })).sort((a, b) => b.t.localeCompare(a.t))[0];
-        return last.g.id;
-    }
-    return null;
-}
-
 /** 키워드 앞(가까운 곳)에 나온 이름 → 그 사람, 없으면 메시지 작성자, 없으면 메인 캐릭터 */
 function pickSender(text, pos, msg) {
     const people = peopleContacts();
@@ -3226,9 +3279,9 @@ async function checkMainChat(atIndex) {
     if (!msg || msg.is_system) return;
     if (msg.is_user && !s.detectUserMessages) return;
     const text = String(msg.mes || '');
-    const explicitTid=explicitGroupThread(text);
+    const groupHint=groupDestinationEvidence(text,groupThreads(),peopleContacts(),userName());
     let { hit, pos, senderPos } = textingCue(text, msg.is_user);
-    if(!hit&&explicitTid&&!msg.is_user&&(storySentPhoto(text)||/\b(?:notification|texted|messaged|sent a message|posted a message)\b|알림|문자를\s*보냈|메시지를\s*보냈/i.test(text))){hit='(named group activity)';pos=0;}
+    if(!hit&&(groupHint.explicit||GROUP_DEST_RE.test(text))&&!msg.is_user&&(storySentPhoto(text)||/\b(?:notification|texted|messaged|sent a message|posted a message)\b|알림|문자를\s*보냈|메시지를\s*보냈/i.test(text))){hit='(named group activity)';pos=0;}
     if (!hit) { dlog(`#${idx}`, 'no texting cue'); return; }
     dlog(`#${idx}`, msg.is_user ? 'user' : (msg.name || 'char'), 'hit:', hit);
 
@@ -3249,22 +3302,25 @@ async function checkMainChat(atIndex) {
         st.seenMsg[idx] = key; st.seenKeys.push(key); persist();
         dlog(`#${idx}`, 'already in app'); return;
     }
-    st.seenKeys.push(key);
-    if (st.seenKeys.length > 400) st.seenKeys.splice(0, st.seenKeys.length - 400);
-    if (!msg.is_user && st.seenMsg[idx]) removeOrigin(idx); // 다른 답으로 바뀜(스와이프·재생성) → 이전 답의 말풍선 빼고 새로 넣음
-    st.seenMsg[idx] = key;
-    st.byIdx[idx] = `${idx}:${msg.swipe_id ?? 0}:${hash(text)}`;
-    currentOrigin = idx;
-    currentOriginKey = key;
-    persist(); // 처리 기록을 바로 저장 (새로고침해도 다시 안 들어가게)
-
-    // 문자 보낸 사람이 아직 연락처에 없을 수 있으니 NPC부터 확인
+    // Resolve after refreshing NPC contacts, before marking the scene as processed.
     await scanNpcs({ force: true });
-
-    // 단톡 장면이면 단톡방으로
-    if(store()!==st || (ctx().chat||[])[idx]!==msg){currentOrigin=null;return;}
-    const gtid = explicitTid && contactById(explicitTid)?.type==='group' ? explicitTid : detectGroupThread(text);
-    if(explicitTid&&gtid===explicitTid)dlog(`#${idx}`, 'explicit group ->', threadName(gtid));
+    if(store()!==st || (ctx().chat||[])[idx]!==msg)return;
+    const recentTexts=chat.slice(Math.max(0,idx-4),idx).reverse().filter(m=>!m.is_system&&m.mes).map(m=>String(m.mes));
+    const destination=detectGroupThread(text,recentTexts);
+    const gtid=destination.tid;
+    if(destination.groupish&&!gtid){
+        dlog(`#${idx}`, 'group transfer held:',destination.reason);
+        return; // No wrong group or private chat; leave unprocessed for a later scan.
+    }
+    if(gtid)dlog(`#${idx}`, 'group destination ->',threadName(gtid),destination.reason);
+    st.seenKeys.push(key);
+    if(st.seenKeys.length>400)st.seenKeys.splice(0,st.seenKeys.length-400);
+    if(!msg.is_user&&st.seenMsg[idx])removeOrigin(idx);
+    st.seenMsg[idx]=key;
+    st.byIdx[idx]=`${idx}:${msg.swipe_id??0}:${hash(text)}`;
+    currentOrigin=idx;
+    currentOriginKey=key;
+    persist();
     if (gtid) {
         const g = contactById(gtid);
         // 본문에 "이름: 내용" 줄이 있으면 보낸 사람을 코드로 확정하고, 모델은 문장만 다듬게 함
@@ -3272,7 +3328,7 @@ async function checkMainChat(atIndex) {
         // 내 메시지에서 단톡에 보낸 문장(따옴표 안)은 내 문자로
         if (!lines.length && msg.is_user) {
             // 내 메시지에선 백틱(`…`)만 문자. 따옴표는 대사라서 안 씀
-            lines = backtickLines(text).map(q => ({ sender: 'user', text: q }));
+            lines = backtickLines(text).filter(q=>!isGroupTitleBacktick(q,g,peopleContacts(),userName())).map(q => ({ sender: 'user', text: q }));
         }
         // 같은 메시지 안에서 "갠톡/private chat" 뒤에 나온 줄은 그 사람 갠톡으로 (단톡 얘기가 앞에 나왔어도)
         if (lines.length && !msg.is_user) {
@@ -3291,7 +3347,7 @@ async function checkMainChat(atIndex) {
         }
         dlog(`#${idx}`, 'group', g.name, 'lines:', lines.map(l => `${l.sender === 'user' ? 'me' : threadName(l.sender)}: ${l.text.slice(0, 30)}`));
         if (msg.is_user && lines.length && linesPresent(gtid, lines)) { dlog(`#${idx}`, 'my texts already in thread'); return; }
-        const transferPhoto=!!(!msg.is_user&&explicitTid===gtid&&storySentPhoto(text));
+        const transferPhoto=!!(!msg.is_user&&storySentPhoto(text));
         if (lines.length && !transferPhoto) {
             generateTexts(gtid,
                 `The latest story message shows these messages in the group chat "${g.name}" on ${userName()}'s phone. ` +
@@ -3306,8 +3362,8 @@ async function checkMainChat(atIndex) {
             `The latest story message shows activity in the group chat "${g.name}" on ${userName()}'s phone (members: ${groupMembers(g).map(m => m.name).join(', ')}). ` +
             'Transcribe the group chat messages that appear in the story, in order, one bubble per line as "Name: message". If the story quotes the exact words, use them; if it only describes them, write the natural messages. ' +
             `If ${userName()} sent something to the group in this scene, put it on lines starting with ">> ". Do not invent messages the story does not imply. ` +
-            (explicitTid===gtid ? 'The named group is the exact destination and is visible to the user as a member, including exchanges between other members. Do not redirect to another chat or output NOT_FOR_USER merely because the user was not the sender or addressee. Use ONLY the source scene below; dialogue spoken aloud is not a text. If the scene explicitly says a character sent a photo here, output a separate "Name: [PIC: WHO | English description]" line for each such photo in story order, even if the user did not request it. Do not omit an already-sent photo or replace it with a textual promise.\nSOURCE SCENE:\n'+text : ''),
-            { allowSkip: true, allowUserLines: !!msg.is_user, fromUserIdx: msg.is_user ? idx : null, retryNamedTransfer: explicitTid===gtid&&!msg.is_user });
+            (gtid ? 'The resolved group is the exact destination and is visible to the user as a member, including exchanges between other members. Do not redirect to another chat or output NOT_FOR_USER merely because the user was not the sender or addressee. Use ONLY the source scene below; dialogue spoken aloud is not a text. If the scene explicitly says a character sent a photo here, output a separate "Name: [PIC: WHO | English description]" line for each such photo in story order, even if the user did not request it. Do not omit an already-sent photo or replace it with a textual promise.\nSOURCE SCENE:\n'+text : ''),
+            { allowSkip: true, allowUserLines: !!msg.is_user, fromUserIdx: msg.is_user ? idx : null, retryNamedTransfer: !msg.is_user });
         return;
     }
 
