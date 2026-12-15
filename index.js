@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.65';
+const ISM_VERSION = '3.34.66';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -5231,8 +5231,8 @@ function openContext(id, $bubble) {
   <div class="ism-ctx-menu">
     ${lastRun && !ourGenerating ? '<button data-a="regen"><span>답장 다시 받기</span>' + SVG_REFRESH + '</button>' : ''}
     ${m.img || m.pic ? '' : '<button data-a="copy"><span>복사</span><svg viewBox="0 0 24 24" width="20" height="20"><rect x="8" y="8" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button>'}
-    <button data-a="reply"><span>${isEnUI()?'Reply':'답장'}</span><svg viewBox="0 0 24 24" width="20" height="20"><path d="M9 5 3 11l6 6M3 11h10c5 0 8 3 8 8" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-    <button data-a="capture"><span>${isEnUI()?'Capture':'캡처'}</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
+    <button data-a="reply"><span>답장하기</span><svg viewBox="0 0 24 24" width="20" height="20"><path d="M9 5 3 11l6 6M3 11h10c5 0 8 3 8 8" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <button data-a="capture"><span>캡쳐하기</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
     <button data-a="time"><span>시간 바꾸기</span><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
     <button data-a="del" class="danger"><span>삭제</span>${SVG_TRASH}</button>
   </div>
@@ -5288,7 +5288,7 @@ function openSheet(id) {
     <div class="ism-sheet-preview">${m.img || m.pic ? '사진' : esc(m.text)}</div>
     ${lastRun && !ourGenerating ? '<button data-a="regen">답장 다시 받기</button>' : ''}
     ${m.img || m.pic ? '' : '<button data-a="copy">복사</button>'}
-    <button data-a="reply">${isEnUI()?'Reply':'답장'}</button>
+    <button data-a="reply">답장하기</button>
     <button data-a="time">시간 바꾸기</button>
     <button data-a="del" class="danger">삭제</button>
   </div>
