@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.60';
+const ISM_VERSION = '3.34.61';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -4945,7 +4945,7 @@ function openCapturePreview(s){
     if(!captureValid(s)||s.preview||!captureRange(threadMessages(s.tid),s.anchor,s.end).length)return;
     s.preview=true;
     const panel=document.createElement('section');panel.className='ism-capture-panel';
-    panel.innerHTML='<div class="ism-cap-preview-head"><button type="button" data-cap="back">이전</button><b>캡처 미리보기</b><button type="button" data-cap="cancel">닫기</button></div><div class="ism-cap-preview-scroll"><div class="ism-cap-status" role="status">이미지 만드는 중…</div><img class="ism-cap-image" alt="선택한 대화 캡처" hidden></div><div class="ism-cap-options"><label>내 이름 가리기<input type="checkbox" data-cap-opt="hideName"></label><label>대화방 배경 포함<input type="checkbox" data-cap-opt="background"></label>'+(s.en?'<label>번역문 포함<input type="checkbox" data-cap-opt="translation"></label>':'')+'<button type="button" class="ism-cap-save" data-cap="save" disabled>이미지 저장 · 공유</button></div>';
+    panel.innerHTML='<div class="ism-cap-preview-head"><button type="button" data-cap="back">이전</button><b>캡처 미리보기</b><button type="button" data-cap="cancel">닫기</button></div><div class="ism-cap-preview-scroll"><div class="ism-cap-status" role="status">이미지 만드는 중…</div><img class="ism-cap-image" alt="선택한 대화 캡처" hidden></div><div class="ism-cap-options"><label>내 이름 가리기<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="hideName"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label><label>대화방 배경 포함<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="background"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label>'+(s.en?'<label>번역문 포함<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="translation"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label>':'')+'<button type="button" class="ism-cap-save" data-cap="save" disabled>이미지 저장 · 공유</button></div>';
     captureView().appendChild(panel);panel.querySelectorAll('[data-cap-opt]').forEach(el=>el.checked=!!s[el.dataset.capOpt]);queueCaptureRender(s);
 }
 async function captureDataUrl(url){
