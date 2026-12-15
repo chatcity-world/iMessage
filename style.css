@@ -2236,9 +2236,6 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-cap-status[hidden]{display:none!important}
 #ism-root#ism-root .ism-cap-options .ism-cap-save{display:flex!important;align-items:center!important;justify-content:center!important;text-align:center!important;box-sizing:border-box!important;width:100%!important;border:0!important;border-radius:12px!important;background:var(--ism-blue)!important;color:#fff!important;font:400 14px/20px var(--ism-font)!important;min-height:40px!important;padding:10px 14px!important;margin:8px 0 0!important;box-shadow:none!important}
 #ism-root .ism-cap-save:disabled{opacity:.5;cursor:default}
-#ism-root .ism-capture-stage{position:fixed!important;left:-10000px!important;top:0!important;display:block!important;height:auto!important;max-height:none!important;min-width:0!important;max-width:none!important;margin:0!important;border-radius:0!important;overflow:visible!important;pointer-events:none!important;z-index:-1}
-#ism-root .ism-capture-stage.ism-cap-raster .ism-bubble.tail:not(.emoji):not(.ism-photo)::before,#ism-root .ism-capture-stage.ism-cap-raster .ism-bubble.tail:not(.emoji):not(.ism-photo)::after{display:none!important;content:none!important}
-#ism-root .ism-capture-stage .ism-cap-tail{position:absolute!important;bottom:0!important;display:block!important;width:14px!important;height:16px!important;max-width:none!important;min-width:0!important;pointer-events:none}
 
 /* iMessage owns the viewport while open. Slack remounts its footer with inline
    !important display/visibility/pointer-events using these custom properties.
