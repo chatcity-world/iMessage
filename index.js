@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.53';
+const ISM_VERSION = '3.34.54';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1003,7 +1003,7 @@ function paintWallpaper(el,p){
     if(p?.type==='image')el.style.backgroundImage='linear-gradient(#ffffff25,#ffffff25),url('+JSON.stringify(p.value)+')';
     if(p){el.style.backgroundSize='cover';el.style.backgroundPosition='center';}
 }
-function applyThreadWallpaper(tid){const p=store()?.threads?.[tid]?.wallpaper;const el=$root.find('.ism-thread')[0];paintWallpaper(el,p);$root.find('.ism-v-thread').toggleClass('ism-wallpaper-on',!!p);}
+function applyThreadWallpaper(tid){const p=store()?.threads?.[tid]?.wallpaper;const $v=$root.find('.ism-v-thread');paintWallpaper($v.find('.ism-thread')[0],null);paintWallpaper($v[0],p);$v.toggleClass('ism-wallpaper-on',!!p);}
 async function applyUserWallpaper(tid,choice){
     const st=store(),ev=changeWallpaper(tid,'user',choice);if(!ev)return;rerender();await persist();try{await ensureWallpaperDescription(tid);}catch{}
     if(store()!==st||!contactById(tid)||st.threads[tid]?.memberEvents?.at(-1)!==ev)return;
@@ -1017,7 +1017,7 @@ function openWallpaperSheet(tid){
     const tile=(attr, label, body)=>`<button type="button" class="ism-wall-tile" ${attr} aria-pressed="false"><span class="ism-wall-swatch">${body}<span class="ism-wall-check" aria-hidden="true">✓</span></span><span class="ism-wall-label">${esc(label)}</span></button>`;
     const $s=$(`<div class="ism-sheet ism-wallpaper-sheet"><div class="ism-sheet-box">
       <div class="ism-wall-head"><button type="button" data-wall="cancel" aria-label="취소"><svg viewBox="0 0 24 24" width="19" height="19"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><b>배경사진 변경</b><button type="button" data-wall="save" aria-label="완료"><svg viewBox="0 0 24 24" width="21" height="21"><path d="m5 12 5 5 9-10" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
-      <div class="ism-wall-preview"><div class="ism-wall-preview-head">${avatarHtml(tc,34)}<span>${esc(tc.name)}</span></div><div class="ism-wall-preview-msgs"><div class="ism-wall-sample them">안녕!</div><div class="ism-wall-sample me">안녕 :)</div><div class="ism-wall-sample them">오늘 뭐 해?</div></div><div class="ism-wall-preview-field">iMessage</div></div>
+      <div class="ism-wall-preview"><div class="ism-wall-preview-head">${avatarHtml(tc,34)}<span class="ism-wall-preview-name">${esc(tc.name)}${tc.type==='group'?` (${groupMembers(tc).length+1})`:''}</span></div><div class="ism-wall-preview-msgs"><div class="ism-wall-sample them">안녕!</div><div class="ism-wall-sample me">안녕 :)</div><div class="ism-wall-sample them">오늘 뭐 해?</div></div><div class="ism-wall-preview-field">iMessage</div></div>
       <div class="ism-wall-section-title">배경</div><div class="ism-wall-grid">
       ${tile('data-wall="default"','기본','<span class="ism-wall-art ism-wall-default"></span>')}
       ${tile('data-wall="upload"','사진 선택','<span class="ism-wall-art ism-wall-upload"><svg viewBox="0 0 32 32" width="28" height="28" fill="none"><rect x="4" y="5" width="24" height="22" rx="5" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="m5 23 7-7 5 5 4-4 6 6" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></span>')}
