@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.39';
+const ISM_VERSION = '3.34.40';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -197,7 +197,7 @@ function npcContacts() {
 function groupThreads() {
     const st = store();
     if (!st) return [];
-    return st.groups.map(g => ({ id: 'grp:' + g.id, type: 'group', name: g.name, members: g.members }));
+    return st.groups.map(g => ({ id: 'grp:' + g.id, type: 'group', name: g.name, members: g.members, photo: g.photo }));
 }
 
 /** 이야기에서 쓰는 다른 표기(예: Andrew Jones → 앤드류) */
@@ -319,12 +319,86 @@ function membershipMemory(tid, viewers) {
     }
     return contactById(tid)?.type === 'group' ? out : out.slice(-6);
 }
+
+// 단톡 프로필은 채팅 메타데이터에 저장. 변경 이력은 기존 참여 이벤트와 같은 열람 범위를 사용.
+const GROUP_EMOJI = ['🍻','🐈','🖤','🔥','🎮','🍕','🐺','🎓','✈️','💋','🏠','🍀','🎉','😂','🫶','🌙','🎧','☕'];
+const GROUP_COLORS = ['#64748b','#506fa9','#a16692','#668b80','#c18056','#7968ab'];
+function groupPhotoLabel(photo) {
+    if (!photo) return 'default member avatars';
+    if (photo.type === 'emoji') return 'emoji ' + photo.value;
+    if (photo.type === 'monogram') return 'monogram ' + photo.value;
+    return photo.desc ? 'photo: ' + photo.desc : 'a custom uploaded group photo (contents unknown unless described)';
+}
+function groupEventText(ev, ko = false) {
+    const actor = ev.actorName || (ev.actor === 'user' ? userName() : threadName(ev.actor));
+    if (ev.kind === 'rename') return ko ? actor + '님이 그룹 이름을 ' + ev.value + '(으)로 변경했습니다.' : actor + ' changed the group name to "' + ev.value + '".';
+    if (ev.kind === 'photo') return ko ? actor + '님이 ' + (ev.value === 'default member avatars' ? '기본 그룹 사진으로 복원했습니다.' : '그룹 사진을 변경했습니다.') : actor + ' changed the group photo to ' + ev.value + '.';
+    const names = (ev.names || []).join(', ');
+    return ko ? names + ' 님이 대화' + (ev.kind === 'leave' ? '에서 나갔습니다.' : '에 추가되었습니다.') : names + (ev.kind === 'leave' ? ' left' : ' joined') + ' the group.';
+}
+function groupPhotoOptions(tid, actor) {
+    return threadMessages(tid).filter(m => m.img && (!actor || actor === 'user' || messageAudience(tid,m).includes(actor))).slice(-8);
+}
+function groupAction(tid, actor, kind, value, time) {
+    const g = groupRecord(tid), th = thread(tid);
+    if (!g || !th || (actor !== 'user' && !g.members.includes(actor))) return null;
+    let label;
+    if (kind === 'rename') {
+        const name = String(value || '').replace(/[\r\n<>]/g, ' ').trim().slice(0, 40);
+        if (!name || name === g.name) return null;
+        g.name = name; label = name;
+    } else if (kind === 'photo') {
+        let p = value;
+        if (p?.type === 'shared') {
+            const m = groupPhotoOptions(tid, actor).find(m => m.id === p.value);
+            if (!m) return null;
+            p = { type: 'image', value: m.img, desc: String(m.cap || m.pic || 'previously shared photo').replace(/^\s*[^|]{1,120}\|\s*/, '').slice(0, 250) };
+        }
+        if (p?.type === 'emoji') {
+            const v = String(p.value || '').trim();
+            if (!v || v.length > 24 || !/^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|\u200d|\ufe0f|\u20e3|[0-9#*])+$/u.test(v)) return null;
+            if (!/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(v)) return null;
+            p = {type:'emoji',value:v,color: GROUP_COLORS.includes(p.color) ? p.color : GROUP_COLORS[0]};
+        } else if (p?.type === 'monogram') {
+            const v = Array.from(String(p.value || '').trim()).slice(0,3).join('');
+            if (!v || !/^[\p{L}\p{N}]+$/u.test(v)) return null;
+            p = {type:'monogram',value:v,color:GROUP_COLORS.includes(p.color) ? p.color : GROUP_COLORS[0]};
+        } else if (p?.type === 'image') {
+            if (actor !== 'user' && value?.type !== 'shared') return null;
+            if (typeof p.value !== 'string' || !/^(data:image\/(?:jpeg|png|webp|gif);base64,|https?:\/\/|\/)/i.test(p.value)) return null;
+            p = {type:'image',value:p.value,desc:String(p.desc || '').slice(0,250)};
+        } else if (p !== null) return null;
+        if (JSON.stringify(g.photo || null) === JSON.stringify(p)) return null;
+        if (p) g.photo = p; else delete g.photo;
+        label = groupPhotoLabel(p);
+    } else return null;
+    const ev = {kind, actor, actorName: actor === 'user' ? userName() : threadName(actor), value: label, audience:[...g.members], after:th.messages[th.messages.length-1]?.id || null, index:th.messages.length, time:time || nextStamp(tid,actor)};
+    (th.memberEvents ||= []).push(ev);
+    return ev;
+}
+function parseGroupAction(line, members, leaving) {
+    const m = String(line).match(/^\**([^:：\n]{1,40}?)\**\s*[:：]\s*\[(GROUP_NAME|GROUP_PHOTO)\s*[:：]\s*([^\]\n]{1,200})\]\s*$/i);
+    if (!m) return null;
+    const who = members.find(x => x.name.toLowerCase() === m[1].trim().toLowerCase());
+    if (!who || leaving.has(who.id)) return null;
+    if (m[2].toUpperCase() === 'GROUP_NAME') return {sender:who.id,text:'',groupAction:{kind:'rename',value:m[3].trim()}};
+    const p = m[3].match(/^(EMOJI|MONOGRAM|SHARED)\s*\|\s*(.+)$/i);
+    if (/^DEFAULT$/i.test(m[3].trim())) return {sender:who.id,text:'',groupAction:{kind:'photo',value:null}};
+    if (!p) return null;
+    return {sender:who.id,text:'',groupAction:{kind:'photo',value:{type:p[1].toLowerCase(),value:p[2].trim()}}};
+}
+function groupProfileRule(tid) {
+    const g = groupRecord(tid);
+    if (!g) return '';
+    const photos = groupPhotoOptions(tid).map(m => m.id + ': ' + String(m.cap || m.pic || 'previously shared photo').replace(/^\s*[^|]{1,120}\|\s*/, '').slice(0,160)).join('; ');
+    return '- Current group name: ' + g.name + '; current group photo: ' + groupPhotoLabel(g.photo) + '. Any current member may occasionally change the name or photo if it naturally fits their personality and the chat. Use an exact member name on a separate line inside <sms>: Name: [GROUP_NAME: new name] or Name: [GROUP_PHOTO: EMOJI | emoji], [GROUP_PHOTO: MONOGRAM | initials], [GROUP_PHOTO: DEFAULT]' + (photos ? ', or [GROUP_PHOTO: SHARED | exact photo ID] (only a photo that member actually received). Recent photo IDs: ' + photos : '') + '. Do not force changes, invent an uploaded photo, or repeat a change. Other members may naturally react to a real change in the same generation or later, or ignore it.';
+}
+
 function membershipNotices(tid, viewers, narrator = false) {
     return (store()?.threads?.[tid]?.memberEvents || []).filter(ev => Array.isArray(ev.audience)).slice(-4).flatMap(ev => {
         const known = viewers.filter(id => ev.audience.includes(id));
         if (!narrator && !known.length) return [];
-        const names = (ev.names || []).join(', ');
-        const notice = `${names} ${ev.kind === 'leave' ? 'left' : 'joined'} the group.`;
+        const notice = groupEventText(ev);
         return [narrator || known.length !== viewers.length ? `[Known only to ${audienceNames(narrator ? ev.audience : known)}] ${notice}` : notice];
     });
 }
@@ -623,6 +697,7 @@ function lineForPrompt(m, tid) {
     const t = d ? fmtForPrompt(d) : '';
     const sender = m.sender === 'user' ? userName() : threadName(m.sender);
     const tc = contactById(tid);
+    const mentioned = tc?.type === 'group' ? mentionIds(tid,m).map(id=>id==='user'?userName():threadName(id)) : [];
     // 캐릭터가 보낸 문자는 이모지를 빼고 넣음 → 전에 쓴 이모지를 계속 따라 붙이지 않게 (화면엔 그대로)
     if (m.sender !== 'user' && m.text) {
         const plain = String(m.text).replace(EMOJI_STRIP, '').replace(/[ \t]{2,}/g, ' ').trim();
@@ -637,7 +712,7 @@ function lineForPrompt(m, tid) {
         m = { ...m, text: tag + (m.text ? ' ' + m.text : '') };
     }
     if (m.reactions) m = { ...m, text: `${m.text} (reacted: ${Object.entries(m.reactions).map(([w, r]) => `${w === 'user' ? userName() : threadName(w)} ${reactText(r)}`).join(', ')})` };
-    if (tc?.type === 'group') return `[${t}] ${sender} (in group chat "${tc.name}"): ${m.text}`;
+    if (tc?.type === 'group') return `[${t}] ${sender} (in group chat "${tc.name}"): ${m.text}${mentioned.length ? ` [direct mention: ${mentioned.join(", ")}]` : ""}`;
     const other = m.sender === 'user' ? threadName(tid) : userName();
     return `[${t}] ${sender} → ${other}: ${m.text}`;
 }
@@ -687,7 +762,7 @@ function updateInjection(forceEmpty = false) {
     if (!forceEmpty && s.enabled && s.injectToMain && store()) {
         const st = store();
         const sections = Object.entries(st.threads)
-            .filter(([tid, t]) => contactById(tid) && ((t.messages || []).length || t.summary))
+            .filter(([tid, t]) => contactById(tid) && ((t.messages || []).length || t.summary || t.memberEvents?.length))
             .map(([tid, t]) => {
                 const msgs = t.messages || [];
                 return { tid, t, last: msgs[msgs.length - 1]?.time || '' };
@@ -703,7 +778,8 @@ function updateInjection(forceEmpty = false) {
                 const summary = scopedSummary(tid, threadPeople(tid), true);
                 if (tracked) parts.push('Membership changed: line-level Known only labels below override the current participant list. Former members retain earlier knowledge; re-added members never saw messages sent while absent.');
                 if (summary) parts.push(`Earlier (summary): ${summary}`);
-                if (tracked) parts.push(...membershipNotices(tid, threadPeople(tid), true), ...membershipMemory(tid, Object.keys(groupRecord(tid)?.departures || {})));
+                if (contactById(tid)?.type === 'group') parts.push(...membershipNotices(tid, threadPeople(tid), true));
+                if (tracked) parts.push(...membershipMemory(tid, Object.keys(groupRecord(tid)?.departures || {})));
                 const recent = recentForMain(tid);
                 // 최근 문자 밖으로 밀려난 사진 5장은 따로 (무슨 사진이 오갔는지 메인도 알게)
                 const inRecent = new Set(recent.map(m => m.id));
@@ -787,9 +863,10 @@ function crossContext(tid) {
         if (oid === tid || !contactById(oid)) continue;
         if (membershipTracked(oid)) {
             const label = `group chat "${threadName(oid)}"`;
+            const events = membershipNotices(oid, mineList);
             const summary = scopedSummary(oid, mineList);
             const msgs = scopedLines(oid, (th.messages || []).slice(-25), mineList);
-            if (summary || msgs.length) privates.push([`[${label}: only each message's named recipients know it; unmarked lines are known by all current writers.]`, summary ? `earlier: ${summary}` : '', ...msgs].filter(Boolean).join('\n'));
+            if (summary || msgs.length || events.length) privates.push([`[${label}: only each message's named recipients know it; unmarked lines are known by all current writers.]`, summary ? `earlier: ${summary}` : '', ...events, ...msgs].filter(Boolean).join('\n'));
             continue;
         }
         const theirs = threadPeople(oid);
@@ -798,6 +875,7 @@ function crossContext(tid) {
         const tc = contactById(oid);
         const label = tc.type === 'group' ? `group chat "${tc.name}"` : `private chat between ${userName()} and ${tc.name}`;
         const msgs = (th.messages || []).slice(-25);
+        if (tc.type === 'group') for (const ev of membershipNotices(oid, mineList)) privates.push(`[${label}] ${ev}`);
         if (inBoth.length === mineList.length) {
             // 오래된 내용은 요약으로, 최근은 원문으로 (단톡처럼 많이 쌓인 방도 앞부분 사실을 잊지 않게)
             if (th.summary) sums.push(`(${label}) earlier: ${th.summary}`);
@@ -904,11 +982,14 @@ function buildQuietPrompt(tid, task, typing = typingObservation(tid)) {
             pfpRule(),
             ...crossContext(tid),
             'Group chat so far (oldest → newest):', history, '',
-            ...(tracked ? ['Membership changed. Each writer knows only messages they received while present; Known only labels are strict. Never react to absent-period messages unless told about them.', ...membershipNotices(tid, viewers), ...membershipMemory(tid, viewers)] : []),
+            ...(tracked ? ['Membership changed. Each writer knows only messages they received while present; Known only labels are strict. Never react to absent-period messages unless told about them.', ...membershipMemory(tid, viewers)] : []),
+            ...membershipNotices(tid, viewers),
             `Task: ${task}`, '',
             'Rules:',
             `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Not everyone replies; whoever naturally would. Everyone in the group is an equal member.`,
             '- Real group-chat flow: members can start topics, react to each other, interrupt, double-text and keep talking among themselves even when the user is silent or absent. No need to address the user or wait for their reply. Let the number and length of messages follow the members and the situation, not a fixed turn order.',
+            groupProfileRule(tid),
+            groupMentionRule(tid),
             '- A member may voluntarily leave if strongly justified by their personality and the conversation (not routine silence or minor annoyance). After any farewell, output one line "Name: [LEAVE: brief reason and feeling]" inside <sms>. Only the actual member may leave; no further messages from them after leaving. Do not force a departure.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now, output ONLY [NO_REPLY].'] : []),
             ...common,
@@ -1125,6 +1206,11 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
             continue;
         }
         if (/\[LEAVE\b/i.test(line)) continue;
+        if (/\[GROUP_(?:NAME|PHOTO)\b/i.test(line)) {
+            const action = isGroup && parseGroupAction(line, members, leaving);
+            if (action) out.push(action);
+            continue;
+        }
         let sender = isGroup ? null : tc?.id;
         // 메인 채팅에서 유저가 보낸 문자 (">>"로 시작)
         if (/^>>\s*/.test(line)) {
@@ -1890,6 +1976,11 @@ async function runQueue() {
             for (let i = 0; i < items.length; i++) {
                 const isUser = items[i].sender === 'user';
                 if (groupJob && !isUser && (!initialMembers.has(items[i].sender) || !threadPeople(job.tid).includes(items[i].sender))) continue;
+                if (items[i].groupAction) {
+                    const ev = groupJob && !isUser && groupAction(job.tid, items[i].sender, items[i].groupAction.kind, items[i].groupAction.value, baseMs === null ? null : toStamp(new Date(baseMs + accSec * 1000)));
+                    if (ev) { setTyping(job.tid, false); rerender(); await persist(); notifyIncoming(job, {sender:items[i].sender,text:groupEventText(ev,true),groupNotice:true}); }
+                    continue;
+                }
                 if (items[i].leave) {
                     if (groupJob && !isUser && leaveGroup(job.tid, items[i].sender, items[i].leave, toStamp(new Date(baseMs === null ? fromStamp(nextStamp(job.tid, items[i].sender, job.timeHint, job.contextualTime)).getTime() : baseMs + accSec * 1000)))) {
                         setTyping(job.tid, false); rerender(); await persist();
@@ -1948,6 +2039,7 @@ async function runQueue() {
                 if (job.origin !== null && job.origin !== undefined) msg.origin = job.origin;
                 if (job.originKey) msg.originKey = job.originKey;
                 if (items[i].tr) msg.tr = items[i].tr;
+                recordMentions(job.tid,msg);
                 th.messages.push(msg);
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
                 setTyping(job.tid, false);
@@ -1960,7 +2052,7 @@ async function runQueue() {
             fillMissingTr(job.tid); // 모델이 " ||| 번역"을 빼먹은 말풍선은 따로 번역
             // 단톡 등에서 방금 문자한 사람 = 지금 폰 보는 중 → 그 사람과의 개인 대화에 내 문자가 답 없이 남아 있으면 답장하게
             if (contactById(job.tid)?.type === 'group') {
-                const active = [...new Set(items.filter(x => x.sender !== 'user' && !x.leave && threadPeople(job.tid).includes(x.sender)).map(x => x.sender))];
+                const active = [...new Set(items.filter(x => x.sender !== 'user' && !x.leave && !x.groupAction && threadPeople(job.tid).includes(x.sender)).map(x => x.sender))];
                 for (const who of active) nudgeUnansweredDm(who, job.tid);
             }
         }
@@ -2089,6 +2181,7 @@ async function sendUserText(tid, text) {
     if (!text || !th) return;
     th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
     const msg = { id: uid(), sender: 'user', text, time: nextStamp(tid, 'user'), read: false };
+    recordMentions(tid,msg);
     th.messages.push(msg);
     delete th.seenAt; delete th.seenId;
     lastUserTextAt = Date.now();
@@ -2124,7 +2217,7 @@ async function translateUserMessage(tid, msg) {
     const to = tc?.type === 'group' ? `the group chat "${tc.name}"` : (tc?.name || 'a friend');
     const prompt = [
         `Translate this text message that ${userName()} is sending to ${to} into natural, casual English — exactly how a native speaker would text it (lowercase, little punctuation, no polishing — keep the same vibe and length).`,
-        'Keep the tone, slang, emoji, punctuation style and length. Do not add or explain anything.',
+        'Keep the tone, slang, emoji, punctuation style and length. Preserve any @mention name exactly, including Korean names. Do not add or explain anything.',
         `Message: ${msg.text}`,
         'Output ONLY the English text wrapped in <en> and </en>.',
     ].join('\n');
@@ -2132,11 +2225,12 @@ async function translateUserMessage(tid, msg) {
         let r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         const tg = [...r.matchAll(/<en>([\s\S]*?)<\/en>/gi)].pop();
         r = (tg ? tg[1] : r.split(/<en>/i).pop()).replace(/<\/?en>/gi, '').trim().replace(/^["“]|["”]$/g, '');
-        if (!r || HANGUL.test(r)) return;
+        if (!r || HANGUL.test(mentionMatches(tid,r).reverse().reduce((v,h)=>v.slice(0,h.start)+v.slice(h.end),r))) return;
         const m = threadMessages(tid).find(x => x.id === msg.id);
         if (!m) return;
         m.tr = m.text;
         m.text = r;
+        if (contactById(tid)?.type==='group') m.mentions = [...new Set([...mentionIds(tid,m),...mentionMatches(tid,r).map(h=>h.id)])];
         rerender();
         await persist();
     } catch (e) {
@@ -2155,7 +2249,7 @@ async function fillMissingTr(tid) {
         let n = 0;
         while (mainBusy() && n++ < 120) await sleep(500);
         const prompt = [
-            'Translate each text message into natural casual Korean texting (same meaning and length, nothing added, emoji kept in place, 반말/존댓말 as fits friends).',
+            'Translate each text message into natural casual Korean texting (same meaning and length, nothing added, emoji kept in place, 반말/존댓말 as fits friends). Preserve any @mention name exactly.',
             'NEVER use the word 년 (이년, 미친년, 년아 etc.) — always replace it with something else like 야, 미친, 얘, 이 자식, 이 미친 것.',
             ...todo.map((m, i) => `${i + 1}. ${m.text}`),
             'Output ONLY lines in the form <number>. <Korean>, one per message, nothing else.',
@@ -3088,6 +3182,9 @@ function applyLook() {
 function avatarHtml(c, size = 40) {
     if (!c) return '';
     if (c.type === 'group') {
+        const p = c.photo;
+        if (p?.type === 'image') return `<img class="ism-av" style="width:${size}px;height:${size}px" src="${esc(p.value)}">`;
+        if (p?.type === 'emoji' || p?.type === 'monogram') return `<span class="ism-custom-gav ${p.type}" style="--s:${size}px;--gc:${GROUP_COLORS.includes(p.color) ? p.color : GROUP_COLORS[0]}">${esc(p.value)}</span>`;
         // 단톡 프사: 나 + 멤버 전원(최대 4명)을 모아서 표시
         const all = [userAvatarUrl(), ...groupMembers(c).map(m => m.avatar)].filter(Boolean);
         // 4명까지는 전부, 5명 이상이면 3명 + "+나머지 수"
@@ -3166,6 +3263,7 @@ function buildUI() {
         </div>
         <div class="ism-thread"></div>
         <div class="ism-inputbar">
+          <div class="ism-mention-picker" style="display:none"></div>
           <button class="ism-plus" title="사진 · 먼저 문자 받기">${SVG_PLUS}</button>
           <input class="ism-file" type="file" accept="image/*" hidden>
           <div class="ism-field">
@@ -3196,7 +3294,7 @@ function buildUI() {
     const host = document.documentElement;
     $(host).append($root);
 
-    $launcher = $(`<div id="ism-launcher" class="slk-no-theme" data-slk-no-theme title="iMessage">${ICON_MESSAGES}<span class="ism-badge"></span></div>`);
+    $launcher = $(`<div id="ism-launcher" class="slk-no-theme" data-slk-no-theme title="iMessage">${ICON_MESSAGES}<span class="ism-badge"></span><span class="ism-mention-badge" style="display:none">@</span></div>`);
     $(host).append($launcher);
     $banner = $('<div id="ism-banner" class="slk-no-theme ism-light" data-slk-no-theme></div>');
     $(host).append($banner);
@@ -3211,6 +3309,7 @@ function buildUI() {
 const drafts = {};
 function setView(v) {
     clearUserTyping();
+    $root?.find('.ism-mention-picker').hide();
     view = v;
     $root.find('.ism-screen').attr('data-view', v);
     if (v === 'thread') {
@@ -3232,6 +3331,123 @@ function openThread(tid) {
     markRead(tid);
     setView('thread');
     setTimeout(() => fillMissingTr(tid), 1500); // 번역 빠진 말풍선이 있으면 채움
+}
+
+
+async function applyUserGroupAction(tid, kind, value) {
+    const st = store();
+    const ev = groupAction(tid, 'user', kind, value);
+    if (!ev) return;
+    rerender();
+    await persist();
+    if (store() !== st || !groupRecord(tid)) return;
+    // 유저의 그룹 설정 변경은 정상적인 그룹 상호작용 1회로 처리, 반응은 강제하지 않음.
+    if (settings().autoReply && settings().enabled) {
+        currentOrigin = null;
+        generateTexts(tid, groupEventText(ev) + ' Members may naturally react to this change, continue the conversation, or output ONLY [NO_REPLY]. Do not invent the contents of an uploaded photo.', {allowNoReply:true});
+    }
+}
+function openGroupPhotoSheet(tid) {
+    const tc = contactById(tid);
+    if (tc?.type !== 'group') return;
+    const st = store();
+    let selected = tc.photo ? {...tc.photo} : null, color = selected?.color || GROUP_COLORS[0], dirty = false;
+    $root.find('.ism-sheet').remove();
+    const $sheet = $(`<div class="ism-sheet ism-group-photo"><div class="ism-sheet-box">
+      <div class="ism-gphoto-head"><button type="button" data-gp="cancel">취소</button><b>그룹 사진</b><button type="button" data-gp="save">완료</button></div>
+      <div class="ism-gphoto-preview"></div>
+      <div class="ism-gphoto-tools"><button type="button" data-gp="upload">사진 선택</button><button type="button" data-gp="emoji">이모지</button><button type="button" data-gp="monogram">모노그램</button></div>
+      <input type="file" class="ism-gphoto-file" accept="image/*" hidden>
+      <div class="ism-gphoto-custom" hidden><input type="text" maxlength="24" autocomplete="off"><button type="button" data-gp="custom">적용</button></div>
+      <div class="ism-gphoto-emoji">${GROUP_EMOJI.map(e=>`<button type="button" data-emoji="${esc(e)}">${esc(e)}</button>`).join('')}</div>
+      <div class="ism-gphoto-colors">${GROUP_COLORS.map(c=>`<button type="button" data-color="${c}" style="--gc:${c}" aria-label="색상"></button>`).join('')}</div>
+      <div class="ism-gphoto-shared"></div><button type="button" data-gp="reset" class="danger">기본 그룹 사진으로 복원</button>
+    </div></div>`);
+    // 기존 사진은 생성 없이 재사용.
+    const photos = groupPhotoOptions(tid,'user');
+    if (photos.length) $sheet.find('.ism-gphoto-shared').html('<small>공유한 사진</small><div>' + photos.map(m=>`<button type="button" data-shared="${esc(m.id)}"><img src="${esc(m.img)}" alt="공유 사진"></button>`).join('') + '</div>');
+    $root.find('.ism-screen').append($sheet);
+    const valid = () => store() === st && currentThread === tid && $sheet[0]?.isConnected && groupRecord(tid);
+    const preview = () => {
+        const p = selected?.type === 'shared' ? {type:'image',value:photos.find(m=>m.id===selected.value)?.img} : selected;
+        $sheet.find('.ism-gphoto-preview').html(avatarHtml({...tc,photo:p},88));
+        $sheet.find('[data-color]').each(function(){ $(this).toggleClass('on',this.dataset.color===color); });
+    };
+    let mode='emoji';
+    $sheet.on('click','[data-gp]',function(){
+        if (!valid()) return;
+        const k=this.dataset.gp;
+        if (k==='cancel') { closeSheet(); return; }
+        if (k==='save') { if (dirty) applyUserGroupAction(tid,'photo',selected); closeSheet(); return; }
+        if (k==='upload') { $sheet.find('.ism-gphoto-file')[0]?.click(); return; }
+        if (k==='reset') { selected=null; dirty=true; preview(); return; }
+        if (k==='emoji'||k==='monogram') {
+            mode=k;
+            $sheet.find('.ism-gphoto-custom').prop('hidden',false).find('input').attr('placeholder',mode==='emoji'?'이모지 입력':'이니셜 (최대 3자)').attr('maxlength',mode==='emoji'?24:3).val('').focus();
+            return;
+        }
+        if (k==='custom') {
+            const v=String($sheet.find('.ism-gphoto-custom input').val()||'').trim();
+            const ok=mode==='emoji'?v.length<=24&&/^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|\u200d|\ufe0f|\u20e3|[0-9#*])+$/u.test(v)&&/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u.test(v):/^[\p{L}\p{N}]{1,3}$/u.test(v);
+            if (!ok) return;
+            selected={type:mode,value:v,color};dirty=true;preview();
+            $sheet.find('.ism-gphoto-custom').prop('hidden',true);
+        }
+    });
+    $sheet.on('click','[data-emoji]',function(){ selected={type:'emoji',value:this.dataset.emoji,color};dirty=true;preview(); });
+    $sheet.on('click','[data-color]',function(){ color=this.dataset.color;if(selected?.type==='emoji'||selected?.type==='monogram'){selected={...selected,color};dirty=true;}preview(); });
+    $sheet.on('click','[data-shared]',function(){selected={type:'shared',value:this.dataset.shared};dirty=true;preview();});
+    $sheet.on('change','.ism-gphoto-file',async function(){
+        const f=this.files?.[0]; if(!f) return;
+        try { const v=await readImage(f,256); if(valid()){selected={type:'image',value:v};dirty=true;preview();} }
+        catch(e){window.toastr?.error?.('그룹 사진을 읽지 못했어요.','iMessage');}
+    });
+    preview(); requestAnimationFrame(()=> $sheet.addClass('show'));
+}
+
+
+function mentionPeople(tid) {
+    const tc=contactById(tid);
+    if(tc?.type!=='group')return [];
+    const people=[{id:'user',name:userName()},...groupMembers(tc)].filter(p=>p.name);
+    return people.filter(p=>people.filter(q=>q.name.toLowerCase()===p.name.toLowerCase()).length===1);
+}
+function mentionMatches(tid, text) {
+    const people=mentionPeople(tid).sort((a,b)=>b.name.length-a.name.length);
+    if(!people.length)return [];
+    const re=new RegExp('(^|[^\\p{L}\\p{N}_@])@('+people.map(p=>reEsc(p.name)).join('|')+')(?![\\p{L}\\p{N}_])','giu');
+    return [...String(text||'').matchAll(re)].map(m=>({id:people.find(p=>p.name.toLowerCase()===m[2].toLowerCase())?.id,start:m.index+m[1].length,end:m.index+m[0].length})).filter(x=>x.id);
+}
+function mentionIds(tid,m) {
+    return Array.isArray(m.mentions)?m.mentions:[...new Set([...(mentionMatches(tid,m.text)),...(mentionMatches(tid,m.tr))].map(x=>x.id))];
+}
+function recordMentions(tid,m) {
+    if(contactById(tid)?.type==='group')m.mentions=[...new Set([...mentionMatches(tid,m.text),...mentionMatches(tid,m.tr)].map(x=>x.id))];
+    return m;
+}
+function unreadMention(tid,m) {
+    return m.sender!=='user'&&!m.read&&mentionIds(tid,m).includes('user');
+}
+function mentionHtml(tid,text) {
+    const raw=String(text||'');let at=0,html='';
+    for(const hit of mentionMatches(tid,raw)){
+        html+=esc(raw.slice(at,hit.start))+'<span class="ism-mention">'+esc(raw.slice(hit.start,hit.end))+'</span>';at=hit.end;
+    }
+    return html+esc(raw.slice(at));
+}
+function groupMentionRule(tid) {
+    return '- MENTIONS: use @ followed by the exact displayed name and a space or punctuation only when naturally addressing a specific member, including the user: '+mentionPeople(tid).map(p=>'@'+p.name).join(', ')+'. A directly mentioned character should notice and respond if available and appropriate, even if they would otherwise be quiet; no forced "why did you call me" or immediate response if busy. Other members may still talk normally. Preserve @name exactly in both languages; no fabricated mentions or forced user participation.';
+}
+function mentionQuery(el){
+    const end=el.selectionStart??el.value.length;
+    const m=el.value.slice(0,end).match(/(?:^|[\s(,])@([^@\n]{0,40})$/u);
+    return m?{query:m[1],start:end-m[1].length-1,end}:null;
+}
+function renderMentionPicker(el){
+    const $p=$root.find('.ism-mention-picker');
+    const q=mentionQuery(el);
+    const people=view==='thread'&&document.activeElement===el&&q?mentionPeople(currentThread).filter(p=>p.id!=='user'&&p.name.toLowerCase().startsWith(q.query.toLowerCase())&&q.query!==p.name+' '):[];
+    $p.html(people.map(p=>'<button type="button" data-mention="'+esc(p.id)+'">'+esc(p.name)+'</button>').join('')).toggle(people.length>0);
 }
 
 function markRead(tid) {
@@ -3337,8 +3553,7 @@ function bindUI() {
         closeSheet();
         if (a === 'rename') {
             const v = String($root.find('.ism-rename-in').val() || '').trim();
-            const g = store()?.groups?.find(x => 'grp:' + x.id === currentThread);
-            if (g && v) { g.name = v; persist(); updateInjection(); rerender(); }
+            if (v) applyUserGroupAction(currentThread,'rename',v);
             return;
         }
         if (a === 'time') { setTimeout(() => openTimeSheet(id), 260); return; }
@@ -3396,7 +3611,7 @@ function bindUI() {
 <div class="ism-sheet ism-headmenu">
   <div class="ism-sheet-box">
     <div class="ism-sheet-preview">${esc(tc.name)}</div>
-    ${tc.type === 'group' ? '<button data-h="rename">그룹 이름 변경</button>' : ''}
+    ${tc.type === 'group' ? '<button data-h="rename">그룹 이름 변경</button><button data-h="gphoto">그룹 사진 변경</button>' : ''}
     <button data-h="invite">사람 추가</button>
     <button data-h="clear" class="danger">대화 내용 전체 삭제</button>
   </div>
@@ -3406,6 +3621,7 @@ function bindUI() {
     $root.on('click', '.ism-sheet [data-h]', function () {
         const h = this.dataset.h;
         if (h === 'rename') { closeSheet(); setTimeout(openRenameGroup, 260); return; }
+        if (h === 'gphoto') { openGroupPhotoSheet(currentThread); return; }
         if (h === 'invite') {
             if (!contactById(currentThread)) return;
             $root.find('.ism-sheet').remove();
@@ -3560,7 +3776,9 @@ function bindUI() {
         $ta[0].style.height = Math.min(110, $ta[0].scrollHeight) + 'px';
         $root.find('.ism-field').toggleClass('has-text', !!$ta.val().trim());
     };
-    const send = () => { const v = $ta.val(); if (String(v || '').trim()) finishUserTyping(currentThread); else stopUserTyping(); $ta.val(''); if (currentThread) delete drafts[currentThread]; resize(); if (currentThread) sendUserText(currentThread, v); };
+    $root.on('pointerdown','.ism-mention-picker button',e=>e.preventDefault());
+    $root.on('click','.ism-mention-picker button',function(){const el=$ta[0],q=mentionQuery(el),p=mentionPeople(currentThread).find(p=>p.id===this.dataset.mention);if(q&&p){el.setRangeText('@'+p.name+' ',q.start,q.end,'end');$ta.trigger('input');el.focus();}$root.find('.ism-mention-picker').hide();});
+    const send = () => { $root.find('.ism-mention-picker').hide(); const v = $ta.val(); if (String(v || '').trim()) finishUserTyping(currentThread); else stopUserTyping(); $ta.val(''); if (currentThread) delete drafts[currentThread]; resize(); if (currentThread) sendUserText(currentThread, v); };
     $ta.on('input', e => {
         const value = String($ta.val() || '');
         // 초안 본문은 기존 UI 보관용으로만 사용. 입력 감지에는 길이 변화만 전달.
@@ -3570,6 +3788,7 @@ function bindUI() {
         }
         if (currentThread && view === 'thread') drafts[currentThread] = value;
         resize();
+        renderMentionPicker($ta[0]);
     });
     const refreshCaret = () => {
         // iOS: 키보드가 올라오며 화면이 움직인 뒤 커서가 안 그려지는 버그 → 값을 살짝 바꿔 커서를 새로 그리게 함
@@ -3594,7 +3813,7 @@ function bindUI() {
     window.visualViewport?.addEventListener('resize', () => setTimeout(refreshCaret, 120));
     $root.on('pointerdown', '.ism-inputbar', (e) => dlog('tap inputbar', e.target.tagName + '.' + String(e.target.className).slice(0, 20)));
     document.addEventListener('focusin', (e) => { if (phoneOpen && !$root[0].contains(e.target)) dlog('focus went outside app', e.target.id || e.target.tagName); }, true);
-    $ta.on('blur', () => { stopUserTyping(); $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
+    $ta.on('blur', () => { $root.find('.ism-mention-picker').hide(); stopUserTyping(); $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
     $ta.on('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
     });
@@ -4440,7 +4659,7 @@ function renderList() {
                 if ([m.text, m.tr, m.cap].some(t => String(t || '').toLowerCase().includes(searchQ))) { hit = m; break; }
             }
         }
-        return { c, last, hit, unread: msgs.filter(m => m.sender !== 'user' && !m.read).length };
+        return { c, last, hit, unread: msgs.filter(m => m.sender !== 'user' && !m.read).length, mentioned: msgs.some(m=>unreadMention(c.id,m)) };
     });
     // 지워진 대화 고정 정리
     for (let i = pins.length - 1; i >= 0; i--) if (!all.some(e => e.c.id === pins[i])) pins.splice(i, 1);
@@ -4457,9 +4676,9 @@ function renderList() {
 
     // 고정된 대화: 위쪽에 큰 프사로
     const pinned = searchQ || listMode === 'select' ? [] : pins.map(id => all.find(e => e.c.id === id)).filter(Boolean);
-    $p.html(pinned.map(({ c, unread }) => `
+    $p.html(pinned.map(({ c, unread, mentioned }) => `
 <div class="ism-pin" data-id="${esc(c.id)}">
-  <span class="ism-pin-av">${avatarHtml(c, 76)}${unread ? '<i class="ism-pin-dot"></i>' : ''}${listMode === 'pin' ? '<b class="ism-unpin">−</b>' : ''}</span>
+  <span class="ism-pin-av">${avatarHtml(c, 76)}${unread ? '<i class="ism-pin-dot"></i>' : ''}${mentioned ? '<b class="ism-pin-mention">@</b>' : ''}${listMode === 'pin' ? '<b class="ism-unpin">−</b>' : ''}</span>
   <span class="ism-pin-name">${esc(c.name)}</span>
 </div>`).join(''));
 
@@ -4471,7 +4690,7 @@ function renderList() {
         const from = Math.max(0, i - 20);
         return (from ? '…' : '') + esc(raw.slice(from, i)) + '<mark>' + esc(raw.slice(i, i + searchQ.length)) + '</mark>' + esc(raw.slice(i + searchQ.length));
     };
-    $l.html(entries.map(({ c, last, hit, unread }) => {
+    $l.html(entries.map(({ c, last, hit, unread, mentioned }) => {
         let preview = '';
         if (hit) {
             const who = hit.sender === 'user' ? '나: ' : c.type === 'group' ? `${esc(threadName(hit.sender))}: ` : '';
@@ -4491,7 +4710,7 @@ function renderList() {
   <span class="ism-dot${unread ? ' on' : ''}"></span>
   ${avatarHtml(c, 60)}
   <div class="ism-lbody">
-    <div class="ism-ltop"><b>${esc(c.name)}</b>${right}</div>
+    <div class="ism-ltop"><b>${esc(c.name)}${mentioned ? '<i class="ism-list-mention"> @</i>' : ''}</b>${right}</div>
     <div class="ism-lprev">${preview}</div>
   </div>
 </div>`;
@@ -4570,8 +4789,8 @@ function renderThread() {
     for (const ev of memberEvents) {
         const anchor = ev.after ? msgs.findIndex(m => m.id === ev.after) : -1;
         const pos = anchor >= 0 ? anchor + 1 : Math.min(msgs.length, Math.max(0, ev.index || 0));
-        const names = (ev.names || []).map(esc).join(', ');
-        if (names) memberNotices.set(pos, (memberNotices.get(pos) || '') + `<div class="ism-member-notice">${names} 님이 대화${ev.kind === 'leave' ? '에서 나갔습니다.' : '에 추가되었습니다.'}</div>`);
+        const notice = groupEventText(ev,true);
+        if (notice) memberNotices.set(pos, (memberNotices.get(pos) || '') + `<div class="ism-member-notice">${esc(notice)}</div>`);
     }
 
     let lastUserIdx = -1;
@@ -4604,8 +4823,8 @@ function renderThread() {
                 ? `<div class="ism-bubble ism-photo ism-pic-wait fail" data-retry="${esc(m.id)}"><span>사진을 불러오지 못함<br><u>다시 시도</u></span></div></div>`
                 : `<div class="ism-bubble ism-photo ism-pic-wait"><i class="ism-spin"></i></div></div>`;
         } else {
-            html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${esc(m.text).replace(/\n/g, '<br>')}` +
-                (m.tr && !isEmojiOnly ? `<div class="ism-tr">${esc(m.tr)}</div>` : '') + `${tb}</div></div>`;
+            html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${mentionHtml(tid,m.text).replace(/\n/g, '<br>')}` +
+                (m.tr && !isEmojiOnly ? `<div class="ism-tr">${mentionHtml(tid,m.tr)}</div>` : '') + `${tb}</div></div>`;
         }
         // 시간 표시: 같은 사람이 같은 분에 보낸 묶음의 마지막 말풍선 아래 한 번
         const sameMinuteNext = next && next.sender === m.sender && next.time === m.time;
@@ -4643,16 +4862,19 @@ function renderThread() {
 
 function renderBadge() {
     const st = store();
-    let n = 0, nOther = 0;
+    let n = 0, nOther = 0, mentioned = false;
     if (st && available()) {
         const valid = new Set([...peopleContacts(), ...groupThreads()].map(c => c.id));
         for (const [tid, t] of Object.entries(st.threads)) {
             if (!valid.has(tid)) continue;
             const u = (t.messages || []).filter(m => m.sender !== 'user' && !m.read).length;
             n += u;
+            if ((t.messages || []).some(m=>unreadMention(tid,m))) mentioned = true;
             if (tid !== currentThread) nOther += u;
         }
     }
+    $launcher?.find('.ism-mention-badge').toggle(mentioned);
+    $('#ism_inbtn').find('.ism-mention-badge').toggle(mentioned);
     $launcher?.find('.ism-badge').text(n > 99 ? '99+' : n).toggle(n > 0);
     $root?.find('.ism-back-badge').text(nOther || '').toggle(nOther > 0);
     $root?.find('.ism-back').toggleClass('has-badge', nOther > 0);
@@ -4687,10 +4909,10 @@ function showBanner(tid, msg) {
             const sender = contactById(msg.sender) || tc;
             const isGroup = tc?.type === 'group';
             $banner.data('tid', tid).html(`
-              <div class="ism-bn-avatar"><img src="${esc(sender?.avatar || '')}">${ICON_MESSAGES}</div>
+              <div class="ism-bn-avatar">${isGroup && tc.photo ? avatarHtml(tc,38) : `<img src="${esc(sender?.avatar || '')}">`}${ICON_MESSAGES}</div>
               <div class="ism-bn-body">
                 <div class="ism-bn-top"><b>${esc(sender?.name)}</b><span>지금</span></div>
-                ${isGroup ? `<div class="ism-bn-sub">${esc(tc.name)}</div>` : ''}
+                ${isGroup ? `<div class="ism-bn-sub">${esc(tc.name)}${mentionIds(tid,msg).includes('user') ? ' · @나를 언급함' : ''}</div>` : ''}
                 <div class="ism-bn-text">${msg.img || msg.pic ? '사진' : esc(msg.text)}</div>
               </div>`);
             $banner.removeClass('show');
@@ -5115,7 +5337,7 @@ function addInputButton() {
         const $host = $('#leftSendForm').length ? $('#leftSendForm') : $('#rightSendForm');
         if (!$host.length) return false;
         // 다른 확장 버튼과 똑같은 모양(아이콘 클래스만 있는 div)으로 넣어서 테마가 같은 크기·위치로 맞춤
-        const $b = $(`<div id="ism_inbtn" class="interactable" tabindex="0" title="iMessage">${ICON_MESSAGES}</div>`);
+        const $b = $(`<div id="ism_inbtn" class="interactable" tabindex="0" title="iMessage">${ICON_MESSAGES}<span class="ism-mention-badge" style="display:none">@</span></div>`);
         $host.append($b);
         sizeInputIcon();
         applyLauncher();
