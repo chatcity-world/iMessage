@@ -1334,8 +1334,8 @@ body.ism-lock { overflow: hidden; }
 }
 #ism-banner .ism-bn-tr { display: none !important; }
 
-/* 단톡: 이름과 첫 말풍선 사이 좁게 */
-#ism-root .ism-sender { margin-bottom: -6px !important; }
+/* 단톡: 이름과 첫 말풍선 간격은 캡처와 동일하게 */
+#ism-root .ism-sender { margin-bottom: 1px !important; }
 #ism-root .ism-sender + .ism-row { margin-top: 0 !important; }
 
 /* 영출 번역 11px */
@@ -2140,7 +2140,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-inline-quote+.ism-row{margin-top:18px!important}
 #ism-root .ism-inline-quote.to-them+.ism-sender{margin-top:18px!important}
 #ism-root .ism-inline-quote.same-thread+.ism-sender{margin-top:43px!important}
-#ism-root .ism-inline-quote.same-thread+.ism-sender+.ism-row{margin-top:4px!important}
+#ism-root .ism-inline-quote.same-thread+.ism-sender+.ism-row{margin-top:0!important}
 #ism-root .ism-reply-focus-open>.ism-thread,#ism-root .ism-reply-focus-open>.ism-header{filter:blur(8px);pointer-events:none!important}
 #ism-root .ism-reply-focus-open>.ism-header>*{pointer-events:none!important}
 #ism-root .ism-reply-focus{position:absolute;inset:0;z-index:5;background:rgba(245,245,247,.58);overflow:hidden;pointer-events:auto;}
@@ -2189,8 +2189,8 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-cap-hint{font:400 11px/15px var(--ism-font)!important;color:var(--ism-sub);text-align:center;padding:2px 0 0}
 #ism-root#ism-root .ism-capture-selecting>.ism-thread{padding-top:8px!important;padding-bottom:16px!important;min-height:0!important;flex:1 1 0!important}
 #ism-root#ism-root.ism-noframe .ism-capture-selecting>.ism-thread{padding-top:8px!important;padding-bottom:calc(env(safe-area-inset-bottom,0px) + 12px)!important}
-#ism-root .ism-capture-selecting>.ism-thread>.ism-row.ism-cap-selected>.ism-bubble{outline:1.5px solid var(--ism-blue)!important;outline-offset:2px!important}
-#ism-root .ism-capture-selecting>.ism-thread>.ism-row.ism-cap-anchor>.ism-bubble,#ism-root .ism-capture-selecting>.ism-thread>.ism-row.ism-cap-end>.ism-bubble{outline-width:2px!important}
+#ism-root .ism-capture-selecting>.ism-thread>.ism-cap-muted{opacity:.28!important}
+#ism-root .ism-capture-selecting>.ism-thread>.ism-cap-selected{opacity:1!important}
 #ism-root .ism-capture-panel{position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;background:var(--ism-bg);color:var(--ism-text);padding:2px 0 0;box-sizing:border-box;pointer-events:auto;font:400 13px/18px var(--ism-font)}
 #ism-root.ism-noframe .ism-capture-panel{padding-top:calc(env(safe-area-inset-top,0px) + 4px)}
 #ism-root .ism-cap-preview-head{padding:0 16px 5px;flex:none}
@@ -2201,8 +2201,8 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root#ism-root .ism-capture-paper .ism-bubble:not(.emoji):not(.ism-photo){font:400 14px/19px var(--ism-font)!important;box-sizing:border-box;max-width:78%;padding:7px 10px}
 #ism-root#ism-root .ism-capture-paper .ism-tr{font:400 11px/15px var(--ism-font)!important;margin-top:5px!important}
 #ism-root#ism-root .ism-capture-paper .ism-bubble .ism-mention{font-weight:400!important}
-#ism-root#ism-root .ism-capture-paper .ism-sender{margin:11px 0 5px!important;gap:7px;font:400 11.5px/15px var(--ism-font)!important}
-#ism-root#ism-root .ism-capture-paper .ism-sender>img{width:28px;height:28px}
+#ism-root#ism-root .ism-capture-paper .ism-sender{margin:10px 0 1px!important;gap:8px;font:400 11.5px/15px var(--ism-font)!important}
+#ism-root#ism-root .ism-capture-paper .ism-sender>img{width:30px;height:30px}
 #ism-root#ism-root .ism-capture-paper .ism-sender+.ism-row{margin-top:0!important}
 #ism-root#ism-root .ism-capture-paper .ism-inline-quote.to-them+.ism-sender{margin-top:16px!important}
 #ism-root#ism-root .ism-capture-paper .ism-inline-quote.same-thread+.ism-sender{margin-top:34px!important}

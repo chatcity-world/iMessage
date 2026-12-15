@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.62';
+const ISM_VERSION = '3.34.63';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -789,6 +789,13 @@ function replyQuoteHtml(tid,m,side) {
 }
 // Measure each quote and its own first reply bubble, not the sender header or message run.
 let inlineReplyObserver=null, inlineReplyFrame=0;
+// Center the loop in the visible line segment between the two avatars.
+function centeredReplyLoop(x,start,stop,width){
+    const mid=(start+stop)/2,span=stop-start;
+    if(span<18)return `M ${x} ${start} V ${stop}`;
+    const radius=Math.min(8,(span-8)/2),r=x+width;
+    return `M ${x} ${start} V ${mid} C ${x} ${mid-radius} ${r} ${mid-radius} ${r} ${mid} C ${r} ${mid+radius} ${x} ${mid+radius} ${x} ${mid} V ${stop}`;
+}
 function inlineReplyGeometry(thread) {
     if(!thread?.isConnected)return;
     for(const quote of thread.querySelectorAll('.ism-inline-quote')){
@@ -824,10 +831,8 @@ function inlineReplyGeometry(thread) {
             const resume=(replyAvatar.bottom-qr.top)/sy+5;
             const end=targetLeft-6;
             if(stop>start){
-                const loop=Math.max(start+9,Math.min(start+19,stop-12));
                 const loopWidth=Math.min(13,Math.max(4,left-x-6));
-                if(stop-start>=24)curve.setAttribute('d',`M ${x} ${start} V ${loop} C ${x} ${loop+10} ${x+loopWidth} ${loop+10} ${x+loopWidth} ${loop+2} C ${x+loopWidth} ${loop-5} ${x} ${loop-5} ${x} ${loop+5} V ${stop}`);
-                else curve.setAttribute('d',`M ${x} ${start} V ${stop}`);
+                curve.setAttribute('d',centeredReplyLoop(x,start,stop,loopWidth));
             }else curve.removeAttribute('d');
             if(y1>resume&&end>x){
                 const bend=Math.min(10,y1-resume,end-x);
@@ -4897,7 +4902,7 @@ function closeCapture(){
     const s=captureState;captureState=null;
     s?.observer?.disconnect();if(s?.frame)cancelAnimationFrame(s.frame);
     $root?.find('.ism-capture-bar,.ism-capture-panel').remove();
-    $root?.find('.ism-cap-selected,.ism-cap-anchor,.ism-cap-end').removeClass('ism-cap-selected ism-cap-anchor ism-cap-end');
+    $root?.find('.ism-cap-selected,.ism-cap-anchor,.ism-cap-end,.ism-cap-muted').removeClass('ism-cap-selected ism-cap-anchor ism-cap-end ism-cap-muted');
     captureView()?.classList.remove('ism-capture-selecting');
 }
 function beginCapture(id){
@@ -4915,9 +4920,28 @@ function updateCaptureSelection(){
     if(!captureValid(s)){closeCapture();return;}
     const range=captureRange(threadMessages(s.tid),s.anchor,s.end);if(!range.length){closeCapture();return;}
     const ids=new Set(range.map(m=>m.id));
-    v.querySelectorAll('.ism-thread > .ism-row[data-id]').forEach(row=>{
-        row.classList.toggle('ism-cap-selected',ids.has(row.dataset.id));row.classList.toggle('ism-cap-anchor',row.dataset.id===s.anchor);row.classList.toggle('ism-cap-end',row.dataset.id===s.end);
-    });
+    const thread=v.querySelector(':scope > .ism-thread');if(!thread)return;
+    // Keep selected messages intact, dim the other message blocks.
+    let previous=null;
+    const pending=[];
+    for(const el of thread.children){
+        if(el.matches('.ism-row[data-id]')){
+            previous=ids.has(el.dataset.id);
+            el.classList.toggle('ism-cap-selected',previous);
+            el.classList.toggle('ism-cap-muted',!previous);
+            el.classList.toggle('ism-cap-anchor',el.dataset.id===s.anchor);
+            el.classList.toggle('ism-cap-end',el.dataset.id===s.end);
+            for(const p of pending)p.classList.toggle('ism-cap-muted',!previous);
+            pending.length=0;
+        }else if(el.matches('.ism-msgtime,.ism-receipt,.ism-reply-count-row')){
+            el.classList.toggle('ism-cap-muted',previous!==true);
+        }else if(el.matches('.ism-inline-quote,.ism-sender,.ism-sep,.ism-member-notice')){
+            pending.push(el);
+        }else{
+            el.classList.toggle('ism-cap-muted',true);
+        }
+    }
+    for(const el of pending)el.classList.toggle('ism-cap-muted',true);
     const hint=v.querySelector('.ism-cap-hint');
     if(hint)hint.textContent=s.anchor===s.end?'다른 메시지를 눌러 범위를 선택하세요 · 1개 선택됨':range.length+'개 선택됨 · 끝 메시지를 다시 선택할 수 있어요';
 }
