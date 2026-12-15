@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.49';
+const ISM_VERSION = '3.34.50';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -802,27 +802,25 @@ function inlineReplyGeometry(thread) {
         const targetLeft=(tr.left-qr.left)/sx,targetRight=(tr.right-qr.left)/sx;
         const r=Math.min(12,(h-1)/2,(w-1)/2),b=h-.5,e=w-.5;
         // One continuous outline, including the tail; no masking rectangle over text.
-        outline.setAttribute('d',`M ${r} .5 H ${w-r} Q ${e} .5 ${e} ${r} V ${h-r} Q ${e} ${b} ${w-r} ${b} H 13 Q 8 ${b} 5 ${h-3} Q 1 ${b} -4 ${b} Q .5 ${h-5} .5 ${h-r} V ${r} Q .5 .5 ${r} .5 Z`);
+        outline.setAttribute('d',`M ${r} .5 H ${w-r} Q ${e} .5 ${e} ${r} V ${h-r} Q ${e} ${b} ${w-r} ${b} H 11 C 8 ${b} 6 ${h-1.6} 4.5 ${h-3.2} C 2 ${h-1.3} -.5 ${b} -4 ${b} C -.5 ${h-3} .5 ${h-6} .5 ${h-r} V ${r} Q .5 .5 ${r} .5 Z`);
         const fromMe=quote.classList.contains('me'),toMe=quote.classList.contains('to-me');
         if(fromMe)outline.setAttribute('transform',`translate(${w} 0) scale(-1 1)`);else outline.removeAttribute('transform');
         const y0=(br.bottom-qr.top)/sy+5,y1=(tr.top+tr.height/2-qr.top)/sy;
         if(y1<=y0){curve.removeAttribute('d');continue;}
         const dir=fromMe?-1:1;
         const edge=fromMe?targetRight:targetLeft;
-        const gap=6;
-        let x=fromMe?right-12:left+12;
-        if(fromMe===toMe){
-            // Same-side replies use the outside gutter, clear of the avatar/name and bubble.
-            x=edge-dir*gap;
-            curve.setAttribute('d',`M ${x} ${y0} V ${y1}`);
-        }else{
-            // Opposite-side replies retain the short iMessage hook, ending at bubble mid-height.
-            // Clamp it to the free space so wide replies cannot cover the connector.
-            x=dir===1?Math.min(x,edge-gap-2):Math.max(x,edge+gap+2);
-            const run=Math.max(0,Math.min(23,dir*(edge-dir*gap-x)));
-            const bend=Math.min(12,run,(y1-y0)/2);
-            curve.setAttribute('d',bend>=2?`M ${x} ${y0} V ${y1-bend} Q ${x} ${y1} ${x+dir*bend} ${y1} H ${x+dir*run}`:`M ${x} ${y0} V ${y1}`);
-        }
+        const gap=5;
+        const limit=edge-dir*gap;
+        // Start beneath the source, then bend toward the reply's actual midpoint.
+        // Same-side quotes have an extra gutter; neither the sender nor the reply
+        // content sits under the connector.
+        let x=fromMe?right-7:left+7;
+        const sameSide=fromMe===toMe;
+        if(sameSide)x=edge-dir*(quote.classList.contains('grp')&&!fromMe?16:11);
+        else x=dir===1?Math.min(x,limit-2):Math.max(x,limit+2);
+        const run=Math.max(0,Math.min(sameSide?11:23,dir*(limit-x)));
+        const bend=Math.min(12,run,(y1-y0)/2);
+        curve.setAttribute('d',`M ${x} ${y0} V ${y1-bend} Q ${x} ${y1} ${x+dir*bend} ${y1} H ${x+dir*run}`);
     }
 }
 function observeInlineReplies(thread){
