@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.68';
+const ISM_VERSION = '3.34.69';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -5029,11 +5029,12 @@ function capRounded(g,r,radius){
     g.beginPath();g.moveTo(x+q,y);g.lineTo(x+w-q,y);g.quadraticCurveTo(x+w,y,x+w,y+q);g.lineTo(x+w,y+h-q);g.quadraticCurveTo(x+w,y+h,x+w-q,y+h);g.lineTo(x+q,y+h);g.quadraticCurveTo(x,y+h,x,y+h-q);g.lineTo(x,y+q);g.quadraticCurveTo(x,y,x+q,y);g.closePath();
 }
 function capRadius(c,r){return c.borderTopLeftRadius.includes('%')?Math.min(r.w,r.h)*parseFloat(c.borderTopLeftRadius)/100:parseFloat(c.borderTopLeftRadius)||0;}
-function capPaintBox(g,r,c,shadow=false){
+function capPaintBox(g,r,c,circular=false){
     if(r.w<=0||r.h<=0)return;
     const bg=c.backgroundColor;if(!bg||bg==='transparent'||bg==='rgba(0, 0, 0, 0)')return;
-    capRounded(g,r,capRadius(c,r));
-    if(shadow){g.strokeStyle='#ffffff';g.lineWidth=4;g.stroke();}
+    // Tapbacks and their dots use real ellipses, not quadratic rounded rectangles.
+    if(circular){g.beginPath();g.ellipse(r.x+r.w/2,r.y+r.h/2,r.w/2,r.h/2,0,0,Math.PI*2);}
+    else capRounded(g,r,capRadius(c,r));
     g.fillStyle=bg;g.fill();
 }
 function capDrawPhoto(g,img,r,c,fit='cover'){

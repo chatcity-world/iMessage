@@ -2198,6 +2198,8 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-capture-paper{display:block;box-sizing:border-box;width:100%;max-width:360px;margin:0 auto;background-color:var(--ism-bg);color:var(--ism-text);border-radius:10px;overflow:hidden;text-align:left;font-family:var(--ism-font);pointer-events:none}
 #ism-root#ism-root .ism-capture-paper>.ism-thread{display:block!important;position:relative!important;flex:none!important;inset:auto!important;width:100%!important;height:auto!important;max-height:none!important;min-height:0!important;box-sizing:border-box!important;padding:12px 14px 16px!important;margin:0!important;overflow:visible!important;background:transparent!important;font:400 14px/19px var(--ism-font)!important;letter-spacing:normal!important}
 #ism-root#ism-root .ism-capture-paper .ism-thread *{font-weight:400!important}
+/* Do not add white outlines to tapbacks in capture preview or PNG. */
+#ism-root .ism-capture-paper .ism-tb,#ism-root .ism-capture-paper .ism-tb i{box-shadow:none!important}
 #ism-root#ism-root .ism-capture-paper .ism-bubble:not(.emoji):not(.ism-photo){font:400 14px/19px var(--ism-font)!important;box-sizing:border-box;max-width:78%;padding:7px 10px}
 #ism-root#ism-root .ism-capture-paper .ism-tr{font:400 11px/15px var(--ism-font)!important;margin-top:5px!important}
 #ism-root#ism-root .ism-capture-paper .ism-bubble .ism-mention{font-weight:400!important}
