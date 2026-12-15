@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.81';
+const ISM_VERSION = '3.34.82';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -443,7 +443,7 @@ function groupProfileRule(tid) {
     const g = groupRecord(tid);
     if (!g) return '';
     const photos = groupPhotoOptions(tid).map(m => m.id + ': ' + String(m.cap || m.pic || 'previously shared photo').replace(/^\s*[^|]{1,120}\|\s*/, '').slice(0,160) + ' (known only to ' + audienceNames(messageAudience(tid,m)) + ')').join('; ');
-    return '- Current group name: ' + g.name + '; current group photo: ' + groupPhotoLabel(g.photo) + '. Any current member may occasionally change the name or photo if it naturally fits their personality and the chat. Use an exact member name on a separate line inside <sms>: Name: [GROUP_NAME: new name] or Name: [GROUP_PHOTO: EMOJI | emoji], [GROUP_PHOTO: MONOGRAM | initials], [GROUP_PHOTO: DEFAULT]' + (photos ? ', or [GROUP_PHOTO: SHARED | exact photo ID] (only a photo that member actually received). Recent photo IDs: ' + photos : '') + '. Keep the current group name and photo by default. Change them only for a concrete, naturally motivated reason in context, not on a routine reply or schedule. For an image-based group photo, reuse only an exact ID of an image already posted in this same group and actually received by that actor. Never generate, request generation of, fabricate, upload, or fetch a new image for a group icon or wallpaper, including indirectly via a PIC message just to change it. Ordinary photo messages remain allowed when independently natural. Do not force or repeat changes. Members may react naturally to a change being made now or ignore it. Current settings and past change records are background knowledge, not new events. Do not bring up past changes or repeat reactions unless the conversation naturally returns to them.';
+    return '- Current group name: ' + g.name + '; current group photo: ' + groupPhotoLabel(g.photo) + '. Any current member may occasionally change the name or photo if it naturally fits their personality and the chat. Use an exact member name on a separate line inside <sms>: Name: [GROUP_NAME: new name] or Name: [GROUP_PHOTO: EMOJI | emoji], [GROUP_PHOTO: MONOGRAM | initials], [GROUP_PHOTO: DEFAULT]' + (photos ? ', or [GROUP_PHOTO: SHARED | exact photo ID] (only a photo that member actually received). Recent photo IDs: ' + photos : '') + '. Keep the current group name and photo by default. Change them only for a concrete, naturally motivated reason in context, not on a routine reply or schedule. The shared appearance rules below also apply to group name/photo changes.';
 }
 
 function membershipNotices(tid, viewers, narrator = false) {
@@ -456,13 +456,14 @@ function membershipNotices(tid, viewers, narrator = false) {
         return [narrator || known.length !== viewers.length ? `[Known only to ${audienceNames(narrator ? ev.audience : known)}] ${notice}` : notice];
     });
 }
-function scopedLines(tid, msgs, viewers, { narrator = false } = {}) {
-    if (!membershipTracked(tid)) return msgs.map(m => lineForPrompt(m, tid));
+function scopedLines(tid, msgs, viewers, { narrator = false, compact = false } = {}) {
+    const clock = compact ? {} : null;
+    if (!membershipTracked(tid)) return msgs.map(m => lineForPrompt(m, tid, clock));
     return msgs.flatMap(m => {
         const ids = messageAudience(tid, m);
         const known = viewers.filter(id => ids.includes(id));
         if (!narrator && !known.length) return [];
-        const text = lineForPrompt(m, tid);
+        const text = lineForPrompt(m, tid, clock);
         return [narrator || known.length !== viewers.length ? `[Known only to ${audienceNames(narrator ? ids : known)}] ${text}` : text];
     });
 }
@@ -759,7 +760,7 @@ function quoteForPrompt(q) {
     return 'message '+q.id+' by '+name+': '+JSON.stringify(String(q.text||'')+photo)+(q.tr?' (translation: '+JSON.stringify(q.tr)+')':'');
 }
 function replyRule(tid) {
-    return '- INLINE REPLIES: [message ID: ...] identifies a real message. Read both quoted original and new reply as one exchange. A quote is explicitly shared with its reply recipients, not evidence they saw the original before. To directly answer a specific earlier bubble when natural, write '+(contactById(tid)?.type==='group'?'Name: ':'')+'[REPLY: exact message ID] reply text'+(settings().outputLang==='en'?' ||| Korean translation':'')+'. Only use an existing ID of a message that sender actually received. Do not quote every message, invent IDs, or repeat an answer unnecessarily. When continuing the same inline thread, use the original root message ID so related replies remain together; answer the latest reply in context.';
+    return '- INLINE REPLIES: [ID: ...] or [message ID: ...] identifies a real message. Read quote and reply together; reply recipients see the quote, not necessarily its original conversation. To answer a specific earlier bubble naturally, write '+(contactById(tid)?.type==='group'?'Name: ':'')+'[REPLY: exact message ID] reply text'+(settings().outputLang==='en'?' ||| Korean translation':'')+'. Use only real IDs the sender received. Do not quote every message or repeat replies. For ongoing inline threads, use the root ID and answer the latest reply.';
 }
 function quoteBody(q) {
     if(!q)return '삭제된 메시지';
@@ -964,7 +965,7 @@ function wallpaperRule(tid){
     const th=store()?.threads?.[tid],group=contactById(tid)?.type==='group';
     const photos=groupPhotoOptions(tid).map(m=>m.id+' '+String(m.cap||m.pic||'shared photo').slice(0,160)+' (known only to '+audienceNames(messageAudience(tid,m))+')').join('; ');
     const history=group?'':membershipNotices(tid,threadPeople(tid)).filter(x=>x.includes('conversation background')).join(' ');
-    return '- Current shared conversation background: '+wallpaperLabel(th?.wallpaper)+'. '+history+' Any current participant may occasionally change it if naturally motivated. Use a separate line '+(group?'Name: ':'')+'[WALLPAPER: PRESET | '+Object.keys(WALLPAPERS).join('/')+'], [WALLPAPER: DEFAULT]'+(photos?', or [WALLPAPER: SHARED | exact photo ID] (only photos the actor saw). Available: '+photos:'')+'. Image selection is reuse only: select an exact ID of a photo already posted in this same conversation and actually received by the actor. Never generate, request generation of, fabricate, upload, or fetch a new image for a wallpaper or group icon, including indirectly via a PIC message just to change it. Ordinary photo messages remain allowed when independently natural. Keeping the current background is the default; change it only when there is a concrete, contextually natural reason, never as a routine reply or periodic activity. Members may naturally react to a change being made now or ignore it. Current wallpaper and past change records are background knowledge, not new events. Do not bring up past changes or repeat reactions unless the conversation naturally returns to them.';
+    return '- Current shared conversation background: '+wallpaperLabel(th?.wallpaper)+'. '+history+' Current participants may change it using a separate line '+(group?'Name: ':'')+'[WALLPAPER: PRESET | '+Object.keys(WALLPAPERS).join('/')+'], [WALLPAPER: DEFAULT]'+(photos?', or [WALLPAPER: SHARED | exact photo ID] (only photos the actor saw). Available: '+photos:'')+'. Shared appearance rules (wallpaper, group name/photo): keep current settings by default; change only for a concrete, natural reason, never routinely or periodically. Reuse an exact photo ID already posted here and received by the actor. Never generate, request, fabricate, upload or fetch images for these settings, even indirectly via PIC; independently natural photo messages are allowed. Do not force or repeat changes. Members may react to a new change or ignore it; past changes are background facts, not new events. Mention them again only if naturally relevant.';
 }
 function parseWallpaperAction(line,members,group,leaving){
     const m=String(line).match(/^(?:([^:：\n]{1,40})\s*[:：]\s*)?\[WALLPAPER\s*[:：]\s*([^\]\n]{1,150})\]\s*$/i);
@@ -1055,12 +1056,17 @@ function openWallpaperSheet(tid){
     $root.find('.ism-screen').append($s);preview();requestAnimationFrame(()=>$s.addClass('show'));
 }
 
-function lineForPrompt(m, tid) {
+function lineForPrompt(m, tid, compactClock = null) {
     const d = fromStamp(m.time);
-    const t = d ? fmtForPrompt(d) : '';
+    let t = d ? fmtForPrompt(d) : '';
+    if (compactClock && d) {
+        const day = t.slice(0, -6);
+        if (compactClock.day === day) t = t.slice(-5);
+        else compactClock.day = day;
+    }
     const sender = m.sender === 'user' ? userName() : threadName(m.sender);
     const quote = m.replyTo ? quotedMessage(tid,m.replyTo) : null;
-    const ref = (m.id ? '[message ID: '+m.id+'] ' : '') + (m.replyTo ? '[Reply to '+(quote ? quoteForPrompt(quote) : 'a deleted message')+'] ' : '');
+    const ref = (m.id ? (compactClock ? '[ID: ' : '[message ID: ')+m.id+'] ' : '') + (m.replyTo ? '[Reply to '+(quote ? quoteForPrompt(quote) : 'a deleted message')+'] ' : '');
     const tc = contactById(tid);
     const mentioned = tc?.type === 'group' ? mentionIds(tid,m).map(id=>id==='user'?userName():threadName(id)) : [];
     // 캐릭터가 보낸 문자는 이모지를 빼고 넣음 → 전에 쓴 이모지를 계속 따라 붙이지 않게 (화면엔 그대로)
@@ -1077,22 +1083,24 @@ function lineForPrompt(m, tid) {
         m = { ...m, text: tag + (m.text ? ' ' + m.text : '') };
     }
     if (m.reactions) m = { ...m, text: `${m.text} (reacted: ${Object.entries(m.reactions).map(([w, r]) => `${w === 'user' ? userName() : threadName(w)} ${reactText(r)}`).join(', ')})` };
+    if (compactClock) return `[${t || "time unknown"}] ${ref}${sender}: ${m.text}${mentioned.length ? ` [direct mention: ${mentioned.join(", ")}]` : ""}`;
     if (tc?.type === 'group') return `[${t}] ${ref}${sender} (in group chat "${tc.name}"): ${m.text}${mentioned.length ? ` [direct mention: ${mentioned.join(", ")}]` : ""}`;
     const other = m.sender === 'user' ? threadName(tid) : userName();
     return `[${t}] ${ref}${sender} → ${other}: ${m.text}`;
 }
 
 /** 최근 count개 밖으로 밀려난 사진 최대 3장 → 한 줄씩 (무슨 사진 얘기인지 잊지 않게) */
-function earlierPhotos(tid, count) {
+function earlierPhotos(tid, count, compact = false) {
     const list = threadMessages(tid);
     const old = list.slice(0, Math.max(0, list.length - count)).filter(m => m.img || m.pic).slice(-3);
     if (!old.length) return '';
-    return `(Photos posted earlier in this chat — everyone in it saw them; bring one up only when someone asks about it or refers to it:\n${old.map(m => lineForPrompt(m, tid)).join('\n')})\n`;
+    const clock=compact?{}:null;
+    return `(Photos posted earlier in this chat — everyone in it saw them; bring one up only when someone asks about it or refers to it:\n${old.map(m => lineForPrompt(m, tid,clock)).join('\n')})\n`;
 }
 
-function threadAsText(tid, count) {
-    const list = threadMessages(tid);
-    return (count ? list.slice(-count) : list).map(m => lineForPrompt(m, tid)).join('\n');
+function threadAsText(tid, count, compact = false) {
+    const list = threadMessages(tid),clock=compact?{}:null;
+    return (count ? list.slice(-count) : list).map(m => lineForPrompt(m, tid,clock)).join('\n');
 }
 
 function threadLabel(tid) {
@@ -1204,13 +1212,10 @@ function langRules(group) {
 }
 
 const HUMAN_RULES = [
-    '- VOICE: each person texts exactly like themselves — their personality, vocabulary, humor and attitude toward the user from the character card/profile and the story decide the tone and wording (vocabulary, slang, emoji, punctuation, how warm or cold). A serious person texts properly; a chaotic one texts messy. Nobody sounds like an AI, and nobody sounds like anyone else.',
-    '- INFORMAL TEXTING: choose expressions appropriate to the character’s actual linguistic and cultural background, age, personality, relationship, mood and situation. Korean texting may naturally include consonant-only shorthand, contractions, slang and text emoticons; English texting may naturally include abbreviations, slang, lowercase and emoji. None of these is required. Do not assume everyone in a language group texts alike.',
-    "- EXPRESSION: Use emoji, abbreviations, slang, and text emoticons sparingly, when natural to the character's texting habits, mood, relationship, and situation.",
-    '- VARIATION: keep the character’s recognizable voice without mechanically copying earlier messages or treating stored voice notes as a list of phrases to reuse. Use history for continuity and context, not as a script. Avoid habitual repetition of the same interjections, nicknames, jokes, abbreviations, emoji, sentence openings and phrasing; reuse only when naturally justified. Do not force novelty, either.',
-    '- TEXTING STYLE: let each character\'s personality, background, texting habits, relationship, mood and current situation determine the number of bubbles, message length, sentences per bubble, and whether a sentence is split across multiple bubbles. A fragment, one sentence, or several sentences in a bubble are all natural when they fit that person. Do not use a fixed bubble count or word limit, or split messages mechanically.',
-    '- Real texting: no narration/actions/*asterisks*/quotes, don\'t echo or summarize what was said, don\'t wrap up or say goodbye — leave the chat open.',
-    '- FACTS: never change anything already established in the messages or the story (places, times, numbers, names, plans, who did what) — what the user said is final. Don\'t invent new specific details that aren\'t established.',
+    '- VOICE: text in each character’s own personality, cultural/linguistic background, age, vocabulary, humor, attitude, relationship and mood. Match warmth, punctuation and formality; never sound like AI or another character. Use slang, contractions, abbreviations, consonant shorthand, emoji and text emoticons sparingly when natural; none is required. Do not stereotype language groups.',
+    '- VARIATION: use past texts and voice notes for continuity, not as scripts. Avoid habitual repetition of interjections, nicknames, jokes, openings, phrasing, abbreviations or emoji; reuse naturally without forcing novelty.',
+    '- TEXTING STYLE: let character and situation determine bubble count, length and sentence breaks; fragments or multiple sentences are fine. No fixed count, word limit or mechanical splitting. No narration, actions, asterisks, dialogue quotes, echoes, summaries or forced wrap-ups/goodbyes; leave the chat open.',
+    '- FACTS: preserve established places, times, numbers, names, plans and actions; user statements are final. Never invent specific facts.',
 ];
 
 const TIME_RULE = '- TIME: the first line inside <sms> is [TIME: HH:MM] = the in-story clock now (24h), worked out from the latest story — times people only mention or plan are not "now", and it can\'t be earlier than the last text. Everything said must fit that time. (Not shown to anyone.)';
@@ -1228,6 +1233,7 @@ function crossContext(tid) {
     const mineList = threadPeople(tid);
     const mine = new Set(mineList);
     const lines = [];   // 지금 방 사람 모두가 아는 방 → 한 타임라인
+    const roomLabels = new Map();
     const sums = [];
     const privates = []; // 일부만 아는 방 → 아는 사람별로 따로 묶음
     for (const [oid, th] of Object.entries(st.threads)) {
@@ -1236,7 +1242,7 @@ function crossContext(tid) {
             const label = `group chat "${threadName(oid)}"`;
             const events = membershipNotices(oid, mineList);
             const summary = scopedSummary(oid, mineList);
-            const msgs = scopedLines(oid, (th.messages || []).slice(-25), mineList);
+            const msgs = scopedLines(oid, (th.messages || []).slice(-25), mineList,{compact:true});
             if (summary || msgs.length || events.length) privates.push([`[${label}: only each message's named recipients know it; unmarked lines are known by all current writers.]`, summary ? `earlier: ${summary}` : '', ...events, ...msgs].filter(Boolean).join('\n'));
             continue;
         }
@@ -1250,15 +1256,18 @@ function crossContext(tid) {
         if (inBoth.length === mineList.length) {
             // 오래된 내용은 요약으로, 최근은 원문으로 (단톡처럼 많이 쌓인 방도 앞부분 사실을 잊지 않게)
             if (th.summary) sums.push(`(${label}) earlier: ${th.summary}`);
-            for (const m of msgs) lines.push({ t: String(m.time || ''), s: `(${label}) ${lineForPrompt(m, oid)}` });
+            const room='R'+(roomLabels.size+1);
+            roomLabels.set(oid,{room,label});
+            for (const m of msgs) lines.push({ t: String(m.time || ''), oid, m, room });
         } else {
             const who = inBoth.map(id => contactById(id)?.name).filter(Boolean);
             const knows = who.length > 1 ? 'know' : 'knows';
             const others = mineList.filter(id => !inBoth.includes(id)).map(id => contactById(id)?.name).filter(Boolean);
+            const clock={};
             privates.push([
                 `[Only ${who.join(', ')} ${knows} this — ${label}. ${others.join(', ')} ${others.length > 1 ? "don't" : "doesn't"} know any of it. ${who.join(', ')} may bring it up only if they'd naturally share it.]`,
                 ...(th.summary ? [`earlier: ${th.summary}`] : []),
-                ...msgs.map(m => lineForPrompt(m, oid)),
+                ...msgs.map(m => lineForPrompt(m, oid,clock)),
                 `[end of what only ${who.join(', ')} ${knows}]`,
             ].join('\n'));
         }
@@ -1267,10 +1276,13 @@ function crossContext(tid) {
     lines.sort((a, b) => a.t.localeCompare(b.t));
     const out = [];
     if (lines.length || sums.length) {
+        const recent=lines.slice(-60), clock={};
+        const rooms=[...new Set(recent.map(x=>x.oid))].map(id=>roomLabels.get(id));
         out.push(
             `Other chats on ${userName()}'s phone that everyone here is in — these already happened, so keep every detail consistent (what someone has/ordered/said, where they are, plans):`,
             ...(sums.length ? ['Summaries of older messages:', sums.join('\n'), 'Recent messages (oldest → newest):'] : []),
-            lines.slice(-60).map(x => x.s).join('\n'),
+            ...(rooms.length?['Room keys: '+rooms.map(x=>x.room+' = '+x.label).join('; ')]:[]),
+            recent.map(x=>`[${x.room}] ${lineForPrompt(x.m,x.oid,clock)}`).join('\n'),
             '',
         );
     }
@@ -1322,15 +1334,16 @@ function buildQuietPrompt(tid, task, sections=[]) {
     const sum = scopedSummary(tid, viewers);
     const tracked = membershipTracked(tid);
     const msgs = threadMessages(tid);
-    const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 40)).filter(m => m.img || m.pic).slice(-3), viewers) : [];
-    const recentHistory = tracked ? scopedLines(tid, msgs.slice(-40), viewers).join('\n') : threadAsText(tid, 40);
-    const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (tracked ? (oldPics.length ? oldPics.join('\n') + '\n' : '') : earlierPhotos(tid, 40)) + (recentHistory || '(no messages yet)');
+    const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 40)).filter(m => m.img || m.pic).slice(-3), viewers,{compact:true}) : [];
+    const recentHistory = tracked ? scopedLines(tid, msgs.slice(-40), viewers,{compact:true}).join('\n') : threadAsText(tid, 40,true);
+    const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (tracked ? (oldPics.length ? oldPics.join('\n') + '\n' : '') : earlierPhotos(tid, 40,true)) + (recentHistory || '(no messages yet)');
     const cross = crossContext(tid);
     sections.push(['현재 대화방',history],...cross.map(s=>['다른 대화방',s]));
     const lines = [];
     const common = [
         `- It's ${user}'s phone: only texts exchanged with ${user} (never texts between other people).`,
         TIME_RULE,
+        '- History format: room keys identify exact chats; otherwise the enclosing chat heading defines participants and recipients. A time-only stamp uses the last explicit date in that history block (24h). [ID: ...] is the exact message ID. Preserve every Known only label.',
         '- Never repeat what was already said or already agreed in the texts (plans, times, "see you later") — every new text says something new. If there is nothing new to say, send nothing.',
         ...langRules(tc?.type === 'group'),
         reactRule(tid, tc?.type === 'group'),
