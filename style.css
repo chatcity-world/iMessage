@@ -2109,26 +2109,33 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-wall-file[hidden]{display:none!important}
 #ism-root .ism-wallpaper-on .ism-sep,#ism-root .ism-wallpaper-on .ism-member-notice,#ism-root .ism-wallpaper-on .ism-msgtime,#ism-root .ism-wallpaper-on .ism-receipt{color:var(--ism-text);text-shadow:0 0 4px #fff,0 0 8px #fff}
 /* iMessage inline replies: a compact outlined source bubble, not an author card. */
-#ism-root .ism-reply-count-row{display:flex;padding:0 5px 4px;line-height:17px;min-width:0}
+#ism-root .ism-reply-count-row{display:flex;align-items:baseline;gap:8px;padding:0 5px;margin:3px 0 8px;line-height:17px;min-width:0;flex-wrap:nowrap}
 #ism-root .ism-reply-count-row.me{justify-content:flex-end}
-#ism-root .ism-reply-count-row.them.grp{padding-left:34px}
-#ism-root .ism-reply-count{font:500 12px/17px var(--ism-font)!important;color:var(--ism-blue,#007aff)!important;padding:0 2px!important;margin:0!important;border:0!important;box-shadow:none!important;background:none!important;width:auto!important;min-width:0!important;cursor:pointer}
-#ism-root .ism-inline-quote{position:relative;display:flex;align-items:flex-start;padding:6px 2px 0;margin-top:8px;min-width:0;min-height:34px}
+#ism-root .ism-reply-count-row.them.grp{padding-left:46px}
+#ism-root .ism-reply-count-row .ism-msgtime,#ism-root .ism-reply-count-row .ism-receipt{margin:0!important;white-space:nowrap;line-height:17px;min-width:0}
+#ism-root .ism-reply-count-row .ism-translating{align-self:center}
+#ism-root .ism-reply-count{flex:0 0 auto;font:500 12px/17px var(--ism-font)!important;color:var(--ism-blue,#007aff)!important;padding:0!important;margin:0!important;border:0!important;box-shadow:none!important;background:none!important;width:auto!important;min-width:0!important;cursor:pointer;white-space:nowrap}
+#ism-root .ism-inline-quote{--ism-quote-stroke:rgba(142,142,147,.42);position:relative;display:flex;align-items:flex-start;padding:0 2px;margin-top:10px;min-width:0}
 #ism-root .ism-inline-quote.me{justify-content:flex-end}
-#ism-root .ism-inline-quote.them.grp{padding-left:32px}
-#ism-root .ism-inline-quote .ism-quote-jump{position:relative;display:flex;align-items:center;gap:6px;max-width:76%;min-width:0;width:auto!important;min-height:26px;box-sizing:border-box;padding:4px 10px!important;background:transparent!important;border:1px solid #8e8e936b!important;border-radius:15px!important;box-shadow:none!important;color:var(--ism-sub)!important;font:400 12px/16px var(--ism-font)!important;opacity:1;overflow:visible;cursor:pointer;text-align:left}
+#ism-root .ism-inline-quote.them.grp{padding-left:38px}
+#ism-root .ism-inline-quote .ism-quote-jump{position:relative;display:flex;align-items:center;gap:6px;max-width:76%;min-width:0;width:auto!important;min-height:24px;box-sizing:border-box;padding:3px 9px!important;background:var(--ism-bg)!important;border:1px solid var(--ism-quote-stroke)!important;border-radius:12px!important;box-shadow:none!important;color:var(--ism-sub)!important;font:400 12px/16px var(--ism-font)!important;opacity:1;overflow:visible;cursor:pointer;text-align:left}
+#ism-root .ism-inline-quote.them .ism-quote-jump{border-bottom-left-radius:9px!important}
+#ism-root .ism-inline-quote.me .ism-quote-jump{border-bottom-right-radius:9px!important}
 #ism-root .ism-inline-quote .ism-quote-jump>span{display:flex;flex-direction:column;min-width:0;overflow:hidden}
 #ism-root .ism-inline-quote .ism-inline-original{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
 #ism-root .ism-inline-quote small{font-size:10px;line-height:12px;color:inherit}
 #ism-root .ism-inline-quote img{width:34px;height:34px;object-fit:cover;border-radius:7px;flex:none}
-#ism-root .ism-inline-quote .ism-quote-jump::after{content:'';position:absolute;bottom:-1px;left:-4px;width:7px;height:7px;border-bottom:1px solid #8e8e936b;border-left:1px solid #8e8e936b;background:var(--ism-bg);border-radius:0 0 0 6px;transform:skewX(-25deg);pointer-events:none}
-#ism-root .ism-inline-quote.me .ism-quote-jump::after{left:auto;right:-4px;border-left:0;border-right:1px solid #8e8e936b;border-radius:0 0 6px 0;transform:skewX(25deg)}
-#ism-root .ism-inline-curve{position:absolute;top:100%;height:36px;width:30px;box-sizing:border-box;border:solid #8e8e933b;border-width:0 0 4px 4px;border-radius:0 0 0 22px;left:13px;pointer-events:none}
-#ism-root .ism-inline-quote.them.grp .ism-inline-curve{left:43px}
-#ism-root .ism-inline-quote.me .ism-inline-curve{left:auto;right:13px;border-width:0 4px 4px 0;border-radius:0 0 22px 0}
-#ism-root .ism-inline-quote.them.to-them .ism-inline-curve,#ism-root .ism-inline-quote.me.to-me .ism-inline-curve{height:17px;width:13px;border-bottom-width:0;border-radius:0;}
-#ism-root .ism-inline-quote+.ism-row{margin-top:19px!important}
-/* Thread focus: blur the main transcript, keep the original native input and keyboard. */
+#ism-root .ism-inline-quote .ism-inline-tail{display:block;position:absolute;left:-5px;bottom:-1px;width:21px!important;height:13px!important;max-width:none!important;overflow:visible;pointer-events:none}
+#ism-root .ism-inline-tail-fill{fill:var(--ism-bg);stroke:none}
+#ism-root .ism-inline-tail-stroke{fill:none;stroke:var(--ism-quote-stroke);stroke-width:1;stroke-linejoin:round;stroke-linecap:round}
+#ism-root .ism-inline-quote.me .ism-inline-tail{left:auto;right:-5px;transform:scaleX(-1)}
+#ism-root .ism-inline-quote .ism-inline-curve{display:block;position:absolute;top:calc(100% + 4px);left:11px;width:29px!important;height:35px!important;max-width:none!important;overflow:visible;pointer-events:none;z-index:0}
+#ism-root .ism-inline-curve path{fill:none!important;stroke:rgba(142,142,147,.22)!important;stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round}
+#ism-root .ism-inline-quote.them.grp .ism-inline-curve{left:47px}
+#ism-root .ism-inline-quote.me .ism-inline-curve{left:auto;right:11px;transform:scaleX(-1)}
+#ism-root .ism-inline-quote .ism-inline-curve.short{width:8px!important;height:15px!important}
+#ism-root .ism-inline-quote+.ism-row{margin-top:18px!important}
+#ism-root .ism-inline-quote.to-them+.ism-sender{margin-top:18px!important}
 #ism-root .ism-reply-focus-open>.ism-thread,#ism-root .ism-reply-focus-open>.ism-header{filter:blur(8px);pointer-events:none!important}
 #ism-root .ism-reply-focus-open>.ism-header>*{pointer-events:none!important}
 #ism-root .ism-reply-focus{position:absolute;inset:0;z-index:5;background:rgba(245,245,247,.58);overflow:hidden;pointer-events:auto;}
