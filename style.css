@@ -2201,19 +2201,16 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root#ism-root .ism-capture-paper .ism-bubble:not(.emoji):not(.ism-photo){font:400 14px/19px var(--ism-font)!important;box-sizing:border-box;max-width:78%;padding:7px 10px}
 #ism-root#ism-root .ism-capture-paper .ism-tr{font:400 11px/15px var(--ism-font)!important;margin-top:5px!important}
 #ism-root#ism-root .ism-capture-paper .ism-bubble .ism-mention{font-weight:400!important}
-#ism-root#ism-root .ism-capture-paper .ism-sender{margin:10px 0 1px!important;gap:8px;font:400 11.5px/15px var(--ism-font)!important}
+#ism-root#ism-root .ism-capture-paper .ism-sender{font:400 11.5px/15px var(--ism-font)!important}
 #ism-root#ism-root .ism-capture-paper .ism-sender>img{width:30px;height:30px}
 #ism-root#ism-root .ism-capture-paper .ism-sender+.ism-row{margin-top:0!important}
-#ism-root#ism-root .ism-capture-paper .ism-inline-quote.to-them+.ism-sender{margin-top:16px!important}
-#ism-root#ism-root .ism-capture-paper .ism-inline-quote.same-thread+.ism-sender{margin-top:34px!important}
-#ism-root#ism-root .ism-capture-paper .ism-inline-quote.same-thread+.ism-sender+.ism-row{margin-top:0!important}
 #ism-root#ism-root .ism-capture-paper .ism-sender+.ism-row.has-tb{margin-top:20px!important}
-#ism-root .ism-capture-paper .ism-inline-quote .ism-quote-jump{font:400 11px/15px var(--ism-font)!important;max-width:76%;min-width:0}
+#ism-root .ism-capture-paper .ism-inline-quote .ism-quote-jump{font:400 11px/16px var(--ism-font)!important;max-width:76%;min-width:0}
 #ism-root .ism-capture-paper .ism-inline-quote.with-avatar .ism-quote-jump{max-width:min(76%,calc(100% - 34px))}
 #ism-root .ism-capture-paper .ism-inline-quote .ism-quote-jump>span{min-width:0;overflow:hidden}
 #ism-root .ism-capture-paper .ism-inline-quote .ism-quote-jump>span>small{display:block;max-width:100%}
-#ism-root .ism-capture-paper .ism-inline-quote small{font:400 10px/13px var(--ism-font)!important}
-#ism-root .ism-capture-paper .ism-inline-quote .ism-inline-original{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:15px}
+#ism-root .ism-capture-paper .ism-inline-quote small{font:400 10px/12px var(--ism-font)!important}
+#ism-root .ism-capture-paper .ism-inline-quote .ism-inline-original{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:16px}
 #ism-root .ism-capture-paper .ism-sep{font:400 10.5px/14px var(--ism-font)!important;margin:6px 0 9px}
 #ism-root .ism-capture-paper .ism-msgtime,#ism-root .ism-capture-paper .ism-receipt,#ism-root .ism-capture-paper .ism-reply-count{font:400 10.5px/14px var(--ism-font)!important}
 #ism-root .ism-capture-paper .ism-reply-count-row{line-height:14px;margin:3px 0 6px}
