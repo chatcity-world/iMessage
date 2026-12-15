@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.80';
+const ISM_VERSION = '3.34.81';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1296,7 +1296,8 @@ function job_allowsNoReply() { return currentJobNoReply; }
 
 let currentJobFixed = false;
 
-function buildQuietPrompt(tid, task) {
+function buildQuietPrompt(tid, task, sections=[]) {
+    sections.push(['작업 지시',`Task: ${task}`]);
     if (currentJobFixed) {
         const en = settings().outputLang === 'en';
         return [
@@ -1324,6 +1325,8 @@ function buildQuietPrompt(tid, task) {
     const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 40)).filter(m => m.img || m.pic).slice(-3), viewers) : [];
     const recentHistory = tracked ? scopedLines(tid, msgs.slice(-40), viewers).join('\n') : threadAsText(tid, 40);
     const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (tracked ? (oldPics.length ? oldPics.join('\n') + '\n' : '') : earlierPhotos(tid, 40)) + (recentHistory || '(no messages yet)');
+    const cross = crossContext(tid);
+    sections.push(['현재 대화방',history],...cross.map(s=>['다른 대화방',s]));
     const lines = [];
     const common = [
         `- It's ${user}'s phone: only texts exchanged with ${user} (never texts between other people).`,
@@ -1352,7 +1355,7 @@ function buildQuietPrompt(tid, task) {
             ...HUMAN_RULES,
             timeContext(tid, now),
             pfpRule(),
-            ...crossContext(tid),
+            ...cross,
             'Group chat so far (oldest → newest):', history, '',
             ...(tracked ? ['Membership changed. Each writer knows only messages they received while present; Known only labels are strict. Never react to absent-period messages unless told about them.', ...membershipMemory(tid, viewers)] : []),
             ...membershipNotices(tid, viewers),
@@ -1384,7 +1387,7 @@ function buildQuietPrompt(tid, task) {
         lines.push(
             timeContext(tid, now),
             pfpRule(),
-            ...crossContext(tid),
+            ...cross,
             `Text thread between ${name} and ${user} so far (oldest → newest):`, history, '',
             ...membershipMemory(tid, viewers),
             `Task: ${task}`, '',
@@ -1399,6 +1402,62 @@ function buildQuietPrompt(tid, task) {
         );
     }
     return lines.filter(x => x !== '').join('\n');
+}
+
+// Local-only diagnostic counters. Never store prompt contents or make tokenizer/API requests.
+const tokenRecords = [];
+let tokenRecordId = 0;
+function estimateTokens(value) {
+    const s=String(value||'');
+    let count=0;
+    for(const m of s.matchAll(/[A-Za-z0-9]+|[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|\s+|./gu)){
+        const t=m[0];
+        if(/^[A-Za-z0-9]+$/.test(t))count+=Math.max(1,Math.ceil(t.length/4));
+        else if(/^\s+$/.test(t))count+=t.includes('\n')?Math.max(1,Math.ceil(t.length/4)):t.length/5;
+        else if(/^\p{Script=Hangul}$/u.test(t))count+=1.5;
+        else count+=1;
+    }
+    return Math.ceil(count);
+}
+function tokenSections(prompt, sections, fallbackLabel) {
+    let rest=String(prompt||'');
+    const rows={};
+    const add=(name,value)=>{
+        if(!value)return;
+        const row=rows[name]||={tokens:0,chars:0};
+        row.tokens+=estimateTokens(value);row.chars+=value.length;
+    };
+    for(const [name,value] of sections||[]){
+        if(!value)continue;
+        const at=rest.indexOf(value);
+        if(at<0)continue;
+        add(name,value);
+        rest=rest.slice(0,at)+rest.slice(at+value.length);
+    }
+    add(fallbackLabel,rest);
+    return Object.entries(rows).map(([name,v])=>({name,...v}));
+}
+async function trackTokenRequest(prompt, meta, image, perform, mode) {
+    const profile=connectionProfiles().find(p=>p.id===settings().connectionProfile);
+    let model=profile?.model||'';
+    if(!settings().connectionProfile&&!model){try{model=ctx().getChatCompletionModel?.()||ctx().mainApi||'';}catch{}}
+    const rec={id:++tokenRecordId,time:new Date().toTimeString().slice(0,8),type:meta?.type||'기타',thread:meta?.tid?threadName(meta.tid):'',model:model||'모델 미확인',profile:profile?.name||(settings().connectionProfile?'사용 불가':'메인 채팅'),image:!!image,mode,status:'요청 중',rows:tokenSections(prompt,meta?.sections,meta?.sections?'생성 규칙 및 기타':'요청 프롬프트')};
+    rec.input=rec.rows.reduce((n,r)=>n+r.tokens,0);
+    tokenRecords.unshift(rec);tokenRecords.splice(30);
+    try{
+        const result=await perform(rec);
+        rec.output=estimateTokens(result);rec.status='완료';
+        return result;
+    }catch(e){rec.status='실패';throw e;}
+    finally{refreshTokenDebug();}
+}
+function recordProviderUsage(rec, result){
+    if(!rec)return;
+    const usage=result?.usage||result?.usageMetadata;
+    const input=usage?.prompt_tokens??usage?.input_tokens??usage?.promptTokenCount;
+    const output=usage?.completion_tokens??usage?.output_tokens??usage?.candidatesTokenCount;
+    if(Number.isFinite(input))rec.actualInput=input;
+    if(Number.isFinite(output))rec.actualOutput=output;
 }
 
 function connectionProfiles() {
@@ -1417,7 +1476,7 @@ function refreshConnectionProfiles() {
     }
     select.value = selected;
 }
-async function callConnectionProfile(prompt, image) {
+async function callConnectionProfile(prompt, image, rec) {
     const c = ctx(), id = settings().connectionProfile;
     const service = c.ConnectionManagerRequestService;
     const profile = connectionProfiles().find(p => p.id === id);
@@ -1433,6 +1492,7 @@ async function callConnectionProfile(prompt, image) {
     try {
         dlog('connection profile request', profile.name, profile.model || '(default model)');
         const result = await service.sendRequest(id, input, maxTokens, { stream: false, extractData: true, includePreset: true, includeInstruct: false });
+        recordProviderUsage(rec,result);
         if (typeof result?.content !== 'string') throw new Error('연결 프로필 응답이 올바르지 않아요.');
         dlog('connection profile success', profile.name, profile.model || '(default model)');
         return result.content;
@@ -1441,8 +1501,11 @@ async function callConnectionProfile(prompt, image) {
     }
 }
 
-async function callQuiet(prompt, forceChId, image) {
-    if (settings().connectionProfile) return callConnectionProfile(prompt, image);
+async function callQuiet(prompt, forceChId, image, meta={type:'이미지 설명'}) {
+    return trackTokenRequest(prompt,meta,image,rec=>callQuietUntracked(prompt,forceChId,image,rec),settings().connectionProfile?'profile':'quiet');
+}
+async function callQuietUntracked(prompt, forceChId, image, rec) {
+    if (settings().connectionProfile) return callConnectionProfile(prompt, image, rec);
     const c = ctx();
     const fn = c.generateQuietPrompt;
     if (typeof fn !== 'function') throw new Error('generateQuietPrompt not available');
@@ -1470,7 +1533,7 @@ function knowCheckRule(tid) {
     return `- Before writing, check: ${who.join(' / ')} only ${who.length > 1 ? 'bring' : 'brings'} up things they saw themselves, were told, or got texted — nothing from scenes they weren't in or chats they aren't in.`;
 }
 
-async function storyContext(tid) {
+async function storyContext(tid, sections=[]) {
     const c = ctx();
     const sub = t => { try { return typeof c.substituteParams === 'function' ? c.substituteParams(String(t || '')) : String(t || ''); } catch { return String(t || ''); } };
     const tc = contactById(tid);
@@ -1486,10 +1549,10 @@ async function storyContext(tid) {
             ch.personality ? `Personality: ${sub(ch.personality)}` : '',
             ch.scenario ? `Scenario: ${sub(ch.scenario)}` : '',
         ].filter(Boolean).join('\n');
-        if (card) parts.push(`[Character card: ${m.name}${m.origName && m.origName !== m.name ? ` (${m.origName})` : ''}]\n${card}`);
+        if (card) { const part=`[Character card: ${m.name}${m.origName && m.origName !== m.name ? ` (${m.origName})` : ''}]\n${card}`;parts.push(part);sections.push(['캐릭터 카드',part]); }
     }
     const persona = c.powerUserSettings?.persona_description;
-    if (persona) parts.push(`[${userName()} (the user)]\n${sub(persona)}`);
+    if (persona) {const part=`[${userName()} (the user)]\n${sub(persona)}`;parts.push(part);sections.push(['유저 페르소나',part]);}
     // 로어북: 최근 스토리 + 이 방 문자로 키워드 검사해서 켜지는 항목만 (실리태번 로어북 설정 그대로)
     try {
         if (typeof c.getWorldInfoPrompt === 'function') {
@@ -1504,7 +1567,7 @@ async function storyContext(tid) {
             });
             const lore = [wi?.worldInfoBefore, ...(wi?.anBefore || []), ...(wi?.worldInfoDepth || []).flatMap(d => d.entries || []), ...(wi?.anAfter || []), wi?.worldInfoAfter]
                 .map(x => String(x || '').trim()).filter(Boolean).join('\n');
-            if (lore) parts.push(`[Lorebook]\n${sub(lore)}`);
+            if (lore) {const part=`[Lorebook]\n${sub(lore)}`;parts.push(part);sections.push(['로어북',part]);}
         }
     } catch (e) { dlog('lorebook fail', String(e?.message || e).slice(0, 120)); }
     const story = (c.chat || []).filter(m => !m.is_system && m.mes).slice(-6)
@@ -1515,20 +1578,22 @@ async function storyContext(tid) {
         const knowRule = who.length
             ? `${w} may not have been in these scenes. ${w} ${who.length > 1 ? 'each know' : 'knows'} only the parts where they are actually present, or what someone told or texted them. Whatever ${userName()} did alone with someone else, ${w} ${who.length > 1 ? "don't" : "doesn't"} know.`
             : `Only the people present in a scene know what happened in it; anyone who wasn't there knows only what they were told or texted.`;
-        parts.push(`[Latest story (most recent last)]\n${knowRule}\n${story}`);
+        const part=`[Latest story (most recent last)]\n${knowRule}\n${story}`;parts.push(part);sections.push(['메인 스토리',part]);
     }
     return parts.join('\n\n');
 }
 
 /** 문자 생성 호출: 프리셋 없이 (generateRaw). 사진을 직접 보여줘야 할 때만 기존 방식 */
-async function callTexts(tid, prompt, image) {
-    if (image && settings().connectionProfile) return callConnectionProfile(`${await storyContext(tid)}\n\n${prompt}`, image);
+async function callTexts(tid, prompt, image, promptSections=[]) {
+    const sections=[...promptSections];
+    const meta={type:currentJobFixed?'스토리 문자 옮기기':'문자 생성',tid,sections};
+    if (image && settings().connectionProfile) {const full=`${await storyContext(tid,sections)}\n\n${prompt}`;return trackTokenRequest(full,meta,image,rec=>callConnectionProfile(full,image,rec),'profile');}
     if (image) {
         // 사진을 직접 보내는 옛 방식만 메인 프롬프트를 거침 → 그동안만 중복 방지로 비움
         updateInjection(true);
-        try { return await callQuiet(prompt, forceChIdFor(tid), image); } finally { updateInjection(); }
+        try { return await callQuiet(prompt, forceChIdFor(tid), image,meta); } finally { updateInjection(); }
     }
-    const raw = String(await callRaw(`${await storyContext(tid)}\n\n${prompt}`) || '');
+    const raw = String(await callRaw(`${await storyContext(tid,sections)}\n\n${prompt}`,meta) || '');
     return raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
 }
 
@@ -2207,7 +2272,7 @@ async function ensureVoices(tid) {
         'Output ONLY lines in the form "Name: voice", one per person.',
     ].filter(Boolean).join('\n');
     try {
-        const r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        const r = String(await callRaw(prompt,{type:"말투 분석",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         let changed = false;
         for (const n of need) {
             const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(n.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
@@ -2247,7 +2312,7 @@ async function ensureRelations(tid) {
         'Output ONLY lines in the form "Name: relationship", one per person' + (needGroup ? ', plus the GROUP: line.' : '.'),
     ].filter(Boolean).join('\n');
     try {
-        const r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        const r = String(await callRaw(prompt,{type:"관계 분석",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         let changed = false;
         for (const p of need) {
             const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(p.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
@@ -2300,14 +2365,15 @@ async function runQueue() {
                     if (groupJob) { try { await ensureGroupPhotoDescription(job.tid,true); } catch (e) { dlog('group photo analysis fail', String(e?.message||e)); } }
                     try { await ensureWallpaperDescription(job.tid,true); } catch (e) { dlog('wallpaper analysis fail',String(e?.message||e)); }
                 }
-                let prompt = buildQuietPrompt(job.tid, job.task);
+                const promptSections=[];
+                let prompt = buildQuietPrompt(job.tid, job.task,promptSections);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
                 try {
                     // 사진: 프리셋 없는 생성은 이미지를 못 붙이니 Codex 플러그인이 있으면 Codex가 보고 설명 → 글로 넘김
                     // (플러그인이 없을 때만 기존 방식으로 사진을 직접 보냄. 그 API가 거부한 적 있으면 바로 대신 보기로)
                     if (photoData && (picPlugin || apiNoVisionGet())) throw new Error('describe photo instead');
-                    raw = String(await callTexts(job.tid, prompt, photoData) || '');
+                    raw = String(await callTexts(job.tid, prompt, photoData,promptSections) || '');
                 } catch (e) {
                     if (!photoData) throw e;
                     if (!picPlugin) apiNoVisionSet();
@@ -2322,9 +2388,10 @@ async function runQueue() {
                     if (seen) photo.cap = seen.slice(0, 300);
                     else window.toastr?.warning?.('지금 연결된 API가 사진을 못 받아서 사진 없이 답장을 받아요. (사진 플러그인을 깔면 Codex가 대신 사진을 봐줘요)', 'iMessage');
                     photoData = null;
-                    let p2 = buildQuietPrompt(job.tid, job.task);
+                    const retrySections=[];
+                    let p2 = buildQuietPrompt(job.tid, job.task,retrySections);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
-                    raw = String(await callTexts(job.tid, p2, null) || '');
+                    raw = String(await callTexts(job.tid, p2, null,retrySections) || '');
                 }
                 if(!pfpJobValid(job)){setTyping(job.tid,false);continue;}
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
@@ -2540,8 +2607,11 @@ function noteApiError(e) {
     dlog('api error → 배경 작업 쉼', `${long ? 60 : 5}분`, msg.slice(0, 120));
 }
 
-async function callRaw(prompt) {
-    if (settings().connectionProfile) return callConnectionProfile(prompt);
+async function callRaw(prompt,meta={}) {
+    return trackTokenRequest(prompt,meta,false,rec=>callRawUntracked(prompt,rec),settings().connectionProfile?'profile':typeof ctx().generateRaw==='function'?'raw':'quiet');
+}
+async function callRawUntracked(prompt,rec) {
+    if (settings().connectionProfile) return callConnectionProfile(prompt,undefined,rec);
     const c = ctx();
     const fn = c.generateRaw;
     if (typeof fn === 'function') {
@@ -2550,7 +2620,7 @@ async function callRaw(prompt) {
         if (objectStyle) return await fn({ prompt, systemPrompt: '' });
         return await fn(prompt, '', false, false, '');
     }
-    return await callQuiet(prompt);
+    return await callQuietUntracked(prompt,undefined,undefined,rec);
 }
 
 /** 최근 N개 밖으로 밀려난 문자가 summaryBatch개 이상 쌓이면 기존 요약에 합쳐서 요약 */
@@ -2582,7 +2652,7 @@ async function summarizeThread(tid, force = false) {
 
     let out = '';
     try {
-        let r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        let r = String(await callRaw(prompt,{type:"자동 요약",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         const tg = [...r.matchAll(/<summary>([\s\S]*?)<\/summary>/gi)];
         if (tg.length) r = tg[tg.length - 1][1];
         else if (/<summary>/i.test(r)) r = r.split(/<summary>/i).pop();
@@ -2684,7 +2754,7 @@ async function translateUserMessage(tid, msg) {
         'Output ONLY the English text wrapped in <en> and </en>.',
     ].join('\n');
     try {
-        let r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        let r = String(await callRaw(prompt,{type:"유저 문자 번역",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         const tg = [...r.matchAll(/<en>([\s\S]*?)<\/en>/gi)].pop();
         r = (tg ? tg[1] : r.split(/<en>/i).pop()).replace(/<\/?en>/gi, '').trim().replace(/^["“]|["”]$/g, '');
         if (!r || HANGUL.test(mentionMatches(tid,r).reverse().reduce((v,h)=>v.slice(0,h.start)+v.slice(h.end),r))) return;
@@ -2729,7 +2799,7 @@ async function fillMissingTr(tid) {
             ...todo.map((m, i) => `${i + 1}. [Speaker: ${threadName(m.sender)}] ${m.text}`),
             'Output ONLY lines in the form <number>. <Korean>, one per message. Do not include speaker labels or anything else.',
         ].join('\n');
-        const r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        const r = String(await callRaw(prompt,{type:"누락 번역",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         let got = 0;
         for (const line of r.split(/\n/)) {
             const mm = line.match(/^\s*(\d+)[.):]\s*(.+)$/);
@@ -2998,7 +3068,7 @@ async function initiatePfp(st) {
             'Choose at most one destination per person. Use only the allowed person numbers in each room. Different people can choose the same group or different private/group chats. Do not create unrelated conversations or duplicate a reaction in multiple chats.',
             'Return ONLY <picks>[{"person":1,"room":2}]</picks> with the chosen number pairs, or <picks>[]</picks> if nobody would text.'
         ].join('\n');
-        const raw=await callRaw(prompt);
+        const raw=await callRaw(prompt,{type:"프로필 반응 판단"});
         if(store()!==st||!settings().autoFirst||!settings().enabled||epoch!==pfpEpoch)return;
         const routes=parsePfpPicks(raw,choices);
         dlog('pfp picks',routes);
@@ -3074,7 +3144,7 @@ async function maybeInitiate(reason) {
             await persist();
             if (store() !== st || document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || idleActivityAt(st) > activityAt) return;
         }
-        const raw = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        const raw = String(await callRaw(prompt,{type:"선톡 판단"}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         if (store() !== st) return; // 판단 도중 다른 채팅으로 바뀌었으면 폐기
         const pk = (raw.match(/<pick>([\s\S]*?)<\/pick>/i)?.[1] || '').trim();
         dlog('auto pick', reason, pk || '(none)');
@@ -3651,7 +3721,7 @@ async function scanNpcs({ force = false } = {}) {
             `Then, for EVERY person (already known ones too: ${known.filter(x => x !== userName()).join(', ')}, and the new ones), list other spellings the story uses for them (e.g. Korean transliteration, nickname, first name) as a JSON object inside <aliases></aliases>, e.g. <aliases>{"Andrew Jones":["앤드류","Andy"],"Mia":["미아"]}</aliases>.`,
         ].join('\n');
         let raw = '';
-        try { raw = String(await callRaw(prompt) || ''); } catch (e) { noteApiError(e); return; }
+        try { raw = String(await callRaw(prompt,{type:"NPC 감지"}) || ''); } catch (e) { noteApiError(e); return; }
         if (!raw.trim()) { noteApiError('empty response'); return; }
         if (store() !== st) return; // 채팅이 바뀜
         st.npcScanAt = chat.length;
@@ -4425,7 +4495,9 @@ function bindUI() {
         if (taps >= 5) { taps = 0; showDebug(); }
     });
     $root.on('click', '.ism-dbg-close', () => $root.find('.ism-dbg').remove());
-    $root.on('click', '.ism-dbg-copy', () => { navigator.clipboard?.writeText(dbg.join('\n')).then(() => window.toastr?.info?.('복사됨', 'iMessage')).catch(() => {}); });
+    $root.on('click', '.ism-dbg-tab', function(){switchDebugTab(this.dataset.tab);});
+    $root.on('change', '.ism-token-select', function(){debugTokenId=Number(this.value);refreshTokenDebug();});
+    $root.on('click', '.ism-dbg-copy', () => { const value=debugTab==='tokens'?tokenRecords.map(tokenDebugText).join('\n\n---\n\n'):dbg.join('\n'); navigator.clipboard?.writeText(value).then(() => window.toastr?.info?.('복사됨', 'iMessage')).catch(() => {}); });
     // 대화방 스크롤하면 헤더(프사·이름) 작게
     $root.find('.ism-v-thread > .ism-thread').on('scroll', function () {
         $root.find('.ism-header').toggleClass('compact', this.scrollTop > 40);
@@ -5451,13 +5523,75 @@ function shiftTimeFrom(id, newStamp) {
     rerender();
 }
 
+let debugTab='log', debugTokenId=null;
+function tokenDebugText(rec) {
+    if(!rec)return '(아직 API 요청 기록이 없어요.)';
+    return [
+        rec.time+' · '+rec.type+(rec.thread?' · '+rec.thread:''),
+        rec.model+' · '+rec.profile+' · '+rec.status,
+        '입력 추정 '+rec.input.toLocaleString()+' tokens',
+        rec.actualInput!==undefined?'API 입력 '+rec.actualInput.toLocaleString()+' tokens':'',
+        ...rec.rows.sort((a,b)=>b.tokens-a.tokens).map(r=>r.name+': '+r.tokens.toLocaleString()+' tokens ('+(rec.input?r.tokens/rec.input*100:0).toFixed(1)+'%) · '+r.chars.toLocaleString()+'자'),
+        rec.output!==undefined?'출력 텍스트 추정 '+rec.output.toLocaleString()+' tokens':'',
+        rec.actualOutput!==undefined?'API 출력 '+rec.actualOutput.toLocaleString()+' tokens':'',
+        rec.mode==='quiet'?'주의: 실리태번이 추가한 전체 프롬프트는 집계되지 않아요.':'',
+        rec.image?'주의: 이미지 토큰은 추정치에 포함되지 않아요.':'',
+        '로컬 근사치 · 모델별 토크나이저, API 추가 프롬프트 및 추론 토큰과 차이가 있을 수 있어요.'
+    ].filter(Boolean).join('\n');
+}
+function refreshTokenDebug(){
+    if(debugTab!=='tokens')return;
+    const panel=$root?.find('.ism-dbg');
+    if(!panel?.length)return;
+    const select=panel.find('.ism-token-select')[0];
+    if(!select)return;
+    const rec=tokenRecords.find(r=>r.id===debugTokenId)||tokenRecords[0];
+    select.replaceChildren(...tokenRecords.map(r=>new Option(r.time+' · '+r.type+(r.thread?' · '+r.thread:'')+' · '+r.input.toLocaleString()+'t',String(r.id))));
+    if(rec)select.value=String(rec.id);
+    panel.find('.ism-token-summary').text(rec?'입력 약 '+rec.input.toLocaleString()+' tokens':'기록 없음');
+    panel.find('.ism-token-meta').text(rec?rec.model+' · '+rec.status:'새 문자를 생성하면 분석됩니다.');
+    const rows=panel.find('.ism-token-rows').empty();
+    if(rec)for(const r of [...rec.rows].sort((a,b)=>b.tokens-a.tokens)){
+        const pct=rec.input?r.tokens/rec.input*100:0;
+        const row=$('<div>').css({margin:'0 0 14px'});
+        $('<div>').css({display:'flex',justifyContent:'space-between',gap:'8px',fontSize:'13px'}).append($('<span>').text(r.name),$('<span>').text(r.tokens.toLocaleString()+' · '+pct.toFixed(1)+'%')).appendTo(row);
+        $('<div>').css({height:'6px',borderRadius:'6px',background:'var(--ism-plus)',marginTop:'6px'}).append($('<div>').css({width:pct+'%',height:'100%',background:'#6495ed',borderRadius:'6px'})).appendTo(row);
+        rows.append(row);
+    }
+    panel.find('.ism-token-note').text(rec?[
+        rec.actualInput!==undefined?'API 입력: '+rec.actualInput.toLocaleString()+' tokens':'API 실제 입력량 미제공',
+        rec.actualOutput!==undefined?'API 출력: '+rec.actualOutput.toLocaleString()+' tokens':rec.output!==undefined?'출력 텍스트 추정: '+rec.output.toLocaleString()+' tokens':'',
+        rec.mode==='quiet'?'실리태번 추가 프롬프트 제외':'',
+        rec.image?'이미지 토큰 제외':'',
+        '로컬 근사치 · 실제 사용량과 다를 수 있음. 최근 30건 (새로고침 시 초기화).'
+    ].filter(Boolean).join('\n'):'');
+}
+function switchDebugTab(tab){
+    debugTab=tab;
+    const panel=$root.find('.ism-dbg');
+    panel.find('.ism-dbg-tab').each(function(){$(this).css({fontWeight:this.dataset.tab===tab?'700':'400',opacity:this.dataset.tab===tab?1:.65});});
+    panel.find('.ism-dbg-log').toggle(tab==='log');
+    panel.find('.ism-token-panel').toggle(tab==='tokens');
+    if(tab==='log')panel.find('.ism-dbg-log').text(dbg.join('\n')||'(기록 없음)');
+    else refreshTokenDebug();
+}
 function showDebug() {
     $root.find('.ism-dbg').remove();
     $root.find('.ism-screen').append(`
 <div class="ism-dbg">
   <div class="ism-dbg-head"><b>감지 기록 v${ISM_VERSION}</b><span><button class="ism-dbg-copy ism-link">복사</button> <button class="ism-dbg-close ism-link">닫기</button></span></div>
-  <pre>${esc(dbg.join('\n') || '(기록 없음)')}</pre>
+  <div style="display:flex;gap:16px;padding:4px 4px 12px"><button class="ism-dbg-tab ism-link" data-tab="log">감지 기록</button><button class="ism-dbg-tab ism-link" data-tab="tokens">토큰 분석</button></div>
+  <pre class="ism-dbg-log">${esc(dbg.join('\n') || '(기록 없음)')}</pre>
+  <div class="ism-token-panel" style="display:none;flex:1;min-height:0;overflow:auto;padding:6px 4px;color:var(--ism-text)">
+    <select class="ism-token-select text_pole" style="width:100%;margin-bottom:16px"></select>
+    <div class="ism-token-summary" style="font-size:23px;font-weight:700"></div>
+    <div class="ism-token-meta" style="font-size:12px;opacity:.7;margin:4px 0 20px"></div>
+    <div class="ism-token-rows"></div>
+    <div class="ism-token-note" style="font-size:12px;opacity:.7;white-space:pre-line;line-height:1.5;margin-top:16px"></div>
+  </div>
 </div>`);
+    debugTokenId=null;
+    switchDebugTab('log');
 }
 
 function closeSheet() {
