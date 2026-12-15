@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.71';
+const ISM_VERSION = '3.34.72';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1203,7 +1203,7 @@ function langRules(group) {
 const HUMAN_RULES = [
     '- VOICE: each person texts exactly like themselves — their personality, vocabulary, humor and attitude toward the user from the character card/profile and the story decide the tone and wording (vocabulary, slang, emoji, punctuation, how warm or cold). A serious person texts properly; a chaotic one texts messy. Nobody sounds like an AI, and nobody sounds like anyone else.',
     '- INFORMAL TEXTING: choose expressions appropriate to the character’s actual linguistic and cultural background, age, personality, relationship, mood and situation. Korean texting may naturally include consonant-only shorthand, contractions, slang and text emoticons; English texting may naturally include abbreviations, slang, lowercase and emoji. None of these is required. Do not assume everyone in a language group texts alike.',
-    '- FREQUENCY: never overuse shorthand, slang, expressive symbols, laughter markers, or emoji. Most bubbles should contain no emoji; at most one occasionally, only when genuinely natural for that character and moment. Using none of these expressive devices, even throughout an entire conversation, is perfectly valid. Never add them merely to make a message sound casual or lively.',
+    '- EXPRESSION: use emoji, abbreviations, slang and text emoticons naturally according to the character’s usual texting habits, current emotions and relationship with the recipient, without overusing them. Neither force nor deliberately avoid them.',
     '- VARIATION: keep the character’s recognizable voice without mechanically copying earlier messages or treating stored voice notes as a list of phrases to reuse. Use history for continuity and context, not as a script. Avoid habitual repetition of the same interjections, nicknames, jokes, abbreviations, emoji, sentence openings and phrasing; reuse only when naturally justified. Do not force novelty, either.',
     '- TEXTING STYLE: let each character\'s personality, background, texting habits, relationship, mood and current situation determine the number of bubbles, message length, sentences per bubble, and whether a sentence is split across multiple bubbles. A fragment, one sentence, or several sentences in a bubble are all natural when they fit that person. Do not use a fixed bubble count or word limit, or split messages mechanically.',
     '- Real texting: no narration/actions/*asterisks*/quotes, don\'t echo or summarize what was said, don\'t wrap up or say goodbye — leave the chat open.',
