@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.45';
+const ISM_VERSION = '3.34.46';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -333,6 +333,7 @@ function groupPhotoLabel(photo) {
 }
 function groupEventText(ev, ko = false) {
     const actor = ev.actorName || (ev.actor === 'user' ? userName() : threadName(ev.actor));
+    if(ev.kind==='wallpaper') return ko ? actor+'님이 '+(ev.value==='default background'?'기본 배경으로 복원했습니다.':'대화방 배경을 변경했습니다.') : actor+' changed the conversation background to '+ev.value+'.';
     if (ev.kind === 'rename') return ko ? actor + '님이 그룹 이름을 ' + ev.value + '(으)로 변경했습니다.' : actor + ' changed the group name to "' + ev.value + '".';
     if (ev.kind === 'photo') return ko ? actor + '님이 ' + (ev.value === 'default member avatars' ? '기본 그룹 사진으로 복원했습니다.' : '그룹 사진을 변경했습니다.') : actor + ' changed the group photo to ' + ev.value + '.';
     const names = (ev.names || []).join(', ');
@@ -440,7 +441,7 @@ function groupProfileRule(tid) {
     const g = groupRecord(tid);
     if (!g) return '';
     const photos = groupPhotoOptions(tid).map(m => m.id + ': ' + String(m.cap || m.pic || 'previously shared photo').replace(/^\s*[^|]{1,120}\|\s*/, '').slice(0,160) + ' (known only to ' + audienceNames(messageAudience(tid,m)) + ')').join('; ');
-    return '- Current group name: ' + g.name + '; current group photo: ' + groupPhotoLabel(g.photo) + '. Any current member may occasionally change the name or photo if it naturally fits their personality and the chat. Use an exact member name on a separate line inside <sms>: Name: [GROUP_NAME: new name] or Name: [GROUP_PHOTO: EMOJI | emoji], [GROUP_PHOTO: MONOGRAM | initials], [GROUP_PHOTO: DEFAULT]' + (photos ? ', or [GROUP_PHOTO: SHARED | exact photo ID] (only a photo that member actually received). Recent photo IDs: ' + photos : '') + '. Do not force changes, invent an uploaded photo, or repeat a change. Other members may naturally react to a real change in the same generation or later, or ignore it.';
+    return '- Current group name: ' + g.name + '; current group photo: ' + groupPhotoLabel(g.photo) + '. Any current member may occasionally change the name or photo if it naturally fits their personality and the chat. Use an exact member name on a separate line inside <sms>: Name: [GROUP_NAME: new name] or Name: [GROUP_PHOTO: EMOJI | emoji], [GROUP_PHOTO: MONOGRAM | initials], [GROUP_PHOTO: DEFAULT]' + (photos ? ', or [GROUP_PHOTO: SHARED | exact photo ID] (only a photo that member actually received). Recent photo IDs: ' + photos : '') + '. Keep the current group name and photo by default. Change them only for a concrete, naturally motivated reason in context, not on a routine reply or schedule. For an image-based group photo, reuse only an exact ID of an image already posted in this same group and actually received by that actor. Never generate, request generation of, fabricate, upload, or fetch a new image for a group icon or wallpaper, including indirectly via a PIC message just to change it. Ordinary photo messages remain allowed when independently natural. Do not force or repeat changes. Other members may naturally react to a real change in the same generation or later, or ignore it.';
 }
 
 function membershipNotices(tid, viewers, narrator = false) {
@@ -741,10 +742,212 @@ function fmtForPrompt(d) {
 /* ------------------------------------------------------- main prompt injection */
 
 const EMOJI_STRIP = /(\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Modifier}|\u200D|\uFE0F)+/gu;
+// Inline replies preserve the original message ID and expose the original + reply together.
+function quotedMessage(tid,id) { return threadMessages(tid).find(m=>m.id===id) || null; }
+function validReply(tid,actor,id) {
+    const q=quotedMessage(tid,id);
+    return !!q && (actor==='user' || (threadPeople(tid).includes(actor) && messageAudience(tid,q).includes(actor)));
+}
+function attachReply(tid,msg,id) { if(id && validReply(tid,msg.sender,id))msg.replyTo=id; }
+function quoteForPrompt(q) {
+    const name=q.sender==='user'?userName():threadName(q.sender);
+    const photo=q.img||q.pic ? ' [photo: '+(String(q.cap||q.pic||'visual content unavailable').replace(/^\s*[^|]{1,120}\|\s*/,''))+']' : '';
+    return 'message '+q.id+' by '+name+': '+JSON.stringify(String(q.text||'')+photo)+(q.tr?' (translation: '+JSON.stringify(q.tr)+')':'');
+}
+function replyRule(tid) {
+    return '- INLINE REPLIES: [message ID: ...] identifies a real message. Read both quoted original and new reply as one exchange. A quote is explicitly shared with its reply recipients, not evidence they saw the original before. To directly answer a specific earlier bubble when natural, write '+(contactById(tid)?.type==='group'?'Name: ':'')+'[REPLY: exact message ID] reply text'+(settings().outputLang==='en'?' ||| Korean translation':'')+'. Only use an existing ID of a message that sender actually received. Do not quote every message, invent IDs, or repeat an answer unnecessarily. When continuing the same inline thread, use the original root message ID so related replies remain together; answer the latest reply in context.';
+}
+function quoteBody(q) {
+    if(!q)return '삭제된 메시지';
+    return (q.img||q.pic?'사진':String(q.text||'')).slice(0,160);
+}
+// Native-style inline reply presentation; the original message store is unchanged.
+let replyFocus = null;
+const inlineDrafts = new Map();
+function replyCountLabel(n, en = isEnUI()) { return en ? n+' '+(n===1?'Reply':'Replies') : n+'개의 답장'; }
+function repliesFor(tid,id) { return threadMessages(tid).filter(m=>m.replyTo===id); }
+function replyCountHtml(tid,m,n) {
+    if(!n)return '';
+    const side=m.sender==='user'?'me':'them';
+    const grp=contactById(tid)?.type==='group'?' grp':'';
+    return `<div class="ism-reply-count-row ${side}${grp}"><button type="button" class="ism-reply-count" data-quote="${esc(m.id)}">${esc(replyCountLabel(n))}</button></div>`;
+}
+function replyQuoteHtml(tid,m,side) {
+    const q=quotedMessage(tid,m.replyTo);
+    const source=q?.sender==='user'?'me':'them';
+    const grp=contactById(tid)?.type==='group'?' grp':'';
+    const body=q?(q.img||q.pic?(isEnUI()?'Photo':'사진'):String(q.text||'')):(isEnUI()?'Message unavailable':'메시지를 사용할 수 없음');
+    const name=q&&grp?(q.sender==='user'?userName():threadName(q.sender)):'';
+    return `<div class="ism-inline-quote ${source} to-${side}${grp}"><button type="button" class="ism-quote-jump" data-quote="${esc(m.replyTo)}" ${q?'':'disabled'}>${q?.img?`<img src="${esc(q.img)}" alt="${isEnUI()?'Photo':'사진'}">`:''}<span>${name?`<small>${esc(name)}</small>`:''}<span class="ism-inline-original">${esc(body)}</span></span></button><span class="ism-inline-curve" aria-hidden="true"></span></div>`;
+}
+function replyFocusKey(tid,id){return JSON.stringify([tid,id]);}
+function activeReplyFocus(tid=currentThread){return replyFocus?.tid===tid?replyFocus:null;}
+function renderReplyComposer(tid) {
+    const el=$root?.find('.ism-reply-compose')[0];if(el){el.hidden=true;el.innerHTML='';}
+    $root?.find('.ism-v-thread').removeClass('ism-replying');
+}
+function renderReplyFocus(tid) {
+    const f=activeReplyFocus(tid), $v=$root?.find('.ism-v-thread');
+    if(!$v?.length)return;
+    let overlay=$v.find('.ism-reply-focus')[0];
+    if(!f){if(overlay)overlay.remove();$v.removeClass('ism-reply-focus-open');return;}
+    const original=quotedMessage(tid,f.id);
+    if(!original){closeReplyFocus();return;}
+    if(!overlay){
+        overlay=document.createElement('div');overlay.className='ism-reply-focus';
+        overlay.innerHTML='<div class="ism-reply-focus-head"><button type="button" class="ism-reply-focus-close"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button></div><div class="ism-reply-focus-list" role="region"></div>';
+        $v[0].appendChild(overlay);
+    }
+    $v.addClass('ism-reply-focus-open');
+    const head=overlay.querySelector('.ism-reply-focus-head');
+    head.querySelector('.ism-reply-focus-close').setAttribute('aria-label',isEnUI()?'Close':'닫기');
+    const contact=$v[0].querySelector('.ism-header .ism-contact');
+    if(contact){head.querySelector('.ism-contact')?.remove();head.prepend(contact.cloneNode(true));}
+    const list=overlay.querySelector('.ism-reply-focus-list');
+    const all=[original,...repliesFor(tid,f.id)];
+    const wasNear=list.scrollHeight-list.scrollTop-list.clientHeight<90;
+    const oldTop=list.scrollTop;
+    // Clone the already-rendered bubbles, not message data. Keep the real composer outside.
+    const mainRows=new Map(Array.from($v[0].querySelectorAll('.ism-thread .ism-row[data-id]')).map(row=>[row.dataset.id,row]));
+    const frag=document.createDocumentFragment();
+    for(const m of all){
+        const row=mainRows.get(m.id);if(!row)continue;
+        if(contactById(tid)?.type==='group'&&m.sender!=='user'){
+            const label=document.createElement('div');label.className='ism-sender';label.textContent=threadName(m.sender);frag.appendChild(label);
+        }
+        const copy=row.cloneNode(true);copy.classList.add('ism-focus-message');
+        copy.querySelectorAll('.ism-tbs').forEach(x=>x.remove());
+        frag.appendChild(copy);
+    }
+    list.replaceChildren(frag);
+    list.setAttribute('aria-label',isEnUI()?'Replies':'답장');
+    const input=$v.find('.ism-inputbar')[0];
+    list.style.paddingBottom=Math.max(70,(input?.offsetHeight||0)+16)+'px';
+    if(!f.rendered||wasNear)list.scrollTop=list.scrollHeight;else list.scrollTop=oldTop;
+    f.rendered=true;
+}
+function closeReplyFocus({restore=true,blur=true}={}) {
+    const f=replyFocus;if(!f)return;
+    replyFocus=null;replyDrafts.delete(f.tid);
+    const el=$root?.find('.ism-field textarea')[0];
+    if(el&&currentThread===f.tid){
+        if(restore){inlineDrafts.set(replyFocusKey(f.tid,f.id),el.value);el.value=f.normalDraft;drafts[f.tid]=f.normalDraft;$(el).trigger('input');}
+        if(blur)el.blur();
+    }
+    $root?.find('.ism-reply-focus').remove();$root?.find('.ism-v-thread').removeClass('ism-reply-focus-open');
+    renderReplyComposer(f.tid);
+}
+function openReplyFocus(id,focusInput=false) {
+    if(view!=='thread'||!currentThread||!quotedMessage(currentThread,id))return;
+    $root?.find('.ism-ctx').remove();$root?.find('.ism-lift').removeClass('ism-lift');
+    if(replyFocus&&(replyFocus.tid!==currentThread||replyFocus.id!==id))closeReplyFocus({blur:false});
+    const el=$root?.find('.ism-field textarea')[0];if(!el)return;
+    if(!replyFocus){
+        replyFocus={tid:currentThread,id,normalDraft:el.value,rendered:false};
+        el.value=inlineDrafts.get(replyFocusKey(currentThread,id))||'';
+    }
+    replyDrafts.set(currentThread,id);
+    renderReplyFocus(currentThread);
+    $(el).trigger('input');
+    if(focusInput){try{el.focus({preventScroll:true});}catch{el.focus();}}
+}
+function beginInlineReply(id) { openReplyFocus(id,true); }
+function jumpQuoted(id) { openReplyFocus(id,false); }
+
+function bindReplySwipe() {
+    const el=$root.find('.ism-thread')[0];if(!el)return;let swipe=null;
+    el.addEventListener('touchstart',e=>{const t=e.touches[0],row=e.target.closest('.ism-row[data-id]');swipe=e.touches.length===1&&row?{row,x:t.clientX,y:t.clientY}:null;},{passive:true});
+    el.addEventListener('touchmove',e=>{if(!swipe)return;const t=e.touches[0];if(!t||Math.abs(t.clientY-swipe.y)>22)swipe=null;},{passive:true});
+    el.addEventListener('touchcancel',()=>swipe=null,{passive:true});
+    el.addEventListener('touchend',e=>{const s=swipe;swipe=null;const t=e.changedTouches[0];if(!s||!t)return;if(t.clientX-s.x>65&&Math.abs(t.clientY-s.y)<24){if(e.cancelable)e.preventDefault();closeContext();beginInlineReply(s.row.dataset.id);}},{passive:false});
+}
+// Shared conversation wallpapers; no arbitrary remote URL from model output.
+const WALLPAPERS={
+    sky:{name:'하늘',desc:'soft blue and white sky gradient',css:'linear-gradient(155deg,#a9d8ff,#edf6ff 65%,#bed4ff)'},
+    water:{name:'물',desc:'soft blue teal water-like gradient',css:'linear-gradient(150deg,#8cd5dd,#d9f2ef 50%,#b2c8ee)'},
+    aurora:{name:'오로라',desc:'pastel lavender and mint aurora gradient',css:'radial-gradient(ellipse at 15% 20%,#c7b7f7,transparent 60%),radial-gradient(ellipse at 85% 60%,#8edbd0,transparent 65%),#e1e7ff'},
+    rose:{name:'핑크',desc:'soft pink gradient',css:'linear-gradient(160deg,#f1c8d8,#fff1e9)'},
+    sand:{name:'샌드',desc:'warm cream and sand gradient',css:'linear-gradient(160deg,#f3e1c8,#fff8ef)'},
+    lavender:{name:'라벤더',desc:'soft lavender gradient',css:'linear-gradient(150deg,#ded1f7,#f6f2ff)'}
+};
+function wallpaperLabel(p){return !p?'default background':p.type==='preset'?WALLPAPERS[p.value]?.desc||'background':p.desc?'photo: '+p.desc:'custom photo (visual content not yet known)';}
+function wallpaperRule(tid){
+    const th=store()?.threads?.[tid],group=contactById(tid)?.type==='group';
+    const photos=groupPhotoOptions(tid).map(m=>m.id+' '+String(m.cap||m.pic||'shared photo').slice(0,160)+' (known only to '+audienceNames(messageAudience(tid,m))+')').join('; ');
+    const history=group?'':membershipNotices(tid,threadPeople(tid)).filter(x=>x.includes('conversation background')).join(' ');
+    return '- Current shared conversation background: '+wallpaperLabel(th?.wallpaper)+'. '+history+' Any current participant may occasionally change it if naturally motivated. Use a separate line '+(group?'Name: ':'')+'[WALLPAPER: PRESET | '+Object.keys(WALLPAPERS).join('/')+'], [WALLPAPER: DEFAULT]'+(photos?', or [WALLPAPER: SHARED | exact photo ID] (only photos the actor saw). Available: '+photos:'')+'. Image selection is reuse only: select an exact ID of a photo already posted in this same conversation and actually received by the actor. Never generate, request generation of, fabricate, upload, or fetch a new image for a wallpaper or group icon, including indirectly via a PIC message just to change it. Ordinary photo messages remain allowed when independently natural. Keeping the current background is the default; change it only when there is a concrete, contextually natural reason, never as a routine reply or periodic activity. Other members may notice, react or ignore the change; no forced reaction.';
+}
+function parseWallpaperAction(line,members,group,leaving){
+    const m=String(line).match(/^(?:([^:：\n]{1,40})\s*[:：]\s*)?\[WALLPAPER\s*[:：]\s*([^\]\n]{1,150})\]\s*$/i);
+    if(!m)return null;
+    const actor=group?members.find(p=>p.name.toLowerCase()===String(m[1]||'').trim().toLowerCase()):members[0];
+    if(!actor||leaving.has(actor.id)||(!group&&m[1]&&m[1].trim().toLowerCase()!==actor.name.toLowerCase()))return null;
+    const raw=m[2].trim(),p=raw.match(/^(PRESET|SHARED)\s*\|\s*(.+)$/i);
+    if(/^DEFAULT$/i.test(raw))return {sender:actor.id,text:'',wallpaperAction:{type:'default'}};
+    if(!p)return null;
+    return {sender:actor.id,text:'',wallpaperAction:{type:p[1].toLowerCase(),value:p[2].trim()}};
+}
+function changeWallpaper(tid,actor,choice,time){
+    const tc=contactById(tid),th=thread(tid);if(!tc||!th||actor!=='user'&&!threadPeople(tid).includes(actor))return null;
+    let p=null;
+    if(choice?.type==='preset'&&Object.prototype.hasOwnProperty.call(WALLPAPERS,choice.value))p={type:'preset',value:choice.value};
+    else if(choice?.type==='shared'){
+        const q=groupPhotoOptions(tid,actor).find(m=>m.id===choice.value);if(!q)return null;
+        p={type:'image',value:q.img,desc:String(q.cap||q.pic||'').replace(/^\s*[^|]{1,120}\|\s*/,'').slice(0,250)};
+    }else if(choice?.type==='image'&&actor==='user'&&/^data:image\/(?:jpeg|png|webp);base64,/.test(choice.value))p={type:'image',value:choice.value};
+    else if(choice?.type!=='default')return null;
+    if((!p&&!th.wallpaper)||(p&&th.wallpaper?.type===p.type&&th.wallpaper.value===p.value))return null;
+    const ev={kind:'wallpaper',actor,actorName:actor==='user'?userName():threadName(actor),value:wallpaperLabel(p),wallpaperEventId:uid(),audience:[...threadPeople(tid)],after:th.messages.at(-1)?.id||null,index:th.messages.length,time:time||nextStamp(tid,actor)};
+    if(p)th.wallpaper={...p,eventId:ev.wallpaperEventId};else delete th.wallpaper;
+    (th.memberEvents||=[]).push(ev);return ev;
+}
+const wallpaperAnalyses=new WeakMap();
+async function ensureWallpaperDescription(tid,inQueue=false){
+    const st=store(),th=st?.threads?.[tid],p=th?.wallpaper;if(p?.type!=='image'||p.desc||p.analysisAttempted)return;
+    if(wallpaperAnalyses.has(p))return wallpaperAnalyses.get(p);
+    const valid=()=>store()===st&&st.threads[tid]===th&&th.wallpaper===p;
+    const work=(async()=>{
+        if(picPluginCheck){try{await picPluginCheck;}catch{}}
+        if(!valid()||(!picPlugin&&!inQueue&&(ourGenerating||mainBusy())))return;
+        let data;try{data=await refImage(p.value);}catch{}if(!data||!valid())return;
+        let desc='';if(picPlugin){try{desc=await describeViaPlugin(data);}catch{}}
+        if(!desc&&valid()&&!apiNoVisionGet()&&(inQueue||(!ourGenerating&&!mainBusy()))){try{const raw=String(await callQuiet('Describe only visible content of the attached chat background in one short English sentence. Do not guess identities or story facts. Output <description>description</description> or <description>UNKNOWN</description>.',forceChIdFor(tid),data)||'');desc=raw.match(/<description>([\s\S]*?)<\/description>/i)?.[1]||'';}catch{}}
+        if(!valid())return;p.analysisAttempted=true;desc=String(desc||'').replace(/\s+/g,' ').trim().slice(0,250);
+        if(desc&&!/^(unknown|none|cannot see|no image|unable to)/i.test(desc)){p.desc=desc;const ev=th.memberEvents?.find(x=>x.wallpaperEventId===p.eventId);if(ev)ev.value=wallpaperLabel(p);}
+        await persist();
+    })();wallpaperAnalyses.set(p,work);try{await work;}finally{wallpaperAnalyses.delete(p);}
+}
+function paintWallpaper(el,p){
+    if(!el)return;el.style.backgroundImage='';el.style.backgroundSize='';el.style.backgroundPosition='';
+    if(p?.type==='preset'&&Object.prototype.hasOwnProperty.call(WALLPAPERS,p.value))el.style.backgroundImage=WALLPAPERS[p.value].css;
+    if(p?.type==='image')el.style.backgroundImage='linear-gradient(#ffffff25,#ffffff25),url('+JSON.stringify(p.value)+')';
+    if(p){el.style.backgroundSize='cover';el.style.backgroundPosition='center';}
+}
+function applyThreadWallpaper(tid){const p=store()?.threads?.[tid]?.wallpaper;const el=$root.find('.ism-thread')[0];paintWallpaper(el,p);$root.find('.ism-v-thread').toggleClass('ism-wallpaper-on',!!p);}
+async function applyUserWallpaper(tid,choice){
+    const st=store(),ev=changeWallpaper(tid,'user',choice);if(!ev)return;rerender();await persist();try{await ensureWallpaperDescription(tid);}catch{}
+    if(store()!==st||!contactById(tid)||st.threads[tid]?.memberEvents?.at(-1)!==ev)return;
+    if(settings().enabled&&settings().autoReply){currentOrigin=null;generateTexts(tid,groupEventText(ev)+' React only if natural; no invented photo details. You may output [NO_REPLY].',{allowNoReply:true});}
+}
+function openWallpaperSheet(tid){
+    const st=store(),th=thread(tid);if(!th)return;let choice=th.wallpaper?{...th.wallpaper}:{type:'default'},dirty=false;
+    $root.find('.ism-sheet').remove();const $s=$(`<div class="ism-sheet ism-wallpaper-sheet"><div class="ism-sheet-box"><div class="ism-gphoto-head"><button data-wall="cancel">취소</button><b>배경</b><button data-wall="save">완료</button></div><div class="ism-wall-preview"><span>iMessage</span><i>안녕!</i><b>안녕 :)</b></div><div class="ism-wall-grid"><button data-wall="default">없음</button>${Object.entries(WALLPAPERS).map(([id,p])=>`<button data-preset="${id}"><i style="background:${p.css}"></i>${p.name}</button>`).join('')}<button data-wall="upload">사진 선택</button></div><input type="file" accept="image/*" class="ism-wall-file" hidden><div class="ism-gphoto-shared"></div></div></div>`);
+    const photos=groupPhotoOptions(tid,'user');if(photos.length)$s.find('.ism-gphoto-shared').html('<small>공유한 사진</small><div>'+photos.map(m=>`<button data-wall-shared="${esc(m.id)}"><img src="${esc(m.img)}"></button>`).join('')+'</div>');
+    const alive=()=>store()===st&&st.threads[tid]===th&&currentThread===tid&&$s[0].isConnected;
+    const preview=()=>{let p=choice.type==='shared'?{type:'image',value:photos.find(m=>m.id===choice.value)?.img}:choice.type==='default'?null:choice;paintWallpaper($s.find('.ism-wall-preview')[0],p);};
+    $s.on('click','[data-wall]',function(){if(!alive())return;const a=this.dataset.wall;if(a==='cancel'){closeSheet();return;}if(a==='save'){if(dirty)applyUserWallpaper(tid,choice);closeSheet();return;}if(a==='upload'){$s.find('.ism-wall-file')[0].click();return;}if(a==='default'){choice={type:'default'};dirty=true;preview();}});
+    $s.on('click','[data-preset]',function(){choice={type:'preset',value:this.dataset.preset};dirty=true;preview();});
+    $s.on('click','[data-wall-shared]',function(){choice={type:'shared',value:this.dataset.wallShared};dirty=true;preview();});
+    $s.on('change','.ism-wall-file',async function(){const f=this.files?.[0];if(!f)return;try{const v=await readImage(f,768,false);if(alive()){choice={type:'image',value:v};dirty=true;preview();}}catch{window.toastr?.error?.('배경 사진을 읽지 못했어요.','iMessage');}});
+    $root.find('.ism-screen').append($s);preview();requestAnimationFrame(()=>$s.addClass('show'));
+}
+
 function lineForPrompt(m, tid) {
     const d = fromStamp(m.time);
     const t = d ? fmtForPrompt(d) : '';
     const sender = m.sender === 'user' ? userName() : threadName(m.sender);
+    const quote = m.replyTo ? quotedMessage(tid,m.replyTo) : null;
+    const ref = (m.id ? '[message ID: '+m.id+'] ' : '') + (m.replyTo ? '[Reply to '+(quote ? quoteForPrompt(quote) : 'a deleted message')+'] ' : '');
     const tc = contactById(tid);
     const mentioned = tc?.type === 'group' ? mentionIds(tid,m).map(id=>id==='user'?userName():threadName(id)) : [];
     // 캐릭터가 보낸 문자는 이모지를 빼고 넣음 → 전에 쓴 이모지를 계속 따라 붙이지 않게 (화면엔 그대로)
@@ -761,9 +964,9 @@ function lineForPrompt(m, tid) {
         m = { ...m, text: tag + (m.text ? ' ' + m.text : '') };
     }
     if (m.reactions) m = { ...m, text: `${m.text} (reacted: ${Object.entries(m.reactions).map(([w, r]) => `${w === 'user' ? userName() : threadName(w)} ${reactText(r)}`).join(', ')})` };
-    if (tc?.type === 'group') return `[${t}] ${sender} (in group chat "${tc.name}"): ${m.text}${mentioned.length ? ` [direct mention: ${mentioned.join(", ")}]` : ""}`;
+    if (tc?.type === 'group') return `[${t}] ${ref}${sender} (in group chat "${tc.name}"): ${m.text}${mentioned.length ? ` [direct mention: ${mentioned.join(", ")}]` : ""}`;
     const other = m.sender === 'user' ? threadName(tid) : userName();
-    return `[${t}] ${sender} → ${other}: ${m.text}`;
+    return `[${t}] ${ref}${sender} → ${other}: ${m.text}`;
 }
 
 /** 최근 count개 밖으로 밀려난 사진 최대 3장 → 한 줄씩 (무슨 사진 얘기인지 잊지 않게) */
@@ -811,7 +1014,7 @@ function updateInjection(forceEmpty = false) {
     if (!forceEmpty && s.enabled && s.injectToMain && store()) {
         const st = store();
         const sections = Object.entries(st.threads)
-            .filter(([tid, t]) => contactById(tid) && ((t.messages || []).length || t.summary || t.memberEvents?.length))
+            .filter(([tid, t]) => contactById(tid) && ((t.messages || []).length || t.summary || t.memberEvents?.length || t.wallpaper))
             .map(([tid, t]) => {
                 const msgs = t.messages || [];
                 return { tid, t, last: msgs[msgs.length - 1]?.time || '' };
@@ -826,6 +1029,8 @@ function updateInjection(forceEmpty = false) {
                 const tracked = membershipTracked(tid);
                 const group = groupRecord(tid);
                 if (group) parts.push('Current group profile: ' + group.name + '; ' + groupPhotoLabel(group.photo) + '. Only current group members can see this current profile.');
+                if(t.wallpaper) parts.push('Current conversation background, visible only to current participants: '+wallpaperLabel(t.wallpaper));
+                if(!group) parts.push(...membershipNotices(tid,threadPeople(tid),true));
                 const summary = scopedSummary(tid, threadPeople(tid), true);
                 if (tracked) parts.push('Membership changed: line-level Known only labels below override the current participant list. Former members retain earlier knowledge; re-added members never saw messages sent while absent.');
                 if (summary) parts.push(`Earlier (summary): ${summary}`);
@@ -1012,6 +1217,8 @@ function buildQuietPrompt(tid, task, typing = typingObservation(tid)) {
         ...langRules(tc?.type === 'group'),
         reactRule(tid, tc?.type === 'group'),
         userTypingRule(tid, typing),
+        replyRule(tid),
+        wallpaperRule(tid),
         ...(picReady() ? [
             `- Photos: when ${user} explicitly asks for a photo or selfie and it is natural and possible in the story, include an actual [PIC: WHO | English description] line inside <sms>, not just a promise to send a photo. Place it among the first few message lines so it is not cut off. Unsolicited photos are rare. Write the photo on its own unformatted line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression (natural, low-key everyday poses) — consistent with established facts, no invented specifics (numbers, signs, names). ${picAppearanceRule(tid)}`,
         ] : []),
@@ -1244,9 +1451,14 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
     const former = isGroup ? Object.keys(groupRecord(tid)?.departures || {}).filter(id => !members.some(m => m.id === id)).map(contactById).filter(Boolean) : [];
 
     for (const rawLine of t.split(/\n+/)) {
-        let line = rawLine.trim().replace(/^\[[^\]]*\]\s*/, '');
+        let line = rawLine.trim().replace(/^\[(?!(?:REPLY|WALLPAPER)\s*:)[^\]]*\]\s*/i, '');
         if (!line || /^`{3}/.test(line) || /^[`'"~\-–—*_.\s]+$/.test(line)) continue;
         if (looksLikeMeta(line)) continue;
+        if (/\[WALLPAPER\b/i.test(line)) {
+            const w=parseWallpaperAction(line,members,isGroup,leaving);
+            if(w) out.push(w);
+            continue;
+        }
         const leave = isGroup && line.match(/^\**([^:：\n]{1,40}?)\**\s*[:：]\s*\[LEAVE\s*[:：]\s*([^\]\n]{1,300})\]\s*$/i);
         if (leave) {
             const who = members.find(m => m.name.toLowerCase() === leave[1].trim().toLowerCase());
@@ -1308,6 +1520,12 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
         }
         if (isGroup && !sender) sender = lastSender;
         if (isGroup && (!sender || leaving.has(sender))) continue;
+        const reply = line.match(/^\[REPLY\s*:\s*([^\]\s]{1,100})\]\s*/i);
+        let replyTo = null;
+        if (reply) {
+            replyTo = validReply(tid,sender,reply[1]) ? reply[1] : null;
+            line = line.slice(reply[0].length);
+        }
         let text = line.split(/\s*\|\|\|\s*/)[0], tr = '';
         if (en && !/\|\|/.test(line) && !(HANGUL.test(line) && !LATIN.test(line.replace(/[ㅋㅎㅠㅜ]/g, ''))) && line.length > 60) continue;
         if (!en && !HANGUL.test(line) && line.length > 60) continue;
@@ -1320,11 +1538,11 @@ function cleanReply(raw, tid, { allowUser = false } = {}) {
         text = stripLine(text);
         if (!text) continue;
         const prev = out[out.length - 1];
-        if (en && !tr && prev && !prev.tr && HANGUL.test(text) && !LATIN.test(text.replace(/[ㅋㅎㅠㅜ]/g, ''))) {
+        if (en && !replyTo && !tr && prev && !prev.wallpaperAction && !prev.groupAction && !prev.leave && !prev.tr && HANGUL.test(text) && !LATIN.test(text.replace(/[ㅋㅎㅠㅜ]/g, ''))) {
             prev.tr = text.replace(/^[(（]|[)）]$/g, '').trim();
             continue;
         }
-        out.push({ text, tr, sender });
+        out.push({ text, tr, sender, ...(replyTo ? {replyTo} : {}) });
         lastSender = sender;
     }
     return out.slice(0, isGroup ? 14 : 6);
@@ -1786,13 +2004,19 @@ async function prepPhoto(file) {
 }
 
 async function sendUserPhoto(tid, file) {
+    const replyTo = replyDrafts.get(tid);
+    const st0 = store();
     currentOrigin = null;
     const th = thread(tid);
     if (!th || !file) return;
     let p;
     try { p = await prepPhoto(file); } catch (e) { window.toastr?.error?.('사진을 열 수 없어요', 'iMessage'); return; }
     th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
-    th.messages.push({ id: uid(), sender: 'user', text: '', img: p.src, iw: p.w, ih: p.h, time: nextStamp(tid, 'user'), read: false });
+    if (store() !== st0 || store()?.threads?.[tid] !== th) return;
+    const msg = { id: uid(), sender: 'user', text: '', img: p.src, iw: p.w, ih: p.h, time: nextStamp(tid, 'user'), read: false };
+    attachReply(tid,msg,replyTo);
+    if(!activeReplyFocus(tid)&&replyDrafts.get(tid)===replyTo)replyDrafts.delete(tid);
+    th.messages.push(msg);
     delete th.seenAt; delete th.seenId;
     forceBottom = true;
     rerender();
@@ -1913,6 +2137,7 @@ async function runQueue() {
                     try { await ensureVoices(job.tid); } catch { /* ignore */ }
                     try { await ensureRelations(job.tid); } catch { /* ignore */ }
                     if (groupJob) { try { await ensureGroupPhotoDescription(job.tid,true); } catch (e) { dlog('group photo analysis fail', String(e?.message||e)); } }
+                    try { await ensureWallpaperDescription(job.tid,true); } catch (e) { dlog('wallpaper analysis fail',String(e?.message||e)); }
                 }
                 let typing = job.fixedLines ? null : typingObservation(job.tid);
                 let prompt = buildQuietPrompt(job.tid, job.task, typing);
@@ -2028,6 +2253,13 @@ async function runQueue() {
             for (let i = 0; i < items.length; i++) {
                 const isUser = items[i].sender === 'user';
                 if (groupJob && !isUser && (!initialMembers.has(items[i].sender) || !threadPeople(job.tid).includes(items[i].sender))) continue;
+                if (items[i].wallpaperAction) {
+                    if (!isUser && store()?.threads?.[job.tid] === th) {
+                        const ev=changeWallpaper(job.tid,items[i].sender,items[i].wallpaperAction,baseMs===null?null:toStamp(new Date(baseMs+accSec*1000)));
+                        if(ev){setTyping(job.tid,false);rerender();await persist();try{await ensureWallpaperDescription(job.tid,true);}catch{}notifyIncoming(job,{sender:items[i].sender,text:groupEventText(ev,true)});}
+                    }
+                    continue;
+                }
                 if (items[i].groupAction) {
                     const ev = groupJob && !isUser && groupAction(job.tid, items[i].sender, items[i].groupAction.kind, items[i].groupAction.value, baseMs === null ? null : toStamp(new Date(baseMs + accSec * 1000)));
                     if (ev) { setTyping(job.tid, false); rerender(); await persist(); if(ev.kind==='photo') { try { await ensureGroupPhotoDescription(job.tid,true); } catch {} } notifyIncoming(job, {sender:items[i].sender,text:groupEventText(ev,true),groupNotice:true}); }
@@ -2072,6 +2304,7 @@ async function runQueue() {
                     const pmsg = { id: uid(), sender: items[i].sender, text: '', pic: job.pics[+pk[1]], time: burstTime, read: isThreadVisible(job.tid) };
                     if (job.origin !== null && job.origin !== undefined) pmsg.origin = job.origin;
                     if (job.originKey) pmsg.originKey = job.originKey;
+                    attachReply(job.tid,pmsg,items[i].replyTo);
                     th.messages.push(pmsg);
                     setTyping(job.tid, false);
                     rerender();
@@ -2085,12 +2318,13 @@ async function runQueue() {
                 // 같은 장면을 다시 처리해도 중복으로 안 들어가게
                 const recent = th.messages.slice(-25);
                 const nt = normText(items[i].text);
-                if (recent.some(m => m.sender === items[i].sender && ((items[i].src && m.src === items[i].src) || (nt && (normText(m.text) === nt || normText(m.tr) === nt))))) continue;
+                if (recent.some(m => m.sender === items[i].sender && (m.replyTo || null) === (items[i].replyTo || null) && ((items[i].src && m.src === items[i].src) || (nt && (normText(m.text) === nt || normText(m.tr) === nt))))) continue;
                 const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: burstTime, read: isUser ? false : isThreadVisible(job.tid) };
                 if (items[i].src) msg.src = items[i].src;
                 if (job.origin !== null && job.origin !== undefined) msg.origin = job.origin;
                 if (job.originKey) msg.originKey = job.originKey;
                 if (items[i].tr) msg.tr = items[i].tr;
+                attachReply(job.tid,msg,items[i].replyTo);
                 recordMentions(job.tid,msg);
                 th.messages.push(msg);
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
@@ -2104,7 +2338,7 @@ async function runQueue() {
             fillMissingTr(job.tid); // 모델이 " ||| 번역"을 빼먹은 말풍선은 따로 번역
             // 단톡 등에서 방금 문자한 사람 = 지금 폰 보는 중 → 그 사람과의 개인 대화에 내 문자가 답 없이 남아 있으면 답장하게
             if (contactById(job.tid)?.type === 'group') {
-                const active = [...new Set(items.filter(x => x.sender !== 'user' && !x.leave && !x.groupAction && threadPeople(job.tid).includes(x.sender)).map(x => x.sender))];
+                const active = [...new Set(items.filter(x => x.sender !== 'user' && !x.leave && !x.groupAction && !x.wallpaperAction && threadPeople(job.tid).includes(x.sender)).map(x => x.sender))];
                 for (const who of active) nudgeUnansweredDm(who, job.tid);
             }
         }
@@ -2226,13 +2460,14 @@ function scheduleReply(tid) {
     }, Math.max(300, +s.replyDelay || 1500));
 }
 
-async function sendUserText(tid, text) {
+async function sendUserText(tid, text, replyTo = null) {
     currentOrigin = null;
     text = String(text || '').trim();
     const th = thread(tid);
     if (!text || !th) return;
     th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
     const msg = { id: uid(), sender: 'user', text, time: nextStamp(tid, 'user'), read: false };
+    attachReply(tid,msg,replyTo);
     recordMentions(tid,msg);
     th.messages.push(msg);
     delete th.seenAt; delete th.seenId;
@@ -3316,9 +3551,11 @@ function buildUI() {
         <div class="ism-thread"></div>
         <div class="ism-inputbar">
           <div class="ism-mention-picker" style="display:none" aria-label="멘션할 연락처"></div>
+          <div class="ism-reply-compose" hidden></div>
           <button class="ism-plus" title="사진 · 먼저 문자 받기">${SVG_PLUS}</button>
           <input class="ism-file" type="file" accept="image/*" hidden>
           <div class="ism-field">
+            <div class="ism-draft-mirror" aria-hidden="true" hidden></div>
             <textarea rows="1" placeholder="iMessage"></textarea>
             <span class="ism-fmic">${SVG_MIC}</span>
             <button class="ism-send" title="보내기">${SVG_SEND}</button>
@@ -3359,7 +3596,9 @@ function buildUI() {
 }
 
 const drafts = {};
+const replyDrafts = new Map();
 function setView(v) {
+    if(v!=='thread')closeReplyFocus();
     clearUserTyping();
     $root?.find('.ism-mention-picker').hide().removeData('mentionSnapshot');
     view = v;
@@ -3379,6 +3618,7 @@ function setView(v) {
 }
 
 function openThread(tid) {
+    closeReplyFocus();
     currentThread = tid;
     markRead(tid);
     setView('thread');
@@ -3489,6 +3729,45 @@ function mentionHtml(tid,text) {
     }
     return html+esc(raw.slice(at));
 }
+// Visual-only layer; the native textarea remains the sole editor.
+function syncDraftMentionMirror(el) {
+    const field = el?.closest('.ism-field');
+    const mirror = field?.querySelector('.ism-draft-mirror');
+    if (!mirror) return;
+    const raw = el.value;
+    const hits = view === 'thread' && !el.dataset.ismComposing && el.selectionStart === el.selectionEnd
+        ? mentionMatches(currentThread,raw) : [];
+    const show = hits.length > 0 && el.clientWidth > 0 && el.clientHeight > 0;
+    if (!show) {
+        field.classList.remove('ism-draft-highlight');
+        mirror.hidden = true;
+        return;
+    }
+    const cs = getComputedStyle(el);
+    for (const key of ['fontFamily','fontSize','fontWeight','fontStyle','fontVariant','fontStretch','fontKerning','fontFeatureSettings','fontVariationSettings','lineHeight','letterSpacing','wordSpacing','textAlign','textIndent','textTransform','direction','tabSize','whiteSpace','overflowWrap','wordBreak','paddingTop','paddingRight','paddingBottom','paddingLeft']) {
+        mirror.style[key] = cs[key];
+    }
+    mirror.style.left = el.offsetLeft + 'px';
+    mirror.style.top = el.offsetTop + 'px';
+    mirror.style.width = el.clientWidth + 'px';
+    mirror.style.height = el.clientHeight + 'px';
+    const nodes = [];
+    let pos = 0;
+    for (const hit of hits) {
+        nodes.push(document.createTextNode(raw.slice(pos,hit.start)));
+        const span = document.createElement('span');
+        span.className = 'ism-draft-mention';
+        span.textContent = raw.slice(hit.start,hit.end);
+        nodes.push(span);
+        pos = hit.end;
+    }
+    nodes.push(document.createTextNode(raw.slice(pos) + (raw.endsWith('\n') ? '\u200b' : '')));
+    mirror.replaceChildren(...nodes);
+    mirror.hidden = false;
+    field.classList.add('ism-draft-highlight');
+    mirror.scrollTop = el.scrollTop;
+    mirror.scrollLeft = el.scrollLeft;
+}
 function groupMentionRule(tid) {
     return '- MENTIONS: use @ followed by the exact displayed name and a space or punctuation only when naturally addressing a specific member, including the user: '+mentionPeople(tid).map(p=>'@'+p.name).join(', ')+'. A directly mentioned character should notice and respond if available and appropriate, even if they would otherwise be quiet; no forced "why did you call me" or immediate response if busy. Other members may still talk normally. Preserve @name exactly in both languages; no fabricated mentions or forced user participation.';
 }
@@ -3522,6 +3801,11 @@ function markRead(tid) {
 function bindUI() {
     $root.on('click', '.ism-backdrop, .ism-close, .ism-homebar', closePhone);
     $root.on('click', '.ism-back', () => setView('list'));
+    $root.on('click','.ism-reply-cancel',()=>closeReplyFocus());
+    $root.on('click','.ism-quote-jump,.ism-reply-count',function(e){e.stopPropagation();jumpQuoted(this.dataset.quote);});
+    $root.on('click','.ism-reply-focus',function(e){if(!e.target.closest('.ism-bubble'))closeReplyFocus();});
+    $root.on('click','.ism-reply-focus .ism-bubble.ism-photo img',function(e){e.stopPropagation();openViewer(this.closest('.ism-row').dataset.id,this);});
+    bindReplySwipe();
     // 말풍선 길게 누르기 메뉴
     $root.on('click', '.ism-ctx-bg', () => closeContext());
     $root.on('click', '.ism-vw-back', () => closeViewer());
@@ -3603,6 +3887,7 @@ function bindUI() {
         const a = this.dataset.a;
         const id = $root.find('.ism-ctx').data('id');
         closeContext();
+        if (a === 'reply') { beginInlineReply(id); return; }
         if (a === 'time') { setTimeout(() => openTimeSheet(id), 200); return; }
         if (a === 'regen') regenerateLast();
         else if (a === 'copy') { const m = threadMessages(currentThread).find(x => x.id === id); if (m) navigator.clipboard?.writeText(m.text).catch(() => {}); }
@@ -3617,6 +3902,7 @@ function bindUI() {
             if (v) applyUserGroupAction(currentThread,'rename',v);
             return;
         }
+        if (a === 'reply') { beginInlineReply(id); return; }
         if (a === 'time') { setTimeout(() => openTimeSheet(id), 260); return; }
         if (a === 'settime') {
             const v = String($root.find('.ism-time-in').val() || '').slice(0, 16);
@@ -3682,6 +3968,7 @@ function bindUI() {
   <div class="ism-sheet-box">
     <div class="ism-sheet-preview">${esc(tc.name)}</div>
     ${tc.type === 'group' ? '<button data-h="rename">그룹 이름 변경</button><button data-h="gphoto">그룹 사진 변경</button>' : ''}
+    <button data-h="wallpaper">배경</button>
     <button data-h="invite">사람 추가</button>
     <button data-h="clear" class="danger">대화 내용 전체 삭제</button>
   </div>
@@ -3692,6 +3979,7 @@ function bindUI() {
         const h = this.dataset.h;
         if (h === 'rename') { openRenameGroup(); return; }
         if (h === 'gphoto') { openGroupPhotoSheet(currentThread); return; }
+        if (h === 'wallpaper') { openWallpaperSheet(currentThread); return; }
         if (h === 'invite') {
             if (!contactById(currentThread)) return;
             $root.find('.ism-sheet').remove();
@@ -3720,6 +4008,8 @@ function bindUI() {
                 delete th.memberEvents;
                 delete th.pending; delete th.seenAt; delete th.seenId;
                 delete drafts?.[currentThread];
+                closeReplyFocus({restore:false});
+                replyDrafts.delete(currentThread);
             }
             persist(); updateInjection(); renderBadge(); rerender();
         }
@@ -3845,7 +4135,26 @@ function bindUI() {
         $ta[0].style.height = 'auto';
         $ta[0].style.height = Math.min(110, $ta[0].scrollHeight) + 'px';
         $root.find('.ism-field').toggleClass('has-text', !!$ta.val().trim());
+        syncDraftMentionMirror($ta[0]);
     };
+    const draftEl = $ta[0];
+    $ta.on('compositionstart', () => { draftEl.dataset.ismComposing = '1'; syncDraftMentionMirror(draftEl); });
+    $ta.on('compositionend', () => { delete draftEl.dataset.ismComposing; syncDraftMentionMirror(draftEl); });
+    $ta.on('scroll', () => {
+        const mirror = draftEl.closest('.ism-field')?.querySelector('.ism-draft-mirror');
+        if (mirror && !mirror.hidden) { mirror.scrollTop = draftEl.scrollTop; mirror.scrollLeft = draftEl.scrollLeft; }
+    });
+    $ta.on('select focus blur', () => syncDraftMentionMirror(draftEl));
+    document.addEventListener('selectionchange', () => {
+        if (document.activeElement === draftEl) syncDraftMentionMirror(draftEl);
+    });
+    if (typeof ResizeObserver === 'function') {
+        const draftObserver = new ResizeObserver(() => {
+            if (draftEl.isConnected) syncDraftMentionMirror(draftEl);
+            else draftObserver.disconnect();
+        });
+        draftObserver.observe(draftEl);
+    }
     const $mentionPicker = $root.find('.ism-mention-picker');
     let mentionPress = null;
     const selectMention = (id, snap) => {
@@ -3925,7 +4234,7 @@ function bindUI() {
         const id=mentionButton(e)?.dataset.mention;
         if(id)selectMention(id,$mentionPicker.data('mentionSnapshot'));
     });
-    const send = () => { mentionPress=null; $mentionPicker.hide().removeData('mentionSnapshot'); const v = $ta.val(); if (String(v || '').trim()) finishUserTyping(currentThread); else stopUserTyping(); $ta.val(''); if (currentThread) delete drafts[currentThread]; resize(); if (currentThread) sendUserText(currentThread, v); };
+    const send = () => { mentionPress=null; $mentionPicker.hide().removeData('mentionSnapshot'); const v=$ta.val(),tid=currentThread; if(!String(v||'').trim()) {stopUserTyping();return;} finishUserTyping(tid); const replyTo=replyDrafts.get(tid); if(!activeReplyFocus(tid))replyDrafts.delete(tid); $ta.val(''); if(tid)delete drafts[tid]; resize(); renderReplyComposer(tid); if(tid)sendUserText(tid,v,replyTo); };
     $ta.on('input', e => {
         const value = String($ta.val() || '');
         // 초안 본문은 기존 UI 보관용으로만 사용. 입력 감지에는 길이 변화만 전달.
@@ -4393,6 +4702,7 @@ function openContext(id, $bubble) {
   <div class="ism-ctx-menu">
     ${lastRun && !ourGenerating ? '<button data-a="regen"><span>답장 다시 받기</span>' + SVG_REFRESH + '</button>' : ''}
     ${m.img || m.pic ? '' : '<button data-a="copy"><span>복사</span><svg viewBox="0 0 24 24" width="20" height="20"><rect x="8" y="8" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button>'}
+    <button data-a="reply"><span>${isEnUI()?'Reply':'답장'}</span><svg viewBox="0 0 24 24" width="20" height="20"><path d="M9 5 3 11l6 6M3 11h10c5 0 8 3 8 8" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
     <button data-a="time"><span>시간 바꾸기</span><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
     <button data-a="del" class="danger"><span>삭제</span>${SVG_TRASH}</button>
   </div>
@@ -4448,6 +4758,7 @@ function openSheet(id) {
     <div class="ism-sheet-preview">${m.img || m.pic ? '사진' : esc(m.text)}</div>
     ${lastRun && !ourGenerating ? '<button data-a="regen">답장 다시 받기</button>' : ''}
     ${m.img || m.pic ? '' : '<button data-a="copy">복사</button>'}
+    <button data-a="reply">${isEnUI()?'Reply':'답장'}</button>
     <button data-a="time">시간 바꾸기</button>
     <button data-a="del" class="danger">삭제</button>
   </div>
@@ -4708,6 +5019,7 @@ function closePhone(e) {
     // 여는 탭이 그대로 배경을 눌러 바로 닫히는 것 방지
     if (e?.type === 'click' && Date.now() - openedAt < 600) { dlog('close ignored (just opened)'); return; }
     dlog('close phone', e?.type || 'code', e?.target?.className?.toString?.().slice(0, 40) || '');
+    closeReplyFocus();
     phoneOpen = false;
     clearUserTyping();
     resumeThread = view === 'thread' && currentThread ? currentThread : (view === 'compose' ? composeInviteTid : null);
@@ -4923,15 +5235,19 @@ function renderThread() {
     if (!tc) { $t.html('<div class="ism-empty">대화를 찾을 수 없어요.</div>'); return; }
     const isGroup = tc.type === 'group';
     const s = settings();
+    syncDraftMentionMirror($root.find('.ism-field textarea')[0]);
 
+    applyThreadWallpaper(tid);
+    renderReplyComposer(tid);
     $root.find('.ism-hav').html(avatarHtml(tc, 60));
     $root.find('.ism-name span').text(isGroup ? `${tc.name} (${groupMembers(tc).length + 1})` : tc.name);
 
     const msgs = threadMessages(tid);
+    const replyCounts=new Map();for(const m of msgs)if(m.replyTo)replyCounts.set(m.replyTo,(replyCounts.get(m.replyTo)||0)+1);
     const now = displayNow();
     let html = `<div class="ism-thread-top">${avatarHtml(tc, 76)}<div>${esc(tc.name)}</div><span>${isGroup ? groupMembers(tc).map(m => esc(m.name)).join(', ') : 'iMessage'}</span></div>`;
     let prevTime = null;
-    const memberEvents = isGroup ? store()?.threads?.[tid]?.memberEvents || [] : [];
+    const memberEvents = (store()?.threads?.[tid]?.memberEvents || []).filter(ev=>isGroup||ev.kind==='wallpaper');
     const memberNotices = new Map();
     for (const ev of memberEvents) {
         const anchor = ev.after ? msgs.findIndex(m => m.id === ev.after) : -1;
@@ -4955,6 +5271,7 @@ function renderThread() {
         const prev = msgs[i - 1];
         const startsRun = sepBefore || !prev || prev.sender !== m.sender;
         const side = m.sender === 'user' ? 'me' : 'them';
+        if(m.replyTo) html+=replyQuoteHtml(tid,m,side);
         const isEmojiOnly = !m.img && !m.pic && /^(\p{Extended_Pictographic}|️|‍|\s){1,6}$/u.test(m.text) && m.text.trim().length <= 12;
         const sender = side === 'them' ? contactById(m.sender) : null;
 
@@ -4973,6 +5290,7 @@ function renderThread() {
             html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${mentionHtml(tid,m.text).replace(/\n/g, '<br>')}` +
                 (m.tr && !isEmojiOnly ? `<div class="ism-tr">${mentionHtml(tid,m.tr)}</div>` : '') + `${tb}</div></div>`;
         }
+        html+=replyCountHtml(tid,m,replyCounts.get(m.id)||0);
         // 시간 표시: 같은 사람이 같은 분에 보낸 묶음의 마지막 말풍선 아래 한 번
         const sameMinuteNext = next && next.sender === m.sender && next.time === m.time;
         if (m.translating) {
@@ -4997,6 +5315,7 @@ function renderThread() {
     const keepTop = el ? el.scrollTop : 0;
     const sameRoom = renderedTid === tid, forced = forceBottom;
     $t.html(html);
+    renderReplyFocus(tid);
     // 다시 그리면 스크롤 위치가 맨 위로 리셋되며 튀는 것 방지: 원래 위치 복원 후 부드럽게 내림
     if (el && sameRoom) el.scrollTop = keepTop;
     renderedTid = tid;
@@ -5531,6 +5850,8 @@ jQuery(async () => {
         view = 'list';
         currentThread = null;
         summaryPending.clear();
+        closeReplyFocus({restore:false});
+        replyDrafts.clear();inlineDrafts.clear();
         setTimeout(() => { const st = store(); const n = (ctx().chat || []).length; if (st) st.detectFrom = Math.max(0, n - 2); }, 30);
         setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); $('#ism_sumbox').empty(); }, 50);
         setTimeout(() => scanNpcs(), 3000); // 처음 여는 채팅이면 바로 인물 수집
