@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.67';
+const ISM_VERSION = '3.34.68';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1202,7 +1202,9 @@ function langRules(group) {
 
 const HUMAN_RULES = [
     '- VOICE: each person texts exactly like themselves — their personality, vocabulary, humor and attitude toward the user from the character card/profile and the story decide the tone and wording (vocabulary, slang, emoji, punctuation, how warm or cold). A serious person texts properly; a chaotic one texts messy. Nobody sounds like an AI, and nobody sounds like anyone else.',
-    '- EMOJI: most bubbles have no emoji at all. At most one now and then, and only if it suits that person.',
+    '- INFORMAL TEXTING: choose expressions appropriate to the character’s actual linguistic and cultural background, age, personality, relationship, mood and situation. Korean texting may naturally include consonant-only shorthand, contractions, slang and text emoticons; English texting may naturally include abbreviations, slang, lowercase and emoji. None of these is required. Do not assume everyone in a language group texts alike.',
+    '- FREQUENCY: never overuse shorthand, slang, expressive symbols, laughter markers, or emoji. Most bubbles should contain no emoji; at most one occasionally, only when genuinely natural for that character and moment. Using none of these expressive devices, even throughout an entire conversation, is perfectly valid. Never add them merely to make a message sound casual or lively.',
+    '- VARIATION: keep the character’s recognizable voice without mechanically copying earlier messages or treating stored voice notes as a list of phrases to reuse. Use history for continuity and context, not as a script. Avoid habitual repetition of the same interjections, nicknames, jokes, abbreviations, emoji, sentence openings and phrasing; reuse only when naturally justified. Do not force novelty, either.',
     '- TEXTING STYLE: let each character\'s personality, background, texting habits, relationship, mood and current situation determine the number of bubbles, message length, sentences per bubble, and whether a sentence is split across multiple bubbles. A fragment, one sentence, or several sentences in a bubble are all natural when they fit that person. Do not use a fixed bubble count or word limit, or split messages mechanically.',
     '- Real texting: no narration/actions/*asterisks*/quotes, don\'t echo or summarize what was said, don\'t wrap up or say goodbye — leave the chat open.',
     '- FACTS: never change anything already established in the messages or the story (places, times, numbers, names, plans, who did what) — what the user said is final. Don\'t invent new specific details that aren\'t established.',
@@ -2153,7 +2155,7 @@ async function ensureVoices(tid) {
     const prompt = [
         'Story excerpt:', story, '',
         texts ? `Their texts so far:\n${texts}\n` : '',
-        'For each person below, write ONE short line (max 20 words, English) describing how they talk/text: tone, attitude, typical words or habits, punctuation/emoji use. Base it on how they actually speak in the story; if they never speak, infer from their personality and role.',
+        'For each person below, write ONE short line (max 20 words, English) describing their stable abstract voice: tone, attitude, register, sentence rhythm, directness, humor, and general expressiveness. Describe punctuation, shorthand or emoji habits only in terms of their general tendency, including rare or no use. Do not quote or list specific words, nicknames, catchphrases, abbreviations, emoji, recurring jokes or sample messages. Do not infer a fixed habit from an isolated example. Base the description on how they actually speak in the story; if they never speak, infer cautiously from personality and role.',
         ...need.map(n => `- ${n.name}${n.desc ? ': ' + n.desc : ''}`),
         'Output ONLY lines in the form "Name: voice", one per person.',
     ].filter(Boolean).join('\n');
