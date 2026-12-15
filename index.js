@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.42';
+const ISM_VERSION = '3.34.43';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3361,7 +3361,7 @@ function buildUI() {
 const drafts = {};
 function setView(v) {
     clearUserTyping();
-    $root?.find('.ism-mention-picker').hide();
+    $root?.find('.ism-mention-picker').hide().removeData('mentionSnapshot');
     view = v;
     $root.find('.ism-screen').attr('data-view', v);
     if (v === 'thread') {
@@ -3497,10 +3497,17 @@ function mentionQuery(el){
     const m=el.value.slice(0,end).match(/(?:^|[\s(,])@([^@\n]{0,40})$/u);
     return m?{query:m[1],start:end-m[1].length-1,end}:null;
 }
+function mentionReplacement(value,q,name){
+    if (!q || typeof name !== 'string' || !name || q.start < 0 || q.end > value.length || q.end <= q.start || value.slice(q.start,q.end) !== '@'+q.query) return null;
+    const insert='@'+name+' ';
+    return {value:value.slice(0,q.start)+insert+value.slice(q.end),caret:q.start+insert.length};
+}
 function renderMentionPicker(el){
     const $p=$root.find('.ism-mention-picker');
     const q=mentionQuery(el);
     const people=view==='thread'&&document.activeElement===el&&q?mentionPeople(currentThread).filter(p=>p.id!=='user'&&p.name.toLowerCase().startsWith(q.query.toLowerCase())&&q.query!==p.name+' '):[];
+    // Save the exact draft and selection while the textarea still has focus.
+    $p.data('mentionSnapshot',people.length ? {tid:currentThread,value:el.value,q} : null);
     $p.html(people.map(p=>'<button type="button" data-mention="'+esc(p.id)+'" aria-label="'+esc(p.name)+'">'+avatarHtml(p,40)+'<span>'+esc(p.name)+'</span></button>').join('')).attr('data-count',String(Math.min(people.length,3))).toggle(people.length>0);
 }
 
@@ -3830,9 +3837,69 @@ function bindUI() {
         $ta[0].style.height = Math.min(110, $ta[0].scrollHeight) + 'px';
         $root.find('.ism-field').toggleClass('has-text', !!$ta.val().trim());
     };
-    $root.on('pointerdown','.ism-mention-picker button',e=>e.preventDefault());
-    $root.on('click','.ism-mention-picker button',function(){const el=$ta[0],q=mentionQuery(el),p=mentionPeople(currentThread).find(p=>p.id===this.dataset.mention);if(q&&p){el.setRangeText('@'+p.name+' ',q.start,q.end,'end');$ta.trigger('input');el.focus();}$root.find('.ism-mention-picker').hide();});
-    const send = () => { $root.find('.ism-mention-picker').hide(); const v = $ta.val(); if (String(v || '').trim()) finishUserTyping(currentThread); else stopUserTyping(); $ta.val(''); if (currentThread) delete drafts[currentThread]; resize(); if (currentThread) sendUserText(currentThread, v); };
+    const $mentionPicker = $root.find('.ism-mention-picker');
+    let mentionPress = null;
+    const selectMention = (id, snap) => {
+        const el = $ta[0];
+        if (!phoneOpen || view !== 'thread' || !snap || snap.tid !== currentThread || snap.value !== el.value) return false;
+        const p = mentionPeople(currentThread).find(p => p.id === id && p.id !== 'user');
+        const replacement = p && mentionReplacement(el.value,snap.q,p.name);
+        if (!replacement) return false;
+        // Do not depend on selectionStart surviving a tap/blur on iOS.
+        el.value = replacement.value;
+        try { el.focus({preventScroll:true}); } catch { el.focus(); }
+        try { el.setSelectionRange(replacement.caret,replacement.caret); } catch {}
+        $ta.trigger('input');
+        $mentionPicker.hide().removeData('mentionSnapshot');
+        return true;
+    };
+    const mentionDown = (e, button) => {
+        const o=e.originalEvent || e, point=o.touches?.[0] || o;
+        if (o.button !== undefined && o.button !== 0) return;
+        const snap=$mentionPicker.data('mentionSnapshot');
+        if (!snap) return;
+        mentionPress={id:button.dataset.mention,snap,x:point.clientX,y:point.clientY,pointerId:o.pointerId,moved:false};
+        // Keep the input focused. Complete on release, not click after blur.
+        if (o.pointerType !== 'touch' && e.type !== 'touchstart') e.preventDefault();
+        e.stopPropagation();
+    };
+    const mentionMove = e => {
+        if (!mentionPress) return;
+        const o=e.originalEvent || e, point=o.touches?.[0] || o;
+        if (Math.abs(point.clientX-mentionPress.x)>10 || Math.abs(point.clientY-mentionPress.y)>10) mentionPress.moved=true;
+    };
+    const mentionUp = (e, button) => {
+        const press=mentionPress; mentionPress=null;
+        if (!press || press.moved || press.id !== button.dataset.mention) {
+            if(document.activeElement!==$ta[0]) $mentionPicker.hide();
+            return;
+        }
+        const o=e.originalEvent||e, point=o.changedTouches?.[0]||o;
+        if (Math.abs(point.clientX-press.x)>10 || Math.abs(point.clientY-press.y)>10) return;
+        e.preventDefault(); e.stopPropagation();
+        selectMention(press.id,press.snap);
+    };
+    const cancelMentionPress = () => {
+        mentionPress=null;
+        if(document.activeElement!==$ta[0]) $mentionPicker.hide();
+    };
+    if (window.PointerEvent) {
+        $root.on('pointerdown','.ism-mention-picker button',function(e){mentionDown(e,this);});
+        $mentionPicker.on('pointermove',mentionMove).on('pointercancel',cancelMentionPress);
+        $root.on('pointerup','.ism-mention-picker button',function(e){mentionUp(e,this);});
+    } else {
+        $root.on('touchstart mousedown','.ism-mention-picker button',function(e){mentionDown(e,this);});
+        $mentionPicker.on('touchmove mousemove',mentionMove).on('touchcancel',cancelMentionPress);
+        $root.on('touchend mouseup','.ism-mention-picker button',function(e){mentionUp(e,this);});
+    }
+    $root.on('click','.ism-mention-picker button',function(e){
+        e.preventDefault(); e.stopPropagation();
+        if (mentionPress?.moved) { cancelMentionPress(); return; }
+        const snap=$mentionPicker.data('mentionSnapshot');
+        mentionPress=null;
+        selectMention(this.dataset.mention,snap);
+    });
+    const send = () => { mentionPress=null; $mentionPicker.hide().removeData('mentionSnapshot'); const v = $ta.val(); if (String(v || '').trim()) finishUserTyping(currentThread); else stopUserTyping(); $ta.val(''); if (currentThread) delete drafts[currentThread]; resize(); if (currentThread) sendUserText(currentThread, v); };
     $ta.on('input', e => {
         const value = String($ta.val() || '');
         // 초안 본문은 기존 UI 보관용으로만 사용. 입력 감지에는 길이 변화만 전달.
@@ -3867,7 +3934,7 @@ function bindUI() {
     window.visualViewport?.addEventListener('resize', () => setTimeout(refreshCaret, 120));
     $root.on('pointerdown', '.ism-inputbar', (e) => dlog('tap inputbar', e.target.tagName + '.' + String(e.target.className).slice(0, 20)));
     document.addEventListener('focusin', (e) => { if (phoneOpen && !$root[0].contains(e.target)) dlog('focus went outside app', e.target.id || e.target.tagName); }, true);
-    $ta.on('blur', () => { $root.find('.ism-mention-picker').hide(); stopUserTyping(); $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
+    $ta.on('blur', () => { if (!mentionPress) $mentionPicker.hide().removeData('mentionSnapshot'); stopUserTyping(); $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
     $ta.on('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
     });
