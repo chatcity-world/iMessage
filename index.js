@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.36';
+const ISM_VERSION = '3.34.37';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -761,7 +761,7 @@ function langRules(group) {
 const HUMAN_RULES = [
     '- VOICE: each person texts exactly like themselves — their personality, vocabulary, humor and attitude toward the user from the character card/profile and the story decide the tone and wording (vocabulary, slang, emoji, punctuation, how warm or cold). A serious person texts properly; a chaotic one texts messy. Nobody sounds like an AI, and nobody sounds like anyone else.',
     '- EMOJI: most bubbles have no emoji at all. At most one now and then, and only if it suits that person.',
-    '- BUBBLES ARE SHORT: most are 2–10 words, max ~12. One thought per bubble — never two sentences in one bubble. More to say = more bubbles (a chatty person sends many short ones).',
+    '- TEXTING STYLE: let each character\'s personality, background, texting habits, relationship, mood and current situation determine the number of bubbles, message length, sentences per bubble, and whether a sentence is split across multiple bubbles. A fragment, one sentence, or several sentences in a bubble are all natural when they fit that person. Do not use a fixed bubble count or word limit, or split messages mechanically.',
     '- Real texting: no narration/actions/*asterisks*/quotes, don\'t echo or summarize what was said, don\'t wrap up or say goodbye — leave the chat open.',
     '- FACTS: never change anything already established in the messages or the story (places, times, numbers, names, plans, who did what) — what the user said is final. Don\'t invent new specific details that aren\'t established.',
 ];
@@ -908,12 +908,12 @@ function buildQuietPrompt(tid, task) {
             `Task: ${task}`, '',
             'Rules:',
             `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Not everyone replies; whoever naturally would. Everyone in the group is an equal member.`,
-            '- Real group-chat flow: people react to each other, interrupt, double-text — not a round-robin.',
+            '- Real group-chat flow: members can start topics, react to each other, interrupt, double-text and keep talking among themselves even when the user is silent or absent. No need to address the user or wait for their reply. Let the number and length of messages follow the members and the situation, not a fixed turn order.',
             '- A member may voluntarily leave if strongly justified by their personality and the conversation (not routine silence or minor annoyance). After any farewell, output one line "Name: [LEAVE: brief reason and feeling]" inside <sms>. Only the actual member may leave; no further messages from them after leaving. Do not force a departure.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now, output ONLY [NO_REPLY].'] : []),
             ...common,
             knowCheckRule(tid),
-            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Remember: every bubble 2–10 words, one thought each, nothing already said.',
+            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Do not repeat what was already said.',
             ']',
         );
     } else {
@@ -937,10 +937,11 @@ function buildQuietPrompt(tid, task) {
             `Task: ${task}`, '',
             'Rules:',
             `- Write only ${name}'s messages, one bubble per line, no name prefix.`,
+            '- PRIVATE CHAT: avoid excessive consecutive bubbles or flooding the user. Keep the exchange responsive and reciprocal, giving the user room to participate, react and shape the conversation. Let the character send as many messages as the situation genuinely calls for, including spontaneous follow-ups or longer bursts when appropriate. Do not force questions, a fixed message count, or waiting for a reply.',
             ...(job_allowsNoReply(tid) ? [`- If ${name} realistically can't look at the phone right now (asleep, in class, at practice, driving…), output ONLY [NO_REPLY]. If they read it but deliberately ignore it, output ONLY [SEEN].`] : []),
             ...common,
             knowCheckRule(tid),
-            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Remember: every bubble 2–10 words, one thought each, nothing already said.',
+            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Do not repeat what was already said.',
             ']',
         );
     }
