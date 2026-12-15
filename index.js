@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.57';
+const ISM_VERSION = '3.34.58';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1320,7 +1320,6 @@ function buildQuietPrompt(tid, task) {
         '- Never repeat what was already said or already agreed in the texts (plans, times, "see you later") — every new text says something new. If there is nothing new to say, send nothing.',
         ...langRules(tc?.type === 'group'),
         reactRule(tid, tc?.type === 'group'),
-        '- Never claim to see the user typing, editing or deleting an unsent draft, or a typing indicator. Unsent text and typing behavior are not available to characters.',
         replyRule(tid),
         wallpaperRule(tid),
         ...(picReady() ? [
@@ -2901,7 +2900,6 @@ async function maybeInitiate(reason) {
             timing,
             `Candidates:\n${list}`,
             'Pick only someone not physically with the user who has a natural reason to text (e.g. finished practice, got home, follow-up). If busy, still together, or no reason, pick NONE. Do not repeat old messages.',
-            'Never infer that the user is typing or editing unsent drafts from silence, past messages, or an open chat.',
             'Output only <pick>exact name</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n') : [
             `A question about ${userName()}'s phone in an ongoing story.`,
@@ -2910,11 +2908,10 @@ async function maybeInitiate(reason) {
             `Story time is about ${fmtForPrompt(now)}.`,
             `Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`,
             list,
-            reason === 'texting' ? `${userName()} recently sent a text; this does not mean they are typing now.` : '',
+            reason === 'texting' ? `${userName()} recently sent a text.` : '',
             reason === 'return' ? `${userName()} just picked up their phone again after a while of no texting. Time may have passed in the story since the last text — someone may text about what happened meanwhile (finished practice, got home, etc.), or nobody.` : '',
             reason === 'pfp' ? `${pfpRule()}\nWould anyone react to this by texting ${userName()} now? Pick only someone who realistically would care (close friend, crush, partner, sibling, the person who changed it showing it off). If nobody would, say NONE.` : '',
             `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone if it would be natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, keep a chat going, are bored, it has been a while). If nobody would, say NONE.`,
-            'Never infer that the user is typing or editing unsent drafts from silence, past messages, or an open chat.',
             'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n');
         // 판단 시각을 요청 전에 저장해 새로고침·복귀로 같은 호출이 반복되지 않게 함.
