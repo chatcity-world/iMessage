@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.59';
+const ISM_VERSION = '3.34.60';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -936,11 +936,11 @@ function beginInlineReply(id) { openReplyFocus(id,true); }
 function jumpQuoted(id) { openReplyFocus(id,false); }
 
 function bindReplySwipe() {
-    const el=$root.find('.ism-thread')[0];if(!el)return;let swipe=null;
-    el.addEventListener('touchstart',e=>{const t=e.touches[0],row=e.target.closest('.ism-row[data-id]');swipe=e.touches.length===1&&row?{row,x:t.clientX,y:t.clientY}:null;},{passive:true});
+    const el=$root.find('.ism-v-thread > .ism-thread')[0];if(!el)return;let swipe=null;
+    el.addEventListener('touchstart',e=>{if(captureState){swipe=null;return;}const t=e.touches[0],row=e.target.closest('.ism-row[data-id]');swipe=e.touches.length===1&&row?{row,x:t.clientX,y:t.clientY}:null;},{passive:true});
     el.addEventListener('touchmove',e=>{if(!swipe)return;const t=e.touches[0];if(!t||Math.abs(t.clientY-swipe.y)>22)swipe=null;},{passive:true});
     el.addEventListener('touchcancel',()=>swipe=null,{passive:true});
-    el.addEventListener('touchend',e=>{const s=swipe;swipe=null;const t=e.changedTouches[0];if(!s||!t)return;if(t.clientX-s.x>65&&Math.abs(t.clientY-s.y)<24){if(e.cancelable)e.preventDefault();closeContext();beginInlineReply(s.row.dataset.id);}},{passive:false});
+    el.addEventListener('touchend',e=>{const s=swipe;swipe=null;const t=e.changedTouches[0];if(captureState||!s||!t)return;if(t.clientX-s.x>65&&Math.abs(t.clientY-s.y)<24){if(e.cancelable)e.preventDefault();closeContext();beginInlineReply(s.row.dataset.id);}},{passive:false});
 }
 // Shared conversation wallpapers; no arbitrary remote URL from model output.
 const WALLPAPERS={
@@ -3789,6 +3789,7 @@ function buildUI() {
 const drafts = {};
 const replyDrafts = new Map();
 function setView(v) {
+    if(v!=='thread')closeCapture();
     if(v!=='thread')closeReplyFocus();
     $root?.find('.ism-mention-picker').hide().removeData('mentionSnapshot');
     view = v;
@@ -3808,6 +3809,7 @@ function setView(v) {
 }
 
 function openThread(tid) {
+    closeCapture();
     closeReplyFocus();
     currentThread = tid;
     markRead(tid);
@@ -3996,6 +3998,7 @@ function bindUI() {
     $root.on('click','.ism-reply-focus',function(e){if(!e.target.closest('.ism-bubble'))closeReplyFocus();});
     $root.on('click','.ism-reply-focus .ism-bubble.ism-photo img',function(e){e.stopPropagation();openViewer(this.closest('.ism-row').dataset.id,this);});
     bindReplySwipe();
+    bindCaptureUI();
     // 말풍선 길게 누르기 메뉴
     $root.on('click', '.ism-ctx-bg', () => closeContext());
     $root.on('click', '.ism-vw-back', () => closeViewer());
@@ -4077,6 +4080,7 @@ function bindUI() {
         const a = this.dataset.a;
         const id = $root.find('.ism-ctx').data('id');
         closeContext();
+        if (a === 'capture') { beginCapture(id); return; }
         if (a === 'reply') { beginInlineReply(id); return; }
         if (a === 'time') { setTimeout(() => openTimeSheet(id), 200); return; }
         if (a === 'regen') regenerateLast();
@@ -4299,16 +4303,16 @@ function bindUI() {
     $root.on('click', '.ism-dbg-close', () => $root.find('.ism-dbg').remove());
     $root.on('click', '.ism-dbg-copy', () => { navigator.clipboard?.writeText(dbg.join('\n')).then(() => window.toastr?.info?.('복사됨', 'iMessage')).catch(() => {}); });
     // 대화방 스크롤하면 헤더(프사·이름) 작게
-    $root.find('.ism-thread').on('scroll', function () {
+    $root.find('.ism-v-thread > .ism-thread').on('scroll', function () {
         $root.find('.ism-header').toggleClass('compact', this.scrollTop > 40);
         threadAtBottom = this.scrollHeight - this.scrollTop - this.clientHeight < 60;
     });
     // 맨 아래 보던 중이면, 사진이 늦게 로드되거나 화면 높이가 바뀌어도 계속 맨 아래 유지
     // (방 들어가자마자 사진·프사 로딩 때문에 살짝 위에 멈춰 있던 문제)
     const keepBottom = () => { if (view === 'thread' && (threadAtBottom || Date.now() < pinBottomUntil)) scrollBottom(false); };
-    $root.find('.ism-thread')[0]?.addEventListener('load', keepBottom, true);
-    $root.find('.ism-thread').on('touchstart wheel', () => { pinBottomUntil = 0; });
-    try { new ResizeObserver(keepBottom).observe($root.find('.ism-thread')[0]); } catch { /* ignore */ }
+    $root.find('.ism-v-thread > .ism-thread')[0]?.addEventListener('load', keepBottom, true);
+    $root.find('.ism-v-thread > .ism-thread').on('touchstart wheel', () => { pinBottomUntil = 0; });
+    try { new ResizeObserver(keepBottom).observe($root.find('.ism-v-thread > .ism-thread')[0]); } catch { /* ignore */ }
 
     // compose
     $root.on('click', '.ism-crow', function () {
@@ -4863,8 +4867,171 @@ function closeContext() {
     setTimeout(() => $c.remove(), 180);
 }
 
+/* ---------- conversation range capture: local PNG ---------- */
+let captureState=null,captureRenderChain=Promise.resolve(),captureRendererPromise=null;
+function captureRange(messages,anchor,end){
+    const a=messages.findIndex(m=>m.id===anchor),b=messages.findIndex(m=>m.id===end);
+    return a<0||b<0?[]:messages.slice(Math.min(a,b),Math.max(a,b)+1);
+}
+function captureNameText(value,names){
+    let text=String(value||'');
+    for(const name of [...new Set(names.filter(Boolean))].sort((a,b)=>b.length-a.length)){
+        // Match Korean particles/vocatives, including compound particles.
+        const suffix=/[\uAC00-\uD7A3]/.test(name)?'(?=$|[^\\p{L}\\p{N}]|(?:이랑|에게서|한테서|께서|으로부터|에게|한테|으로|아|야|이|가|은|는|을|를|의|께|와|과|랑|도|만|님|씨|로|처럼|보고|보다)(?=$|[^\\p{L}\\p{N}]))':'(?=$|[^\\p{L}\\p{N}])';
+        text=text.replace(new RegExp('(^|[^\\p{L}\\p{N}])'+reEsc(name)+suffix,'giu'),(_,prefix)=>prefix+'user');
+    }
+    return text;
+}
+function captureUserNames(){
+    const name=userName(),first=String(name).trim().split(/\s+/)[0];
+    const others=peopleContacts().map(p=>String(p.name).toLowerCase().split(/\s+/)[0]);
+    return [name,...(first!==name&&first.length>=2&&!others.includes(first.toLowerCase())?[first]:[])];
+}
+function maskCaptureName(root){
+    const names=captureUserNames(),walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+    while(walker.nextNode()){const n=walker.currentNode;if(!n.parentElement?.closest('svg,style,script'))n.nodeValue=captureNameText(n.nodeValue,names);}
+}
+function captureView(){return $root?.find('.ism-v-thread')[0];}
+function captureValid(s){return captureState===s&&s.store===store()&&s.tid===currentThread&&view==='thread';}
+function closeCapture(){
+    const s=captureState;captureState=null;
+    if(s?.url)URL.revokeObjectURL(s.url);
+    $root?.find('.ism-capture-bar,.ism-capture-panel').remove();
+    $root?.find('.ism-cap-selected,.ism-cap-anchor,.ism-cap-end').removeClass('ism-cap-selected ism-cap-anchor ism-cap-end');
+    captureView()?.classList.remove('ism-capture-selecting');
+}
+function beginCapture(id){
+    if(!currentThread||!threadMessages(currentThread).some(m=>m.id===id))return;
+    closeCapture();closeReplyFocus();closeContext();closeViewer();
+    const v=captureView();if(!v)return;
+    $root.find('.ism-field textarea')[0]?.blur();
+    captureState={tid:currentThread,store:store(),anchor:id,end:id,hideName:false,background:!!store()?.threads?.[currentThread]?.wallpaper,translation:isEnUI(),en:isEnUI(),revision:0,url:null,file:null};
+    pinBottomUntil=0;v.classList.add('ism-capture-selecting');
+    v.insertAdjacentHTML('beforeend','<div class="ism-capture-bar"><div class="ism-cap-top"><button type="button" data-cap="cancel">취소</button><b>캡처</b><button type="button" data-cap="preview">완료</button></div><div class="ism-cap-hint" role="status"></div></div>');
+    updateCaptureSelection();v.querySelector('.ism-row[data-id="'+CSS.escape(id)+'"]')?.scrollIntoView({block:'nearest'});
+}
+function updateCaptureSelection(){
+    const s=captureState,v=captureView();if(!s||!v)return;
+    if(!captureValid(s)){closeCapture();return;}
+    const range=captureRange(threadMessages(s.tid),s.anchor,s.end);if(!range.length){closeCapture();return;}
+    const ids=new Set(range.map(m=>m.id));
+    v.querySelectorAll('.ism-thread > .ism-row[data-id]').forEach(row=>{
+        row.classList.toggle('ism-cap-selected',ids.has(row.dataset.id));row.classList.toggle('ism-cap-anchor',row.dataset.id===s.anchor);row.classList.toggle('ism-cap-end',row.dataset.id===s.end);
+    });
+    const hint=v.querySelector('.ism-cap-hint');
+    if(hint)hint.textContent=s.anchor===s.end?'다른 메시지를 눌러 범위를 선택하세요 · 1개 선택됨':range.length+'개 선택됨 · 끝 메시지를 다시 선택할 수 있어요';
+}
+function bindCaptureUI(){
+    const thread=$root.find('.ism-v-thread > .ism-thread')[0];
+    thread?.addEventListener('click',e=>{
+        const s=captureState;if(!s||!captureValid(s))return;e.preventDefault();e.stopImmediatePropagation();
+        if(s.preview)return;const row=e.target.closest('.ism-row[data-id]');if(row){s.end=row.dataset.id;updateCaptureSelection();}
+    },true);
+    $root.on('click','[data-cap]',function(e){
+        e.preventDefault();e.stopPropagation();const s=captureState;if(!s||!captureValid(s))return;
+        switch(this.dataset.cap){
+            case 'cancel':closeCapture();break;
+            case 'preview':openCapturePreview(s);break;
+            case 'back':s.preview=false;s.revision++;s.file=null;if(s.url){URL.revokeObjectURL(s.url);s.url=null;}$root.find('.ism-capture-panel').remove();break;
+            case 'save':saveCapture(s);break;
+        }
+    });
+    $root.on('change','.ism-capture-panel input[data-cap-opt]',function(){
+        const s=captureState;if(!s||!captureValid(s)||!s.preview)return;
+        const key=this.dataset.capOpt;if(['hideName','background','translation'].includes(key)){s[key]=this.checked;queueCaptureRender(s);}
+    });
+}
+function openCapturePreview(s){
+    if(!captureValid(s)||s.preview||!captureRange(threadMessages(s.tid),s.anchor,s.end).length)return;
+    s.preview=true;
+    const panel=document.createElement('section');panel.className='ism-capture-panel';
+    panel.innerHTML='<div class="ism-cap-preview-head"><button type="button" data-cap="back">이전</button><b>캡처 미리보기</b><button type="button" data-cap="cancel">닫기</button></div><div class="ism-cap-preview-scroll"><div class="ism-cap-status" role="status">이미지 만드는 중…</div><img class="ism-cap-image" alt="선택한 대화 캡처" hidden></div><div class="ism-cap-options"><label>내 이름 가리기<input type="checkbox" data-cap-opt="hideName"></label><label>대화방 배경 포함<input type="checkbox" data-cap-opt="background"></label>'+(s.en?'<label>번역문 포함<input type="checkbox" data-cap-opt="translation"></label>':'')+'<button type="button" class="ism-cap-save" data-cap="save" disabled>이미지 저장 · 공유</button></div>';
+    captureView().appendChild(panel);panel.querySelectorAll('[data-cap-opt]').forEach(el=>el.checked=!!s[el.dataset.capOpt]);queueCaptureRender(s);
+}
+async function captureDataUrl(url){
+    if(!url||/^data:/i.test(url))return url;
+    const res=await fetch(url,{credentials:'same-origin'});if(!res.ok)throw Error('사진을 읽을 수 없습니다.');
+    const blob=await res.blob();return new Promise((resolve,reject)=>{const fr=new FileReader();fr.onload=()=>resolve(fr.result);fr.onerror=reject;fr.readAsDataURL(blob);});
+}
+async function prepareCaptureImages(root,wallpaper){
+    const cache=new Map(),data=src=>{if(!cache.has(src))cache.set(src,captureDataUrl(src));return cache.get(src);};
+    await Promise.all([...root.querySelectorAll('img')].map(async img=>{
+        const src=img.getAttribute('src');if(!src){img.remove();return;}
+        img.src=await data(src);if(img.decode){try{await img.decode();}catch{throw Error('사진을 불러오지 못했습니다.');}}
+        else if(!img.complete)await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;});
+        if(!img.naturalWidth)throw Error('사진을 불러오지 못했습니다.');
+    }));
+    if(wallpaper?.type==='image')return {...wallpaper,value:await data(wallpaper.value)};return wallpaper;
+}
+function captureSvg(svg,w,h,box,left,top){
+    svg.setAttribute('xmlns','http://www.w3.org/2000/svg');svg.setAttribute('width',w);svg.setAttribute('height',h);svg.setAttribute('viewBox',box);
+    for(const [k,v] of Object.entries({width:w+'px',height:h+'px',left:left+'px',top:top+'px',right:'auto',bottom:'auto'}))svg.style.setProperty(k,v,'important');
+    for(const path of svg.querySelectorAll('path')){const c=getComputedStyle(path);for(const k of ['fill','stroke','stroke-width','stroke-linecap','stroke-linejoin'])path.setAttribute(k,c.getPropertyValue(k));}
+}
+function prepareCaptureVectors(thread,wallpaper){
+    inlineReplyGeometry(thread);
+    for(const q of thread.querySelectorAll('.ism-inline-quote')){
+        const b=q.querySelector('.ism-quote-jump'),o=q.querySelector('.ism-inline-outline'),c=q.querySelector('.ism-inline-curve');
+        if(b&&o){const w=b.offsetWidth,h=b.offsetHeight;captureSvg(o,w+12,h+4,'-6 -2 '+(w+12)+' '+(h+4),-7,-3);}
+        if(c){let bottom=1;for(const p of c.querySelectorAll('path[d]')){try{const r=p.getBBox();bottom=Math.max(bottom,Math.ceil(r.y+r.height+4));}catch{}}const w=q.offsetWidth;captureSvg(c,w,bottom,'0 0 '+w+' '+bottom,0,0);}
+    }
+    // html2canvas does not support CSS clip-path; use the existing wallpaper-tail path as SVG.
+    if(wallpaper)for(const b of thread.querySelectorAll('.ism-bubble.tail:not(.emoji):not(.ism-photo)')){
+        const me=b.closest('.ism-row').classList.contains('me'),svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+        svg.setAttribute('class','ism-cap-tail');svg.setAttribute('width','14');svg.setAttribute('height','16');svg.setAttribute('viewBox','0 0 14 16');
+        svg.style.setProperty('position','absolute','important');svg.style.setProperty('bottom','0','important');svg.style.setProperty(me?'right':'left','-7px','important');
+        const p=document.createElementNS(svg.namespaceURI,'path');p.setAttribute('d','M 0 0 H 7 C 7 8 10 13 14 16 C 7 16 3 13 0 11 Z');p.setAttribute('fill',getComputedStyle(b).backgroundColor);
+        if(!me)p.setAttribute('transform','translate(14 0) scale(-1 1)');svg.append(p);b.prepend(svg);
+    }
+}
+function captureScale(w,h){return Math.min(2,16000/w,16000/h,Math.sqrt(12000000/(w*h)));}
+async function createCapturePng(s,opts){
+    const range=captureRange(threadMessages(s.tid),s.anchor,s.end);if(!range.length)throw Error('선택한 메시지를 찾을 수 없습니다.');
+    const width=Math.max(240,Math.round(captureView()?.querySelector(':scope > .ism-thread')?.clientWidth||360));
+    const stage=document.createElement('div');stage.className='ism-capture-stage';stage.style.width=width+'px';
+    const content=document.createElement('div');content.className='ism-thread';content.innerHTML=threadContentHtml(s.tid,range,true);
+    if(opts.hideName)maskCaptureName(content);
+    if(s.en&&!opts.translation)content.querySelectorAll('.ism-tr').forEach(x=>x.remove());
+    content.querySelectorAll('.ism-translating').forEach(x=>x.remove());content.querySelectorAll('.translating').forEach(x=>x.classList.remove('translating'));
+    stage.append(content);$root[0].append(stage);
+    try{
+        const wallpaper=opts.background?store()?.threads?.[s.tid]?.wallpaper:null,p=await prepareCaptureImages(content,wallpaper);
+        if(!captureValid(s)||!s.preview)throw Error('캡처가 취소되었습니다.');
+        if(p){stage.classList.add('ism-wallpaper-on');paintWallpaper(stage,p);}
+        if(document.fonts?.ready)await document.fonts.ready;prepareCaptureVectors(content,p);
+        const w=Math.ceil(stage.offsetWidth),h=Math.ceil(stage.offsetHeight);if(!w||!h)throw Error('캡처 크기를 확인할 수 없습니다.');
+        const scale=captureScale(w,h);if(scale<0.25)throw Error('선택 범위가 너무 깁니다. 나누어 캡처해 주세요.');
+        if(!captureRendererPromise)captureRendererPromise=import(new URL('./vendor/html2canvas.esm.js',import.meta.url).href).then(m=>m.default).catch(e=>{captureRendererPromise=null;throw e;});
+        const render=await captureRendererPromise;
+        const canvas=await render(stage,{scale,backgroundColor:null,logging:false,useCORS:true,allowTaint:false,imageTimeout:15000,removeContainer:true,width:w,height:h});
+        if(!canvas.width||!canvas.height)throw Error('이미지 생성에 실패했습니다.');
+        return await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('PNG를 저장할 수 없습니다.')),'image/png'));
+    }finally{stage.remove();}
+}
+function queueCaptureRender(s){
+    const revision=++s.revision,opts={hideName:s.hideName,background:s.background,translation:s.translation};
+    s.file=null;if(s.url){URL.revokeObjectURL(s.url);s.url=null;}
+    const panel=captureView()?.querySelector('.ism-capture-panel');if(!panel)return;
+    const img=panel.querySelector('.ism-cap-image'),status=panel.querySelector('.ism-cap-status'),save=panel.querySelector('.ism-cap-save');
+    img.hidden=true;img.removeAttribute('src');status.hidden=false;status.textContent='이미지 만드는 중…';save.disabled=true;
+    const valid=()=>captureValid(s)&&s.preview&&s.revision===revision&&panel.isConnected;
+    captureRenderChain=captureRenderChain.catch(()=>{}).then(async()=>{
+        if(!valid())return;
+        try{
+            const blob=await createCapturePng(s,opts);if(!valid())return;
+            s.file=new File([blob],'imessage_'+Date.now()+'.png',{type:'image/png'});s.url=URL.createObjectURL(blob);
+            img.src=s.url;img.hidden=false;status.hidden=true;save.disabled=false;
+        }catch(e){if(valid()){status.textContent='캡처 실패: '+String(e?.message||e);dlog('capture error',String(e?.message||e));}}
+    });
+}
+function saveCapture(s){
+    if(!captureValid(s)||!s.file)return;const file=s.file;
+    const download=()=>{const url=URL.createObjectURL(file),a=document.createElement('a');a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),4000);};
+    if(navigator.canShare?.({files:[file]})&&navigator.share){navigator.share({files:[file]}).catch(e=>{if(e?.name!=='AbortError')download();});return;}download();
+}
+
 function openContext(id, $bubble) {
-    if (!id || !currentThread) return;
+    if (captureState || !id || !currentThread) return;
     const msgs = threadMessages(currentThread);
     const idx = msgs.findIndex(m => m.id === id);
     const m = msgs[idx];
@@ -4888,6 +5055,7 @@ function openContext(id, $bubble) {
     ${lastRun && !ourGenerating ? '<button data-a="regen"><span>답장 다시 받기</span>' + SVG_REFRESH + '</button>' : ''}
     ${m.img || m.pic ? '' : '<button data-a="copy"><span>복사</span><svg viewBox="0 0 24 24" width="20" height="20"><rect x="8" y="8" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button>'}
     <button data-a="reply"><span>${isEnUI()?'Reply':'답장'}</span><svg viewBox="0 0 24 24" width="20" height="20"><path d="M9 5 3 11l6 6M3 11h10c5 0 8 3 8 8" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <button data-a="capture"><span>${isEnUI()?'Capture':'캡처'}</span><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3"/><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
     <button data-a="time"><span>시간 바꾸기</span><svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 7.5V12l3 2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></button>
     <button data-a="del" class="danger"><span>삭제</span>${SVG_TRASH}</button>
   </div>
@@ -5204,6 +5372,7 @@ function closePhone(e) {
     // 여는 탭이 그대로 배경을 눌러 바로 닫히는 것 방지
     if (e?.type === 'click' && Date.now() - openedAt < 600) { dlog('close ignored (just opened)'); return; }
     dlog('close phone', e?.type || 'code', e?.target?.className?.toString?.().slice(0, 40) || '');
+    closeCapture();
     closeReplyFocus();
     phoneOpen = false;
     resumeThread = view === 'thread' && currentThread ? currentThread : (view === 'compose' ? composeInviteTid : null);
@@ -5217,14 +5386,14 @@ function closePhone(e) {
 }
 
 function scrollBottom(smooth = true) {
-    const el = $root?.find('.ism-thread')[0];
+    const el = $root?.find('.ism-v-thread > .ism-thread')[0];
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
 }
 
 let renderedTid = null;
 let forceBottom = false;
 function nearBottom() {
-    const el = $root?.find('.ism-thread')[0];
+    const el = $root?.find('.ism-v-thread > .ism-thread')[0];
     return !el || el.scrollHeight - el.scrollTop - el.clientHeight < 120;
 }
 
@@ -5234,7 +5403,7 @@ function setTyping(tid, on, stick) {
     $root.find('.ism-typing-row').remove();
     if (on && view === 'thread' && currentThread === tid) {
         const follow = stick ?? nearBottom();
-        $root.find('.ism-thread').append(`<div class="ism-row them ism-typing-row"><div class="ism-bubble tail ism-typing"><i></i><i></i><i></i></div></div>`);
+        $root.find('.ism-v-thread > .ism-thread').append(`<div class="ism-row them ism-typing-row"><div class="ism-bubble tail ism-typing"><i></i><i></i><i></i></div></div>`);
         if (follow) scrollBottom();
     }
     if (view === 'list') renderList();
@@ -5412,37 +5581,27 @@ function renderCompose() {
     );
 }
 
-function renderThread() {
-    const tid = currentThread;
-    const tc = contactById(tid);
-    const $t = $root.find('.ism-thread');
-    if (!tc) { $t.html('<div class="ism-empty">대화를 찾을 수 없어요.</div>'); return; }
-    const isGroup = tc.type === 'group';
-    const s = settings();
-    syncDraftMentionMirror($root.find('.ism-field textarea')[0]);
-
-    applyThreadWallpaper(tid);
-    renderReplyComposer(tid);
-    $root.find('.ism-hav').html(avatarHtml(tc, 60));
-    $root.find('.ism-name span').text(isGroup ? `${tc.name} (${groupMembers(tc).length + 1})` : tc.name);
-
-    const msgs = threadMessages(tid);
-    const replyCounts=new Map();for(const m of msgs)if(m.replyTo)replyCounts.set(m.replyTo,(replyCounts.get(m.replyTo)||0)+1);
+function threadContentHtml(tid,msgs,capture=false) {
+    const tc=contactById(tid),isGroup=tc?.type==='group';
+    const allMsgs=capture?threadMessages(tid):msgs;
+    const startOffset=capture?allMsgs.findIndex(m=>m.id===msgs[0]?.id):0;
+    const replyCounts=new Map();for(const m of allMsgs)if(m.replyTo)replyCounts.set(m.replyTo,(replyCounts.get(m.replyTo)||0)+1);
     const now = displayNow();
-    let html = `<div class="ism-thread-top">${avatarHtml(tc, 76)}<div>${esc(tc.name)}</div><span>${isGroup ? groupMembers(tc).map(m => esc(m.name)).join(', ') : 'iMessage'}</span></div>`;
+    let html = capture?'':`<div class="ism-thread-top">${avatarHtml(tc, 76)}<div>${esc(tc.name)}</div><span>${isGroup ? groupMembers(tc).map(m => esc(m.name)).join(', ') : 'iMessage'}</span></div>`;
     let prevTime = null;
     const memberEvents = (store()?.threads?.[tid]?.memberEvents || []).filter(ev=>isGroup||ev.kind==='wallpaper');
     const memberNotices = new Map();
     for (const ev of memberEvents) {
-        const anchor = ev.after ? msgs.findIndex(m => m.id === ev.after) : -1;
-        const pos = anchor >= 0 ? anchor + 1 : Math.min(msgs.length, Math.max(0, ev.index || 0));
+        const anchor = ev.after ? allMsgs.findIndex(m => m.id === ev.after) : -1;
+        const pos = (anchor >= 0 ? anchor + 1 : Math.min(allMsgs.length, Math.max(0, ev.index || 0)))-startOffset;
+        if(capture&&(pos<=0||pos>=msgs.length))continue;
         const notice = groupEventText(ev,true);
         if (notice) memberNotices.set(pos, (memberNotices.get(pos) || '') + `<div class="ism-member-notice">${esc(notice)}</div>`);
     }
 
     let lastUserIdx = -1;
-    msgs.forEach((m, i) => { if (m.sender === 'user') lastUserIdx = i; });
-    const repliedAfter = lastUserIdx >= 0 && msgs.slice(lastUserIdx + 1).some(m => m.sender !== 'user');
+    allMsgs.forEach((m, i) => { if (m.sender === 'user') lastUserIdx = i; });
+    const repliedAfter = lastUserIdx >= 0 && allMsgs.slice(lastUserIdx + 1).some(m => m.sender !== 'user');
 
     msgs.forEach((m, i) => {
         if (memberNotices.has(i)) html += memberNotices.get(i);
@@ -5477,10 +5636,10 @@ function renderThread() {
         let metaHtml='';
         // 시간 표시: 같은 사람이 같은 분에 보낸 묶음의 마지막 말풍선 아래 한 번
         const sameMinuteNext = next && next.sender === m.sender && next.time === m.time;
-        if (m.translating) {
+        if (m.translating && !capture) {
             metaHtml += '<div class="ism-msgtime me ism-translating"><i class="ism-spin"></i>번역 중…</div>';
-        } else if (i === lastUserIdx) {
-            const nextOther = msgs.slice(lastUserIdx + 1).find(x => x.sender !== 'user');
+        } else if (i+startOffset === lastUserIdx) {
+            const nextOther = allMsgs.slice(lastUserIdx + 1).find(x => x.sender !== 'user');
             const rt = nextOther ? fromStamp(nextOther.time) : null;
             const tth = store()?.threads?.[tid];
             const seen = tth?.seenAt && tth.seenId === m.id ? fromStamp(tth.seenAt) : null;
@@ -5494,6 +5653,24 @@ function renderThread() {
         prevTime = d;
     });
     if (memberNotices.has(msgs.length)) html += memberNotices.get(msgs.length);
+    return html;
+}
+
+function renderThread() {
+    const tid = currentThread;
+    const tc = contactById(tid);
+    const $t = $root.find('.ism-v-thread > .ism-thread');
+    if (!tc) { $t.html('<div class="ism-empty">대화를 찾을 수 없어요.</div>'); return; }
+    const isGroup = tc.type === 'group';
+    const s = settings();
+    syncDraftMentionMirror($root.find('.ism-field textarea')[0]);
+
+    applyThreadWallpaper(tid);
+    renderReplyComposer(tid);
+    $root.find('.ism-hav').html(avatarHtml(tc, 60));
+    $root.find('.ism-name span').text(isGroup ? `${tc.name} (${groupMembers(tc).length + 1})` : tc.name);
+
+    const html=threadContentHtml(tid,threadMessages(tid));
     // 맨 아래 보고 있을 때만 새 문자 따라 내려감. 위로 올려 읽는 중이면 그 자리 유지
     const el = $t[0];
     const stick = forceBottom || renderedTid !== tid || !el || (el.scrollHeight - el.scrollTop - el.clientHeight < 120);
@@ -5502,6 +5679,7 @@ function renderThread() {
     $t.html(html);
     observeInlineReplies(el);
     renderReplyFocus(tid);
+    if(captureState?.tid===tid)updateCaptureSelection();
     // 다시 그리면 스크롤 위치가 맨 위로 리셋되며 튀는 것 방지: 원래 위치 복원 후 부드럽게 내림
     if (el && sameRoom) el.scrollTop = keepTop;
     renderedTid = tid;
@@ -6096,7 +6274,7 @@ jQuery(async () => {
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
         if (document.visibilityState === 'visible') initIdleClock();
     });
-    $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) closePhone(); });
+    $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) { if(captureState){closeCapture();return;}closePhone(); } });
     $(window).on('resize', () => { applyLauncher(); applyLook(); updateViewport(); });
     // 메인 입력창 크기가 바뀌면(여러 줄 입력 등) 아이콘도 따라 움직임
     try {
