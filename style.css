@@ -2023,7 +2023,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-gphoto-shared>div{display:flex;overflow-x:auto;gap:6px;padding:5px}
 #ism-root .ism-gphoto-shared button{width:52px;min-width:52px;height:52px;padding:0!important;border:0!important;overflow:hidden;border-radius:10px}
 #ism-root .ism-gphoto-shared img{width:100%;height:100%;object-fit:cover}
-#ism-root .ism-mention{font-weight:650;color:var(--ism-blue)}
+#ism-root .ism-mention{font-weight:600;color:var(--ism-blue)}
 #ism-root .ism-bubble .ism-mention{font-family:inherit;font-size:inherit;line-height:inherit;letter-spacing:inherit;font-weight:600!important}
 #ism-root .ism-row.me .ism-mention{color:inherit;text-decoration:underline;text-underline-offset:2px}
 /* Native-style contact suggestion popover; bounded grid, vertical overflow only. */
@@ -2197,12 +2197,11 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-cap-preview-scroll{flex:1 1 0;min-height:0;overflow:auto;background:#f2f2f7;padding:10px 14px;box-sizing:border-box;overscroll-behavior:contain;text-align:left}
 #ism-root .ism-capture-paper{display:block;box-sizing:border-box;width:100%;max-width:360px;margin:0 auto;background-color:var(--ism-bg);color:var(--ism-text);border-radius:10px;overflow:hidden;text-align:left;font-family:var(--ism-font);pointer-events:none}
 #ism-root#ism-root .ism-capture-paper>.ism-thread{display:block!important;position:relative!important;flex:none!important;inset:auto!important;width:100%!important;height:auto!important;max-height:none!important;min-height:0!important;box-sizing:border-box!important;padding:12px 14px 16px!important;margin:0!important;overflow:visible!important;background:transparent!important;font:400 14px/19px var(--ism-font)!important;letter-spacing:normal!important}
-#ism-root#ism-root .ism-capture-paper .ism-thread *{font-weight:400!important}
+#ism-root#ism-root .ism-capture-paper .ism-thread *:not(.ism-mention){font-weight:400!important}
 /* Do not add white outlines to tapbacks in capture preview or PNG. */
 #ism-root .ism-capture-paper .ism-tb,#ism-root .ism-capture-paper .ism-tb i{box-shadow:none!important}
 #ism-root#ism-root .ism-capture-paper .ism-bubble:not(.emoji):not(.ism-photo){font:400 14px/19px var(--ism-font)!important;box-sizing:border-box;max-width:78%;padding:7px 10px}
 #ism-root#ism-root .ism-capture-paper .ism-tr{font:400 11px/15px var(--ism-font)!important;margin-top:5px!important}
-#ism-root#ism-root .ism-capture-paper .ism-bubble .ism-mention{font-weight:400!important}
 #ism-root#ism-root .ism-capture-paper .ism-sender{font:400 11.5px/15px var(--ism-font)!important}
 #ism-root#ism-root .ism-capture-paper .ism-sender>img{width:30px;height:30px}
 #ism-root#ism-root .ism-capture-paper .ism-sender+.ism-row{margin-top:0!important}
