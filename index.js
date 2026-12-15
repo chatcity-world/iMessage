@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.82';
+const ISM_VERSION = '3.34.83';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -3706,21 +3706,49 @@ function npcKnown(name) {
 }
 
 /** 메인 채팅에 등장하는 이름 있는 인물을 NPC로 자동 등록 */
+// Persist the last scanned index plus a small tail of fingerprints for swipes/edits.
+function npcScanFingerprint(m) {
+    return hash(JSON.stringify([!!m?.is_user,!!m?.is_system,m?.name||'',m?.send_date||'',m?.swipe_id??null,m?.mes||'']));
+}
+function npcScanTail(chat, end=chat.length) {
+    const from=Math.max(0,end-NPC_SCAN_EVERY);
+    return chat.slice(from,end).map((m,i)=>[from+i,npcScanFingerprint(m)]);
+}
+function npcScanPlan(st,chat) {
+    const first=st.npcScanAt===undefined;
+    const cursor=first?Math.max(0,chat.length-40):Math.min(chat.length,Math.max(0,Number(st.npcScanAt)||0));
+    const changed=first?[]:(Array.isArray(st.npcScanTail)?st.npcScanTail:[]).filter(([i,key])=>i<cursor&&npcScanFingerprint(chat[i])!==key).map(([i])=>i);
+    const indices=[...new Set([...changed,...Array.from({length:chat.length-cursor},(_,i)=>cursor+i)])].sort((a,b)=>a-b);
+    return {first,cursor,changed,indices,tail:npcScanTail(chat),end:chat.length};
+}
+function npcScanDue(plan,force) {
+    return plan.indices.length>0&&(plan.first||force||plan.changed.length>0||plan.end-plan.cursor>=NPC_SCAN_EVERY);
+}
+
 async function scanNpcs({ force = false } = {}) {
     if (npcScanning || !available() || apiPaused()) return;
     const st = store();
     const chat = ctx().chat || [];
     if (!st || !chat.length) return;
-    if (st.npcScanAt === chat.length) return;
-    if (!force && st.npcScanAt !== undefined && chat.length - st.npcScanAt < NPC_SCAN_EVERY) return;
+    const initial=npcScanPlan(st,chat);
+    if (!npcScanDue(initial,force)) {
+        // Migrate an existing cursor without re-reading old messages; handle deletions too.
+        if(!initial.first&&!initial.indices.length){st.npcScanAt=initial.end;st.npcScanTail=initial.tail;}
+        else if(!initial.first&&!Array.isArray(st.npcScanTail))st.npcScanTail=npcScanTail(chat,initial.cursor);
+        return;
+    }
     npcScanning = true;
     try {
         await waitMainIdle();
         let n = 0;
         while ((ourGenerating || queue.length || summarizing) && n++ < 240) await sleep(500);
-        const firstScan = st.npcScanAt === undefined;
-        const recent = chat.slice(firstScan ? -40 : -20).filter(m => !m.is_system && m.mes)
-            .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).slice(0, 1500)}`).join('\n\n');
+        if(store()!==st||(ctx().chat||[])!==chat||mainBusy())return;
+        const plan=npcScanPlan(st,chat);
+        if(!npcScanDue(plan,force))return;
+        const selected=plan.indices.map(i=>chat[i]).filter(m=>m&&!m.is_system&&m.mes);
+        if(!selected.length){st.npcScanAt=plan.end;st.npcScanTail=plan.tail;return;}
+        const recent=selected.map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).slice(0, 1500)}`).join('\n\n');
+        dlog('NPC scan window',{first:plan.first,from:plan.cursor,to:plan.end,changed:plan.changed.length,messages:selected.length});
         const noProfile = settings().npcs.filter(x => x.name && !x.desc && (x.scope === 'global' || x.scope === scopeKey())).map(x => x.name);
         const known = [userName(), ...charContacts().map(c => c.name), ...npcContacts().map(c => c.name).filter(x => !noProfile.includes(x))];
         const prompt = [
@@ -3736,9 +3764,11 @@ async function scanNpcs({ force = false } = {}) {
         let raw = '';
         try { raw = String(await callRaw(prompt,{type:"NPC 감지"}) || ''); } catch (e) { noteApiError(e); return; }
         if (!raw.trim()) { noteApiError('empty response'); return; }
-        if (store() !== st) return; // 채팅이 바뀜
-        st.npcScanAt = chat.length;
+        if (store() !== st || (ctx().chat||[])!==chat) return; // 채팅이 바뀜
         raw = raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        const m = [...raw.matchAll(/<npcs>([\s\S]*?)<\/npcs>/gi)].pop()?.[1] ?? raw.replace(/<aliases>[\s\S]*?<\/aliases>/gi, '').match(/\[[\s\S]*\]/)?.[0];
+        let list;
+        try { list = JSON.parse(String(m||'').trim().replace(/^```(json)?|```$/g, '')); if(!Array.isArray(list))throw new Error('not an array'); } catch { dlog('NPC scan invalid response; keep cursor');return; }
         // 다른 표기(별칭) 저장
         try {
             const am = [...raw.matchAll(/<aliases>([\s\S]*?)<\/aliases>/gi)].pop()?.[1];
@@ -3754,9 +3784,6 @@ async function scanNpcs({ force = false } = {}) {
                 save();
             }
         } catch { /* ignore */ }
-        const m = [...raw.matchAll(/<npcs>([\s\S]*?)<\/npcs>/gi)].pop()?.[1] ?? raw.replace(/<aliases>[\s\S]*?<\/aliases>/gi, '').match(/\[[\s\S]*\]/)?.[0] ?? '[]';
-        let list = [];
-        try { list = JSON.parse(m.trim().replace(/^```(json)?|```$/g, '')); } catch { list = []; }
         const s = settings();
         const added = [];
         for (const item of Array.isArray(list) ? list : []) {
@@ -3767,6 +3794,9 @@ async function scanNpcs({ force = false } = {}) {
             s.npcs.push({ id: uid(), name, desc: String(item?.desc || '').trim().slice(0, 300), image: '', scope: scopeKey() || 'global', scopeName: scopeLabel(), auto: true });
             added.push(name);
         }
+        // Commit only the snapshot actually scanned, not messages arriving during the API call.
+        st.npcScanAt=plan.end;
+        st.npcScanTail=plan.tail;
         await persist();
         if (added.length) {
             save();
@@ -6715,7 +6745,8 @@ jQuery(async () => {
     if (T.GENERATION_STOPPED) ev.on(T.GENERATION_STOPPED, () => { mainGenerating = false; });
     ev.on(T.MESSAGE_RECEIVED, () => { if (!ourGenerating) noteMainActivity(); scheduleDetect(); });
     if (T.CHARACTER_MESSAGE_RENDERED) ev.on(T.CHARACTER_MESSAGE_RENDERED, scheduleDetect);
-    if (T.MESSAGE_SWIPED) ev.on(T.MESSAGE_SWIPED, () => setTimeout(scheduleDetect, 500));
+    if (T.MESSAGE_SWIPED) ev.on(T.MESSAGE_SWIPED, () => {setTimeout(scheduleDetect,500);setTimeout(()=>scanNpcs(),1500);});
+    if (T.MESSAGE_EDITED) ev.on(T.MESSAGE_EDITED, () => setTimeout(()=>scanNpcs(),1500));
     ev.on(T.MESSAGE_SENT, () => { noteMainActivity(); if (settings().detectUserMessages) scheduleDetect(); });
     if (T.GROUP_UPDATED) ev.on(T.GROUP_UPDATED, () => rerender());
 
