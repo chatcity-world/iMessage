@@ -2023,7 +2023,7 @@ async function generatePic(tid, id) {
             try { refs = await picRefs(tid, m.sender, m.pic); } catch { /* ignore */ }
             dlog('pic refs', refs.map(r => r.name).join(', ') || 'none');
             try {
-                p = await picViaPlugin(balancedPrompt, refs);
+                p = await picViaPlugin(balancedPrompt + '\n\nNo noise.', refs);
                 dlog('pic codex success');
             } catch (e) {
                 errors.push('Codex: ' + String(e?.message || e));
