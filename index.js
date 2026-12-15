@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.52';
+const ISM_VERSION = '3.34.53';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -774,14 +774,17 @@ function replyCountHtml(tid,m,n,metaHtml='') {
 }
 function replyQuoteHtml(tid,m,side) {
     const q=quotedMessage(tid,m.replyTo);
-    // Preview always lives opposite the person replying, regardless of the quoted author.
-    const quoteSide=side==='me'?'left':'right';
     const grp=contactById(tid)?.type==='group'?' grp':'';
+    const characterSource=!!(grp&&q&&q.sender&&q.sender!=='user');
+    const sameThread=characterSource&&side==='them';
+    const quoteSide=side==='me'||sameThread?'left':'right';
     const body=q?(q.img||q.pic?(isEnUI()?'Photo':'사진'):String(q.text||'')):(isEnUI()?'Message unavailable':'메시지를 사용할 수 없음');
     const name=q&&grp?(q.sender==='user'?userName():threadName(q.sender)):'';
     const outline='<svg class="ism-inline-outline" aria-hidden="true" focusable="false"><path/></svg>';
-    const curve='<svg class="ism-inline-curve" aria-hidden="true" focusable="false"><path/></svg>';
-    return `<div class="ism-inline-quote quote-${quoteSide} to-${side}${grp}">${curve}<button type="button" class="ism-quote-jump" data-quote="${esc(m.replyTo)}" ${q?'':'disabled'}>${outline}${q?.img?`<img src="${esc(q.img)}" alt="${isEnUI()?'Photo':'사진'}">`:''}<span>${name?`<small>${esc(name)}</small>`:''}<span class="ism-inline-original">${esc(body)}</span></span></button></div>`;
+    const curve='<svg class="ism-inline-curve" aria-hidden="true" focusable="false"><path/><path/></svg>';
+    const sourceAvatar=characterSource?contactById(q.sender)?.avatar:'';
+    const avatar=characterSource?`<span class="ism-inline-avatar" aria-hidden="true">${sourceAvatar?`<img src="${esc(sourceAvatar)}" alt="">`:`<span>${esc((name||'?').slice(0,1))}</span>`}</span>`:'';
+    return `<div class="ism-inline-quote quote-${quoteSide} to-${side}${grp}${characterSource?' with-avatar':''}${sameThread?' same-thread':''}">${curve}${avatar}<button type="button" class="ism-quote-jump" data-quote="${esc(m.replyTo)}" ${q?'':'disabled'}>${outline}${q?.img?`<img src="${esc(q.img)}" alt="${isEnUI()?'Photo':'사진'}">`:''}<span>${name?`<small>${esc(name)}</small>`:''}<span class="ism-inline-original">${esc(body)}</span></span></button></div>`;
 }
 // Measure each quote and its own first reply bubble, not the sender header or message run.
 let inlineReplyObserver=null, inlineReplyFrame=0;
@@ -790,9 +793,10 @@ function inlineReplyGeometry(thread) {
     for(const quote of thread.querySelectorAll('.ism-inline-quote')){
         const button=quote.querySelector('.ism-quote-jump');
         const outline=quote.querySelector('.ism-inline-outline path');
-        const curve=quote.querySelector('.ism-inline-curve path');
+        const [curve,lowerCurve]=quote.querySelectorAll('.ism-inline-curve path');
         let row=quote.nextElementSibling;
-        if(row?.classList.contains('ism-sender'))row=row.nextElementSibling;
+        const sender=row?.classList.contains('ism-sender')?row:null;
+        if(sender)row=sender.nextElementSibling;
         const bubble=row?.classList.contains('ism-row')?row.querySelector('.ism-bubble'):null;
         if(!button||!outline||!curve||!bubble)continue;
         const w=button.offsetWidth,h=button.offsetHeight;
@@ -807,14 +811,35 @@ function inlineReplyGeometry(thread) {
         const onRight=quote.classList.contains('quote-right');
         if(onRight)outline.setAttribute('transform',`translate(${w} 0) scale(-1 1)`);else outline.removeAttribute('transform');
         const y0=(br.bottom-qr.top)/sy+5,y1=(tr.top+tr.height/2-qr.top)/sy;
+        lowerCurve?.removeAttribute('d');
+        const sourceAvatar=quote.querySelector('.ism-inline-avatar')?.getBoundingClientRect();
+        const replyAvatar=sender?.querySelector('img')?.getBoundingClientRect();
+        // Group character-to-character replies share the avatar gutter:
+        // small source avatar, loop, gap around full-size sender avatar, then rounded hook.
+        if(quote.classList.contains('same-thread')&&sourceAvatar&&replyAvatar&&lowerCurve){
+            const x=(replyAvatar.left+replyAvatar.width/2-qr.left)/sx;
+            const start=(sourceAvatar.bottom-qr.top)/sy+5;
+            const stop=(replyAvatar.top-qr.top)/sy-5;
+            const resume=(replyAvatar.bottom-qr.top)/sy+5;
+            const end=targetLeft-6;
+            if(stop>start){
+                const loop=Math.max(start+9,Math.min(start+19,stop-12));
+                const loopWidth=Math.min(13,Math.max(4,left-x-6));
+                if(stop-start>=24)curve.setAttribute('d',`M ${x} ${start} V ${loop} C ${x} ${loop+10} ${x+loopWidth} ${loop+10} ${x+loopWidth} ${loop+2} C ${x+loopWidth} ${loop-5} ${x} ${loop-5} ${x} ${loop+5} V ${stop}`);
+                else curve.setAttribute('d',`M ${x} ${start} V ${stop}`);
+            }else curve.removeAttribute('d');
+            if(y1>resume&&end>x){
+                const bend=Math.min(10,y1-resume,end-x);
+                lowerCurve.setAttribute('d',`M ${x} ${resume} V ${y1-bend} Q ${x} ${y1} ${x+bend} ${y1} H ${end}`);
+            }
+            continue;
+        }
         if(y1<=y0){curve.removeAttribute('d');continue;}
-        // The quote side controls the tail, the hook origin and its direction.
-        // My reply: left quote + right-facing hook. Character reply: right quote + left-facing hook.
         const dir=onRight?-1:1;
         const edge=onRight?targetRight:targetLeft;
         const gap=5;
         const limit=edge-dir*gap;
-        let x=onRight?right-7:left+7;
+        let x=sourceAvatar?(sourceAvatar.left+sourceAvatar.width/2-qr.left)/sx:onRight?right-7:left+7;
         x=dir===1?Math.min(x,limit-2):Math.max(x,limit+2);
         const run=Math.max(0,Math.min(23,dir*(limit-x)));
         const bend=Math.min(12,run,(y1-y0)/2);
@@ -832,7 +857,7 @@ function observeInlineReplies(thread){
     if(typeof ResizeObserver==='function'){
         inlineReplyObserver=new ResizeObserver(schedule);
         inlineReplyObserver.observe(thread);
-        for(const el of thread.querySelectorAll('.ism-inline-quote .ism-quote-jump, .ism-row .ism-bubble, .ism-sender'))inlineReplyObserver.observe(el);
+        for(const el of thread.querySelectorAll('.ism-inline-quote .ism-quote-jump, .ism-inline-quote .ism-inline-avatar, .ism-row .ism-bubble, .ism-sender'))inlineReplyObserver.observe(el);
     }
 }
 function replyFocusKey(tid,id){return JSON.stringify([tid,id]);}
@@ -5354,7 +5379,7 @@ function renderThread() {
         const isEmojiOnly = !m.img && !m.pic && /^(\p{Extended_Pictographic}|️|‍|\s){1,6}$/u.test(m.text) && m.text.trim().length <= 12;
         const sender = side === 'them' ? contactById(m.sender) : null;
 
-        if (isGroup && side === 'them' && startsRun) html += `<div class="ism-sender"><img src="${esc(sender?.avatar || '')}"><span>${esc(sender?.name || '?')}</span></div>`;
+        if (isGroup && side === 'them' && (startsRun || m.replyTo)) html += `<div class="ism-sender"><img src="${esc(sender?.avatar || '')}"><span>${esc(sender?.name || '?')}</span></div>`;
         const tb = reactionsHtml(m);
         html += `<div class="ism-row ${side}${breaksAfter ? ' gap' : ''}${isGroup ? ' grp' : ''}${m.translating ? ' translating' : ''}${tb ? ' has-tb' : ''}" data-id="${esc(m.id)}" title="${esc(fmtClock(d))}">`;
         if (isGroup && side === 'them') html += '<span class="ism-mini"></span>';
