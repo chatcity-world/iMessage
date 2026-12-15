@@ -2024,6 +2024,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-gphoto-shared button{width:52px;min-width:52px;height:52px;padding:0!important;border:0!important;overflow:hidden;border-radius:10px}
 #ism-root .ism-gphoto-shared img{width:100%;height:100%;object-fit:cover}
 #ism-root .ism-mention{font-weight:650;color:var(--ism-blue)}
+#ism-root .ism-bubble .ism-mention{font-family:inherit;font-size:inherit;line-height:inherit;letter-spacing:inherit;font-weight:600!important}
 #ism-root .ism-row.me .ism-mention{color:inherit;text-decoration:underline;text-underline-offset:2px}
 /* Native-style contact suggestion popover; bounded grid, vertical overflow only. */
 #ism-root .ism-mention-picker{position:absolute;bottom:calc(100% + 2px);left:16px;right:auto;width:calc(100% - 32px);max-width:318px;min-width:0;max-height:216px;box-sizing:border-box;overflow-x:hidden!important;overflow-y:auto;overscroll-behavior:contain;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;gap:0;padding:7px 4px;background:var(--ism-bar);color:var(--ism-text);border:1px solid var(--ism-line);border-radius:17px;box-shadow:0 6px 24px #0002;backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);z-index:5}
