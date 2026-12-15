@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.79';
+const ISM_VERSION = '3.34.80';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1236,7 +1236,7 @@ function crossContext(tid) {
             const label = `group chat "${threadName(oid)}"`;
             const events = membershipNotices(oid, mineList);
             const summary = scopedSummary(oid, mineList);
-            const msgs = scopedLines(oid, (th.messages || []).slice(-20), mineList);
+            const msgs = scopedLines(oid, (th.messages || []).slice(-25), mineList);
             if (summary || msgs.length || events.length) privates.push([`[${label}: only each message's named recipients know it; unmarked lines are known by all current writers.]`, summary ? `earlier: ${summary}` : '', ...events, ...msgs].filter(Boolean).join('\n'));
             continue;
         }
@@ -1245,7 +1245,7 @@ function crossContext(tid) {
         if (!inBoth.length) continue;
         const tc = contactById(oid);
         const label = tc.type === 'group' ? `group chat "${tc.name}"` : `private chat between ${userName()} and ${tc.name}`;
-        const msgs = (th.messages || []).slice(-20);
+        const msgs = (th.messages || []).slice(-25);
         if (tc.type === 'group') for (const ev of membershipNotices(oid, mineList)) privates.push(`[${label}] ${ev}`);
         if (inBoth.length === mineList.length) {
             // 오래된 내용은 요약으로, 최근은 원문으로 (단톡처럼 많이 쌓인 방도 앞부분 사실을 잊지 않게)
@@ -1321,9 +1321,9 @@ function buildQuietPrompt(tid, task) {
     const sum = scopedSummary(tid, viewers);
     const tracked = membershipTracked(tid);
     const msgs = threadMessages(tid);
-    const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 30)).filter(m => m.img || m.pic).slice(-3), viewers) : [];
-    const recentHistory = tracked ? scopedLines(tid, msgs.slice(-30), viewers).join('\n') : threadAsText(tid, 30);
-    const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (tracked ? (oldPics.length ? oldPics.join('\n') + '\n' : '') : earlierPhotos(tid, 30)) + (recentHistory || '(no messages yet)');
+    const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 40)).filter(m => m.img || m.pic).slice(-3), viewers) : [];
+    const recentHistory = tracked ? scopedLines(tid, msgs.slice(-40), viewers).join('\n') : threadAsText(tid, 40);
+    const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (tracked ? (oldPics.length ? oldPics.join('\n') + '\n' : '') : earlierPhotos(tid, 40)) + (recentHistory || '(no messages yet)');
     const lines = [];
     const common = [
         `- It's ${user}'s phone: only texts exchanged with ${user} (never texts between other people).`,
