@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.38';
+const ISM_VERSION = '3.34.39';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1359,7 +1359,7 @@ function picAppearanceRule(tid) {
     const tc = contactById(tid);
     const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
     const names = [...new Set([...people.map(p => p.name), userName()].filter(Boolean))];
-    return `For each visible person${names.length ? ' (including ' + names.join(', ') + ')' : ''}, preserve established height, general build, distinguishing marks (tattoos/scars), hair and facial features from their character card/profile or story as relevant to the framing. Describe physique once in restrained, natural terms. Interpret ordinary muscular, athletic or broad-shouldered builds as a fit, proportionate physique with moderate natural muscle definition, not extreme bodybuilding bulk, oversized shoulders or exaggerated anatomy. Respect character-specific body type and explicitly unusual physique when genuinely established; do not homogenize people. Face references take priority for facial identity and hair; do not infer body type from a headshot. Do not invent details or describe people outside the photo.`;
+    return `For each visible person${names.length ? ' (including ' + names.join(', ') + ')' : ''}, preserve established height, shoulder width, skeletal frame, body shape, distinguishing marks (tattoos/scars), hair and facial features from their character card/profile or story as relevant to the framing. Describe the established physique accurately without amplifying it. Preserve broad shoulders as broad shoulders, along with established height, frame and overall silhouette; do not narrow or normalize these traits. Interpret ordinary muscular or athletic descriptions as natural, aesthetically proportioned muscle mass and definition, not extreme bodybuilding bulk unless explicitly established. Moderate only unintended muscle exaggeration, not other physical traits. Face references take priority for facial identity and hair; do not infer body type from a headshot. Do not invent details or describe people outside the photo.`;
 }
 
 /** 사진 속 인물 외모 참고용 프사: 사진에 나오는 사람만 (음식·풍경·물건 사진엔 안 붙임)
@@ -1457,11 +1457,11 @@ function photoHasPeople(prompt, rawPic) {
 }
 function naturalPhysiquePrompt(prompt, rawPic) {
     if (!photoHasPeople(prompt, rawPic)) return '';
-    return 'Keep each established body type recognizable, with attractive, realistic, balanced anatomy and natural proportions. A muscular or athletic build normally means fit, moderately defined muscles and natural shoulder and limb size, not exaggerated bodybuilder bulk, inflated muscles, tiny head or distorted proportions. Do not amplify physique adjectives; preserve explicitly unusual character-specific anatomy only when established. Keep clothes, pose, framing and facial identity unchanged; do not add people.';
+    return 'Preserve the established body type, height, skeletal frame, shoulder width and silhouette of each person. Broad shoulders must remain broad; do not slim, narrow or average out any established physical traits. For ordinary muscular or athletic descriptions, render natural, attractive muscle mass and definition without inflated muscles or extreme bodybuilding bulk unless explicitly established. Moderate unintended muscle exaggeration only, while preserving realistic anatomy and distinct character proportions. Keep clothes, pose, framing and facial identity unchanged; do not add people.';
 }
 function pollinationsPortraitPrompt(prompt, rawPic) {
     if (!photoHasPeople(prompt, rawPic)) return '';
-    return 'Every depicted person looks attractive and recognizable, with flattering natural light, a natural face and balanced proportions. Respect their individual established build and the requested composition.';
+    return 'Every depicted person looks attractive and recognizable, with flattering natural light and realistic anatomy. Preserve their individual established build, including broad shoulders and frame, and the requested composition.';
 }
 
 function picViaPollinations(prompt, rawPic) {
