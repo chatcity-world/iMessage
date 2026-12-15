@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.73';
+const ISM_VERSION = '3.34.78';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -39,6 +39,7 @@ const defaultSettings = {
     injectDepth: 2,
     extraInstruction: '',
     outputLang: 'ko', // ko | en
+    connectionProfile: '', // empty = current main connection
     // 시간
     timeMode: 'auto', // auto | manual | real
     manualTime: '',
@@ -1400,7 +1401,46 @@ function buildQuietPrompt(tid, task) {
     return lines.filter(x => x !== '').join('\n');
 }
 
+function connectionProfiles() {
+    try { return ctx().ConnectionManagerRequestService?.getSupportedProfiles() || []; }
+    catch { return []; }
+}
+function refreshConnectionProfiles() {
+    const select = document.querySelector('#ism-settings [data-k="connectionProfile"]');
+    if (!select) return;
+    const selected = settings().connectionProfile || '';
+    const profiles = connectionProfiles();
+    select.replaceChildren(new Option('메인 채팅과 동일', ''));
+    for (const profile of profiles) select.add(new Option(profile.name, profile.id));
+    if (selected && !profiles.some(p => p.id === selected)) {
+        select.add(new Option('선택한 프로필 사용 불가', selected));
+    }
+    select.value = selected;
+}
+async function callConnectionProfile(prompt, image) {
+    const c = ctx(), id = settings().connectionProfile;
+    const service = c.ConnectionManagerRequestService;
+    const profile = connectionProfiles().find(p => p.id === id);
+    if (!service || !profile) throw new Error('iMessage 연결 프로필을 사용할 수 없어요. 확장 설정에서 다시 선택해 주세요.');
+    if (image && profile.mode === 'tc') throw new Error('선택한 연결 프로필은 이미지 입력을 지원하지 않아요.');
+    let maxTokens = 4096;
+    try {
+        const preset = c.getPresetManager?.(profile.mode === 'tc' ? 'textgenerationwebui' : 'openai')?.getCompletionPresetByName?.(profile.preset);
+        const limit = Number(profile.mode === 'tc' ? (preset?.max_length ?? preset?.amount_gen ?? preset?.max_tokens) : (preset?.openai_max_tokens ?? preset?.max_tokens));
+        if (Number.isFinite(limit) && limit > 0) maxTokens = Math.floor(limit);
+    } catch { /* use fallback */ }
+    const input = image ? [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: image } }] }] : prompt;
+    try {
+        const result = await service.sendRequest(id, input, maxTokens, { stream: false, extractData: true, includePreset: true, includeInstruct: false });
+        if (typeof result?.content !== 'string') throw new Error('연결 프로필 응답이 올바르지 않아요.');
+        return result.content;
+    } catch (e) {
+        throw new Error(String(e?.cause?.message || e?.message || e));
+    }
+}
+
 async function callQuiet(prompt, forceChId, image) {
+    if (settings().connectionProfile) return callConnectionProfile(prompt, image);
     const c = ctx();
     const fn = c.generateQuietPrompt;
     if (typeof fn !== 'function') throw new Error('generateQuietPrompt not available');
@@ -1480,6 +1520,7 @@ async function storyContext(tid) {
 
 /** 문자 생성 호출: 프리셋 없이 (generateRaw). 사진을 직접 보여줘야 할 때만 기존 방식 */
 async function callTexts(tid, prompt, image) {
+    if (image && settings().connectionProfile) return callConnectionProfile(`${await storyContext(tid)}\n\n${prompt}`, image);
     if (image) {
         // 사진을 직접 보내는 옛 방식만 메인 프롬프트를 거침 → 그동안만 중복 방지로 비움
         updateInjection(true);
@@ -1887,6 +1928,8 @@ async function picViaPlugin(prompt, refs) {
 /** 메인 API가 사진을 못 볼 때 Codex 플러그인에게 사진 설명을 받음 */
 /** 지금 연결된 API (종류 + 모델) — 사진을 못 받는 API를 기억해두는 키 */
 function apiKey() {
+    const id = settings().connectionProfile;
+    if (id) { const p = connectionProfiles().find(p => p.id === id); return ['profile', id, p?.api || '', p?.model || '', p?.['api-url'] || ''].join('|'); }
     const c = ctx();
     let model = '';
     try { model = typeof c.getChatCompletionModel === 'function' ? c.getChatCompletionModel() : ''; } catch { /* ignore */ }
@@ -2496,6 +2539,7 @@ function noteApiError(e) {
 }
 
 async function callRaw(prompt) {
+    if (settings().connectionProfile) return callConnectionProfile(prompt);
     const c = ctx();
     const fn = c.generateRaw;
     if (typeof fn === 'function') {
@@ -6024,6 +6068,8 @@ function buildSettings() {
       <label class="ism-set-toggle"><span>선톡 받기 <small>캐릭터가 먼저 문자</small></span><input type="checkbox" data-k="autoFirst"></label>
     </div>
     <div class="ism-set-group">
+      <label class="ism-set-row"><span>연결 프로필</span>
+        <select data-k="connectionProfile" class="text_pole"><option value="">메인 채팅과 동일</option></select></label>
       <label class="ism-set-row"><span>출력 언어</span>
         <select data-k="outputLang" class="text_pole">
           <option value="ko">한출</option>
@@ -6051,6 +6097,8 @@ function buildSettings() {
     const s = settings();
     const $s = $('#ism-settings');
 
+    refreshConnectionProfiles();
+    $s.on('focus', '[data-k="connectionProfile"]', refreshConnectionProfiles);
     $s.find('[data-k]').each(function () {
         const k = this.dataset.k;
         if (this.type === 'checkbox') this.checked = !!s[k];
@@ -6419,6 +6467,9 @@ jQuery(async () => {
     const c = ctx();
     const ev = c.eventSource;
     const T = c.eventTypes || c.event_types;
+    for (const event of [T.CONNECTION_PROFILE_CREATED, T.CONNECTION_PROFILE_UPDATED, T.CONNECTION_PROFILE_DELETED, T.CONNECTION_PROFILE_LOADED]) {
+        if (event) ev.on(event, refreshConnectionProfiles);
+    }
 
     ev.on(T.CHAT_CHANGED, () => {
         setTimeout(() => checkPfps(), 5000);
