@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.41';
+const ISM_VERSION = '3.34.42';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3315,7 +3315,7 @@ function buildUI() {
         </div>
         <div class="ism-thread"></div>
         <div class="ism-inputbar">
-          <div class="ism-mention-picker" style="display:none"></div>
+          <div class="ism-mention-picker" style="display:none" aria-label="멘션할 연락처"></div>
           <button class="ism-plus" title="사진 · 먼저 문자 받기">${SVG_PLUS}</button>
           <input class="ism-file" type="file" accept="image/*" hidden>
           <div class="ism-field">
@@ -3501,7 +3501,7 @@ function renderMentionPicker(el){
     const $p=$root.find('.ism-mention-picker');
     const q=mentionQuery(el);
     const people=view==='thread'&&document.activeElement===el&&q?mentionPeople(currentThread).filter(p=>p.id!=='user'&&p.name.toLowerCase().startsWith(q.query.toLowerCase())&&q.query!==p.name+' '):[];
-    $p.html(people.map(p=>'<button type="button" data-mention="'+esc(p.id)+'">'+esc(p.name)+'</button>').join('')).toggle(people.length>0);
+    $p.html(people.map(p=>'<button type="button" data-mention="'+esc(p.id)+'" aria-label="'+esc(p.name)+'">'+avatarHtml(p,40)+'<span>'+esc(p.name)+'</span></button>').join('')).attr('data-count',String(Math.min(people.length,3))).toggle(people.length>0);
 }
 
 function markRead(tid) {
