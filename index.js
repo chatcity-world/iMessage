@@ -33,7 +33,7 @@ const defaultSettings = {
     autoReply: true,
     replyDelay: 1500,
     injectToMain: true,
-    injectPerThread: 20,
+    injectPerThread: 10,
     summaryEnabled: true,
     summaryBatch: 10,
     injectDepth: 2,
@@ -72,7 +72,7 @@ const FIXED_SETTINGS = {
     autoReply: true,
     replyDelay: 1500,
     injectToMain: true,
-    injectPerThread: 20,
+    injectPerThread: 10,
     injectDepth: 2,
     summaryEnabled: true,
     summaryBatch: 10,
@@ -1111,7 +1111,7 @@ function mainThreadAudience(tid) {
 
 /** 메인에 넣을 메시지: 요약 안 된 것 + 최근 N개 */
 function recentForMain(tid) {
-    const n = Math.max(1, +settings().injectPerThread || 20);
+    const n = Math.max(1, +settings().injectPerThread || 10);
     const msgs = threadMessages(tid);
     return msgs.filter((m, i) => i >= msgs.length - n || !m.s);
 }
@@ -1233,7 +1233,7 @@ function crossContext(tid) {
             const label = `group chat "${threadName(oid)}"`;
             const events = membershipNotices(oid, mineList);
             const summary = scopedSummary(oid, mineList);
-            const msgs = scopedLines(oid, (th.messages || []).slice(-25), mineList);
+            const msgs = scopedLines(oid, (th.messages || []).slice(-20), mineList);
             if (summary || msgs.length || events.length) privates.push([`[${label}: only each message's named recipients know it; unmarked lines are known by all current writers.]`, summary ? `earlier: ${summary}` : '', ...events, ...msgs].filter(Boolean).join('\n'));
             continue;
         }
@@ -1242,7 +1242,7 @@ function crossContext(tid) {
         if (!inBoth.length) continue;
         const tc = contactById(oid);
         const label = tc.type === 'group' ? `group chat "${tc.name}"` : `private chat between ${userName()} and ${tc.name}`;
-        const msgs = (th.messages || []).slice(-25);
+        const msgs = (th.messages || []).slice(-20);
         if (tc.type === 'group') for (const ev of membershipNotices(oid, mineList)) privates.push(`[${label}] ${ev}`);
         if (inBoth.length === mineList.length) {
             // 오래된 내용은 요약으로, 최근은 원문으로 (단톡처럼 많이 쌓인 방도 앞부분 사실을 잊지 않게)
@@ -1318,9 +1318,9 @@ function buildQuietPrompt(tid, task) {
     const sum = scopedSummary(tid, viewers);
     const tracked = membershipTracked(tid);
     const msgs = threadMessages(tid);
-    const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 40)).filter(m => m.img || m.pic).slice(-3), viewers) : [];
-    const recentHistory = tracked ? scopedLines(tid, msgs.slice(-40), viewers).join('\n') : threadAsText(tid, 40);
-    const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (tracked ? (oldPics.length ? oldPics.join('\n') + '\n' : '') : earlierPhotos(tid, 40)) + (recentHistory || '(no messages yet)');
+    const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 30)).filter(m => m.img || m.pic).slice(-3), viewers) : [];
+    const recentHistory = tracked ? scopedLines(tid, msgs.slice(-30), viewers).join('\n') : threadAsText(tid, 30);
+    const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (tracked ? (oldPics.length ? oldPics.join('\n') + '\n' : '') : earlierPhotos(tid, 30)) + (recentHistory || '(no messages yet)');
     const lines = [];
     const common = [
         `- It's ${user}'s phone: only texts exchanged with ${user} (never texts between other people).`,
@@ -2511,7 +2511,7 @@ async function summarizeThread(tid, force = false) {
     const th = store()?.threads?.[tid];
     const tc = contactById(tid);
     if (!th || !tc) return false;
-    const keep = Math.max(1, +s.injectPerThread || 20);
+    const keep = Math.max(1, +s.injectPerThread || 10);
     const msgs = th.messages;
     const old = msgs.slice(0, Math.max(0, msgs.length - keep)).filter(m => !m.s);
     if (!old.length || (!force && old.length < Math.max(2, +s.summaryBatch || 10))) return false;
