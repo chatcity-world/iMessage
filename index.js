@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.37';
+const ISM_VERSION = '3.34.38';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -847,7 +847,7 @@ function job_allowsNoReply() { return currentJobNoReply; }
 
 let currentJobFixed = false;
 
-function buildQuietPrompt(tid, task) {
+function buildQuietPrompt(tid, task, typing = typingObservation(tid)) {
     if (currentJobFixed) {
         const en = settings().outputLang === 'en';
         return [
@@ -882,7 +882,7 @@ function buildQuietPrompt(tid, task) {
         '- Never repeat what was already said or already agreed in the texts (plans, times, "see you later") — every new text says something new. If there is nothing new to say, send nothing.',
         ...langRules(tc?.type === 'group'),
         reactRule(tid, tc?.type === 'group'),
-        userTypingRule(tid),
+        userTypingRule(tid, typing),
         ...(picReady() ? [
             `- Photos: when ${user} explicitly asks for a photo or selfie and it is natural and possible in the story, include an actual [PIC: WHO | English description] line inside <sms>, not just a promise to send a photo. Place it among the first few message lines so it is not cut off. Unsolicited photos are rare. Write the photo on its own unformatted line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression (natural, low-key everyday poses) — consistent with established facts, no invented specifics (numbers, signs, names). ${picAppearanceRule(tid)}`,
         ] : []),
@@ -1359,7 +1359,7 @@ function picAppearanceRule(tid) {
     const tc = contactById(tid);
     const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
     const names = [...new Set([...people.map(p => p.name), userName()].filter(Boolean))];
-    return `For each visible person${names.length ? ' (including ' + names.join(', ') + ')' : ''}, explicitly include their established height (exact cm if known), build, muscle mass, shoulder width, body proportions and distinguishing marks (tattoos/scars), as applicable, from their character card/profile or story, even if a face reference exists. Attribute details to the correct person. Also describe established hair and facial features briefly for the text-only fallback. Face references take priority for facial identity and hair only; established textual body details take priority for physique. Do not infer physique from a headshot, invent unknown details, exaggerate proportions or describe people who are not in the photo.`;
+    return `For each visible person${names.length ? ' (including ' + names.join(', ') + ')' : ''}, preserve established height, general build, distinguishing marks (tattoos/scars), hair and facial features from their character card/profile or story as relevant to the framing. Describe physique once in restrained, natural terms. Interpret ordinary muscular, athletic or broad-shouldered builds as a fit, proportionate physique with moderate natural muscle definition, not extreme bodybuilding bulk, oversized shoulders or exaggerated anatomy. Respect character-specific body type and explicitly unusual physique when genuinely established; do not homogenize people. Face references take priority for facial identity and hair; do not infer body type from a headshot. Do not invent details or describe people outside the photo.`;
 }
 
 /** 사진 속 인물 외모 참고용 프사: 사진에 나오는 사람만 (음식·풍경·물건 사진엔 안 붙임)
@@ -1448,14 +1448,20 @@ const POLLINATIONS_INTERVAL = 45000;
 let pollinationsQueue = Promise.resolve();
 let pollinationsNextAt = 0;
 
-// 외모 보정은 Pollinations에만 추가. WHO가 none인 음식·풍경 사진에는 인물을 추가하지 않음.
-function pollinationsPortraitPrompt(prompt, rawPic) {
+// 모든 이미지 생성 경로에서 동일한 체형 보정. 사람이 없는 사진은 변경하지 않음.
+function photoHasPeople(prompt, rawPic) {
     const who = String(rawPic || '').match(/^\s*([^|]{1,120})\|/);
-    const hasPeople = who
+    return who
         ? !/^(none|no one|nobody|no people|없음|-)$/i.test(who[1].trim())
-        : /\b(selfie|portrait|man|woman|men|women|male|female|guy|person|people|couple)\b/i.test(String(prompt || ''));
-    if (!hasPeople) return '';
-    return 'Every person already present in the photo looks very attractive — beautiful or handsome face, flattering angle and light, well-groomed — while still looking like a real phone photo of that person. Adult men, if present, are tall and handsome with broad shoulders, a small face, long legs and a well-proportioned, model-like build — head-to-body ratio like a fashion model. Keep natural, realistic proportions, preserve established appearance and the requested composition; do not add any extra people.';
+        : /\b(selfie|portrait|man|woman|men|women|male|female|guy|girl|boy|person|people|couple)\b/i.test(String(prompt || ''));
+}
+function naturalPhysiquePrompt(prompt, rawPic) {
+    if (!photoHasPeople(prompt, rawPic)) return '';
+    return 'Keep each established body type recognizable, with attractive, realistic, balanced anatomy and natural proportions. A muscular or athletic build normally means fit, moderately defined muscles and natural shoulder and limb size, not exaggerated bodybuilder bulk, inflated muscles, tiny head or distorted proportions. Do not amplify physique adjectives; preserve explicitly unusual character-specific anatomy only when established. Keep clothes, pose, framing and facial identity unchanged; do not add people.';
+}
+function pollinationsPortraitPrompt(prompt, rawPic) {
+    if (!photoHasPeople(prompt, rawPic)) return '';
+    return 'Every depicted person looks attractive and recognizable, with flattering natural light, a natural face and balanced proportions. Respect their individual established build and the requested composition.';
 }
 
 function picViaPollinations(prompt, rawPic) {
@@ -1466,6 +1472,7 @@ function picViaPollinations(prompt, rawPic) {
         const finalPrompt = [description.slice(0, 1600),
             'candid smartphone photo sent in a text message, natural light, casual framing, natural proportions, no added text or border',
             portrait,
+            naturalPhysiquePrompt(description, rawPic),
         ].filter(Boolean).join(', ');
         const url = new URL(POLLINATIONS_CLASSIC + encodeURIComponent(finalPrompt));
         url.searchParams.set('width', '768');
@@ -1538,6 +1545,7 @@ async function generatePic(tid, id) {
         const m = find();
         if (!m?.pic || m.img) return;
         const prompt = String(m.pic).replace(/^\s*[^|]{1,120}\|\s*/, '').trim();
+        const balancedPrompt = [prompt, naturalPhysiquePrompt(prompt, m.pic)].filter(Boolean).join('\n\n');
         let p = null;
         const errors = [];
         // 초기 플러그인 검사 중이라면 먼저 결과를 기다림 (Codex 우선 유지).
@@ -1547,7 +1555,7 @@ async function generatePic(tid, id) {
             try { refs = await picRefs(tid, m.sender, m.pic); } catch { /* ignore */ }
             dlog('pic refs', refs.map(r => r.name).join(', ') || 'none');
             try {
-                p = await picViaPlugin(prompt, refs);
+                p = await picViaPlugin(balancedPrompt, refs);
                 dlog('pic codex success');
             } catch (e) {
                 errors.push('Codex: ' + String(e?.message || e));
@@ -1564,7 +1572,7 @@ async function generatePic(tid, id) {
         }
         // 기존 실리태번 이미지 생성 fallback 유지 (사용자가 설정한 소스 사용).
         if (!p && find() && sdAvailable()) {
-            try { p = await picViaSd(prompt); }
+            try { p = await picViaSd(balancedPrompt); }
             catch (e) {
                 errors.push('ST: ' + String(e?.message || e));
                 dlog('pic sd fail', String(e?.message || e).slice(0, 150));
@@ -1768,7 +1776,8 @@ async function runQueue() {
                     try { await ensureVoices(job.tid); } catch { /* ignore */ }
                     try { await ensureRelations(job.tid); } catch { /* ignore */ }
                 }
-                let prompt = buildQuietPrompt(job.tid, job.task);
+                let typing = job.fixedLines ? null : typingObservation(job.tid);
+                let prompt = buildQuietPrompt(job.tid, job.task, typing);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
                 try {
@@ -1790,10 +1799,12 @@ async function runQueue() {
                     if (seen) photo.cap = seen.slice(0, 300);
                     else window.toastr?.warning?.('지금 연결된 API가 사진을 못 받아서 사진 없이 답장을 받아요. (사진 플러그인을 깔면 Codex가 대신 사진을 봐줘요)', 'iMessage');
                     photoData = null;
-                    let p2 = buildQuietPrompt(job.tid, job.task);
+                    typing = job.fixedLines ? null : typingObservation(job.tid);
+                    let p2 = buildQuietPrompt(job.tid, job.task, typing);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
                     raw = String(await callTexts(job.tid, p2, null) || '');
                 }
+                if (raw.trim()) consumeTypingObservation(typing);
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
                 if (!job.fixedLines) {
                     const tcx = contactById(job.tid);
@@ -2398,6 +2409,7 @@ async function maybeInitiate(reason) {
             timing,
             `Candidates:\n${list}`,
             'Pick only someone not physically with the user who has a natural reason to text (e.g. finished practice, got home, follow-up). If busy, still together, or no reason, pick NONE. Do not repeat old messages.',
+            'Only explicit verified typing observations in the candidate list may be used; never infer typing from silence or an open chat.',
             'Output only <pick>exact name</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n') : [
             `A question about ${userName()}'s phone in an ongoing story.`,
@@ -2406,10 +2418,11 @@ async function maybeInitiate(reason) {
             `Story time is about ${fmtForPrompt(now)}.`,
             `Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`,
             list,
-            reason === 'texting' ? `${userName()} is on their phone texting right now.` : '',
+            reason === 'texting' ? `${userName()} recently sent a text; this does not mean they are typing now.` : '',
             reason === 'return' ? `${userName()} just picked up their phone again after a while of no texting. Time may have passed in the story since the last text — someone may text about what happened meanwhile (finished practice, got home, etc.), or nobody.` : '',
             reason === 'pfp' ? `${pfpRule()}\nWould anyone react to this by texting ${userName()} now? Pick only someone who realistically would care (close friend, crush, partner, sibling, the person who changed it showing it off). If nobody would, say NONE.` : '',
             `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone if it would be natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, keep a chat going, are bored, it has been a while). If nobody would, say NONE.`,
+            'Only explicit verified typing observations in the candidate list may be used; never infer typing from silence or an open chat.',
             'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n');
         // 판단 시각을 요청 전에 저장해 새로고침·복귀로 같은 호출이 반복되지 않게 함.
@@ -2428,8 +2441,8 @@ async function maybeInitiate(reason) {
         if (store() !== st || (idle && (document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || idleActivityAt(st) > activityAt))) return;
         const task = c.id === openTid
             ? (c.type === 'group'
-                ? `${userTypingContext(c.id) || `${userName()} has gone quiet in the group chat.`} The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
-                : `${userTypingContext(c.id) || `${userName()} hasn't replied for a bit.`} ${c.name} sends a follow-up text on their own only if they have something NEW to say (add something, or bring up something new — not repeating anything already said or agreed). If not, output ONLY [NO_REPLY].`)
+                ? `${userName()} has not sent a new message in the group chat for a while. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
+                : `${userName()} hasn't replied for a bit. ${c.name} sends a follow-up text on their own only if they have something NEW to say (add something, or bring up something new — not repeating anything already said or agreed). If not, output ONLY [NO_REPLY].`)
             : initiateTask(c.id);
         const task2 = reason === 'pfp' ? `${c.type === 'group' ? 'Someone in the group' : c.name} texts because of the profile picture change (see "Recent profile picture changes"). Write that.` : task;
         generateTexts(c.id,
@@ -2962,7 +2975,7 @@ let swallowClicksUntil = 0;
 let threadAtBottom = true, pinBottomUntil = 0; // 대화방 안에서 앱을 닫았으면 다시 열 때 그 방으로
 let currentThread = null;
 let typingThread = null;
-// 미전송 초안의 내용은 사용하지 않고 입력 행동만 메모리에 잠깐 기록.
+// 실제 입력 이벤트에서 확인한 행동만 기록. 초안 내용은 AI에 전달하지 않음.
 const USER_TYPING_TTL = 6000;
 const USER_TYPING_MEMORY = 120000;
 const USER_TYPING_LONG = 15000;
@@ -2971,24 +2984,27 @@ function clearUserTyping() { userTyping = null; }
 function typingInRoom(tid) {
     return !!tid && phoneOpen && view === 'thread' && currentThread === tid && document.visibilityState === 'visible';
 }
-function typingIsActive(state, at) {
-    return !!state?.active && at - state.lastAt < USER_TYPING_TTL;
+function typingInputFocused() {
+    const el = $root?.find('.ism-field textarea')[0];
+    return !!el && document.activeElement === el;
 }
-function typingWasLong(state, at) {
-    return !!state && (state.long || (Math.min(at, state.lastAt + (state.active ? USER_TYPING_TTL : 0)) - state.startAt >= USER_TYPING_LONG));
+function typingIsActive(state, at) {
+    return !!state?.active && at - state.lastAt < USER_TYPING_TTL && typingInputFocused();
 }
 function noteUserTyping(tid, beforeLength, afterLength, at = Date.now()) {
-    if (!typingInRoom(tid)) { clearUserTyping(); return; }
+    if (!typingInRoom(tid) || !typingInputFocused()) return;
+    if (!beforeLength && !afterLength) return;
     const delta = afterLength - beforeLength;
     if (!userTyping || userTyping.tid !== tid || at - userTyping.lastAt >= USER_TYPING_MEMORY || userTyping.sent) {
-        userTyping = { tid, lastAt: at, startAt: at, active: false, starts: 0, erasures: 0, deleted: 0, counted: false, long: false, sent: false };
+        userTyping = { tid, lastAt: at, startAt: at, active: false, starts: 0, erasures: 0, deleted: 0, counted: false, long: false, sent: false, seenActive: 0, seenStarts: 0, seenErasures: 0, seenLong: false };
     }
     const t = userTyping;
-    t.long = typingWasLong(t, at);
-    if (afterLength > 0 && !typingIsActive(t, at)) { t.starts++; t.startAt = at; }
+    const wasActive = typingIsActive(t, at);
+    // 실제 마지막 입력까지의 시간만 계산. 읽기/대기 시간을 입력 지속 시간에 더하지 않음.
+    if (wasActive && at - t.startAt >= USER_TYPING_LONG) t.long = true;
+    if (afterLength > 0 && !wasActive) { t.starts++; t.startAt = at; }
     if (delta < 0) {
         t.deleted += -delta;
-        // 연속 백스페이스는 한 번의 삭제 행동으로 묶고, 짧은 오타 수정은 제외.
         if (!t.counted && (afterLength === 0 || t.deleted >= 3)) { t.erasures++; t.counted = true; }
     } else if (delta > 0) {
         t.deleted = 0;
@@ -2997,37 +3013,49 @@ function noteUserTyping(tid, beforeLength, afterLength, at = Date.now()) {
     t.active = afterLength > 0;
     t.lastAt = at;
 }
-function stopUserTyping(at = Date.now()) {
-    if (!userTyping) return;
-    userTyping.long = typingWasLong(userTyping, at);
-    userTyping.active = false;
+function stopUserTyping() {
+    if (userTyping) userTyping.active = false;
 }
 function finishUserTyping(tid, at = Date.now()) {
     if (!userTyping || userTyping.tid !== tid || at - userTyping.lastAt >= USER_TYPING_MEMORY) return;
-    stopUserTyping(at);
+    stopUserTyping();
     if (userTyping.erasures >= 2 || userTyping.starts >= 2 || userTyping.long) userTyping.sent = true;
     else clearUserTyping();
 }
-function userTypingContext(tid, at = Date.now()) {
+function typingObservation(tid, at = Date.now()) {
     const t = userTyping;
-    if (!typingInRoom(tid) || !t || t.tid !== tid || at - t.lastAt >= USER_TYPING_MEMORY) return '';
+    if (!typingInRoom(tid) || !t || t.tid !== tid || at - t.lastAt >= USER_TYPING_MEMORY) return null;
     const active = typingIsActive(t, at);
-    const repeated = t.erasures >= 2;
-    const restarted = t.starts >= 2;
-    const long = typingWasLong(t, at);
-    if (!active && !repeated && !restarted && !long) return '';
+    const newActive = active && t.starts > t.seenActive;
+    const repeated = t.erasures - t.seenErasures >= 2;
+    const restarted = t.starts - t.seenStarts >= 2;
+    const long = t.long && !t.seenLong;
+    if (!newActive && !repeated && !restarted && !long) return null;
     const parts = [];
     if (repeated) parts.push('repeatedly typed and erased their draft');
-    else if (restarted) parts.push('repeatedly started and stopped typing');
+    if (restarted && !repeated) parts.push('repeatedly started and stopped typing');
     if (long) parts.push('spent a long time typing');
     if (active) parts.push('is typing now');
     else if (t.sent) parts.push('has since sent a message');
     else parts.push('stopped without sending');
-    return 'The user ' + parts.join('; ') + '.';
+    return { state: t, text: 'The user ' + parts.join('; ') + '.', activeRun: active ? t.starts : 0, starts: restarted ? t.starts : 0, erasures: repeated ? t.erasures : 0, long };
 }
-function userTypingRule(tid) {
-    const state = userTypingContext(tid);
-    return state ? '- ' + state + ' Notice only typing behavior, not unsent content. React naturally if it fits the character and relationship (e.g. curiosity or teasing), or ignore it. Do not force or repeat a reaction; continue normal conversation.' : '';
+function userTypingContext(tid, at = Date.now()) {
+    return typingObservation(tid, at)?.text || '';
+}
+function consumeTypingObservation(obs) {
+    if (!obs || userTyping !== obs.state) return;
+    const t = obs.state;
+    t.seenActive = Math.max(t.seenActive, obs.activeRun);
+    t.seenStarts = Math.max(t.seenStarts, obs.starts);
+    t.seenErasures = Math.max(t.seenErasures, obs.erasures);
+    t.seenLong ||= obs.long;
+}
+function userTypingRule(tid, obs = typingObservation(tid)) {
+    const guard = 'Only the current verified typing observation is evidence of actual typing. Opening, reading, being online, silence, past dialogue or recently sent texts are NOT evidence. Never invent or repeat claims of seeing typing, erased drafts, or a typing indicator; never claim to know unsent text.';
+    return obs
+        ? '- VERIFIED TYPING OBSERVATION: ' + obs.text + ' ' + guard + ' React only if natural, or ignore it.'
+        : '- NO NEW VERIFIED TYPING OBSERVATION. ' + guard + ' Do not mention seeing the user type or erase anything in this turn.';
 }
 
 let composeSel = [];
@@ -3536,8 +3564,9 @@ function bindUI() {
     $ta.on('input', e => {
         const value = String($ta.val() || '');
         // 초안 본문은 기존 UI 보관용으로만 사용. 입력 감지에는 길이 변화만 전달.
-        if (e.originalEvent?.isTrusted && currentThread && view === 'thread') {
-            noteUserTyping(currentThread, String(drafts[currentThread] || '').trim().length, value.trim().length);
+        const before = String(drafts[currentThread] || '');
+        if (e.originalEvent?.isTrusted && document.activeElement === $ta[0] && currentThread && view === 'thread' && before !== value) {
+            noteUserTyping(currentThread, before.trim().length, value.trim().length);
         }
         if (currentThread && view === 'thread') drafts[currentThread] = value;
         resize();
