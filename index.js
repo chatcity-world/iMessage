@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.63';
+const ISM_VERSION = '3.34.64';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -5415,12 +5415,9 @@ function fitRootToViewport() {
 }
 window.addEventListener('resize', () => { if (phoneOpen) fitRootToViewport(); });
 
-const FOREIGN_BARS = '#slk-mobile-footer';
 function hideForeignBars(hide) {
-    document.querySelectorAll(FOREIGN_BARS).forEach(el => {
-        if (hide) el.style.setProperty('visibility', 'hidden', 'important');
-        else el.style.removeProperty('visibility');
-    });
+    // CSS controls the Slack footer's own visibility variables while the phone is open.
+    // Do not overwrite its inline styles: the theme can remount the footer at any time.
     document.documentElement.classList.toggle('ism-open', !!hide);
 }
 
