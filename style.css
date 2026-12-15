@@ -2239,3 +2239,16 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-capture-stage{position:fixed!important;left:-10000px!important;top:0!important;display:block!important;height:auto!important;max-height:none!important;min-width:0!important;max-width:none!important;margin:0!important;border-radius:0!important;overflow:visible!important;pointer-events:none!important;z-index:-1}
 #ism-root .ism-capture-stage.ism-cap-raster .ism-bubble.tail:not(.emoji):not(.ism-photo)::before,#ism-root .ism-capture-stage.ism-cap-raster .ism-bubble.tail:not(.emoji):not(.ism-photo)::after{display:none!important;content:none!important}
 #ism-root .ism-capture-stage .ism-cap-tail{position:absolute!important;bottom:0!important;display:block!important;width:14px!important;height:16px!important;max-width:none!important;min-width:0!important;pointer-events:none}
+
+/* iMessage owns the viewport while open. Slack remounts its footer with inline
+   !important display/visibility/pointer-events using these custom properties.
+   Keep the override on the actual footer, including newly mounted elements. */
+html.ism-open #slk-mobile-footer {
+    --slk-footer-modal-display: none !important;
+    --slk-footer-modal-visibility: hidden !important;
+    --slk-footer-modal-pointer: none !important;
+    display: none !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+    clip-path: inset(50%) !important;
+}
