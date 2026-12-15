@@ -1194,7 +1194,7 @@ function langRules(group) {
     if (settings().outputLang === 'en') {
         return [
             `- If any of ${userName()}'s texts show up in Korean, read them as if they were normal English texts — understand them and reply naturally; never mention language or translation.`,
-            `- Language: casual English texting. After each message, on the SAME line: " ||| " + a FAITHFUL Korean translation (same meaning and length, nothing added, emoji kept exactly in place, natural Korean texting, 반말/존댓말은 관계대로). NEVER use the word 년 (이년, 미친년, 년아 etc.) in Korean — always replace it with something else like 야, 미친, 얘, 이 자식, 이 미친 것. Line format: ${group ? '<Name>: ' : ''}<English> ||| <한국어>`,
+            `- Language: casual English texting. After each message, on the SAME line: " ||| " + a FAITHFUL Korean translation (same meaning and length, nothing added, emoji kept exactly in place, natural Korean texting, 반말/존댓말은 관계대로). When translating into Korean, use vocabulary, speech patterns, and tone consistent with each character's personality, relationship with the recipient, and current emotions. Preserve the original meaning. NEVER use the word 년 (이년, 미친년, 년아 etc.) in Korean — always replace it with something else like 야, 미친, 얘, 이 자식, 이 미친 것. Line format: ${group ? '<Name>: ' : ''}<English> ||| <한국어>`,
         ];
     }
     return ['- Language: 한국어로, 실제 한국 사람이 문자하듯 (반말/존댓말은 관계대로, 번역투·AI 말투 금지).'];
@@ -1301,7 +1301,7 @@ function buildQuietPrompt(tid, task) {
             `Task: ${task}`,
             '',
             'Rules:',
-            en ? '- Keep each message exactly as written (don\'t polish), then on the SAME line " ||| " + a FAITHFUL Korean translation (same meaning and length, nothing added, emoji kept exactly in place, natural Korean texting). NEVER use the word 년 (이년, 미친년, 년아 etc.) in Korean — always replace it with something else like 야, 미친, 얘, 이 자식, 이 미친 것. Format: <number>: <English> ||| <한국어>'
+            en ? '- Keep each message exactly as written (don\'t polish), then on the SAME line " ||| " + a FAITHFUL Korean translation (same meaning and length, nothing added, emoji kept exactly in place, natural Korean texting). When translating into Korean, use vocabulary, speech patterns, and tone consistent with each character\'s personality, relationship with the recipient, and current emotions. Preserve the original meaning. NEVER use the word 년 (이년, 미친년, 년아 etc.) in Korean — always replace it with something else like 야, 미친, 얘, 이 자식, 이 미친 것. Format: <number>: <English> ||| <한국어>'
                 : '- Write each message in KOREAN (한국어). Format: <number>: <message>',
             '- Keep every number, in order. No names, no narration, no extra lines.',
             '- ' + timeContext(tid, storyNow()),
@@ -2662,11 +2662,24 @@ async function fillMissingTr(tid) {
     try {
         let n = 0;
         while (mainBusy() && n++ < 120) await sleep(500);
+        const c = ctx();
+        const sub = t => { try { return typeof c.substituteParams === 'function' ? c.substituteParams(String(t || '')) : String(t || ''); } catch { return String(t || ''); } };
+        const speakers = [...new Set(todo.map(m => m.sender))].map(contactById).filter(Boolean);
+        const tc = contactById(tid);
+        const profiles = speakers.map(speaker => {
+            const ch = speaker.type === 'char' ? c.characters?.[speaker.chId] : null;
+            const card = ch || (speaker.type === 'npc' && !speaker.desc ? c.characters?.[mainContact()?.chId] : null);
+            return [speaker.name + ':', sub(card?.description), sub(card?.personality), speaker.desc || '', speaker.voice || '', relOf(speaker.id) ? 'Relationship with ' + userName() + ': ' + relOf(speaker.id) : ''].filter(Boolean).join('\n');
+        });
         const prompt = [
-            'Translate each text message into natural casual Korean texting (same meaning and length, nothing added, emoji kept in place, 반말/존댓말 as fits friends). Preserve any @mention name exactly.',
+            'Translate each text message into natural Korean texting (same meaning and length, nothing added, emoji kept in place). Preserve any @mention name exactly.',
+            'When translating into Korean, use vocabulary, speech patterns, and tone consistent with each character\'s personality, relationship with the recipient, and current emotions. Preserve the original meaning.',
+            'Conversation: ' + (threadLabel(tid) || threadName(tid)),
+            ...(tc?.type === 'group' && relOf(tid) ? ['Group relationship: ' + relOf(tid)] : []),
+            ...profiles,
             'NEVER use the word 년 (이년, 미친년, 년아 etc.) — always replace it with something else like 야, 미친, 얘, 이 자식, 이 미친 것.',
-            ...todo.map((m, i) => `${i + 1}. ${m.text}`),
-            'Output ONLY lines in the form <number>. <Korean>, one per message, nothing else.',
+            ...todo.map((m, i) => `${i + 1}. [Speaker: ${threadName(m.sender)}] ${m.text}`),
+            'Output ONLY lines in the form <number>. <Korean>, one per message. Do not include speaker labels or anything else.',
         ].join('\n');
         const r = String(await callRaw(prompt) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         let got = 0;
