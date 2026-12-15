@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.64';
+const ISM_VERSION = '3.34.65';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -4873,7 +4873,7 @@ function closeContext() {
 }
 
 /* ---------- conversation range capture: local PNG ---------- */
-let captureState=null,captureRendererPromise=null;
+let captureState=null;
 function captureRange(messages,anchor,end){
     const a=messages.findIndex(m=>m.id===anchor),b=messages.findIndex(m=>m.id===end);
     return a<0||b<0?[]:messages.slice(Math.min(a,b),Math.max(a,b)+1);
@@ -4990,79 +4990,198 @@ function renderCapturePreview(s){
     const status=panel.querySelector('.ism-cap-status');status.hidden=true;status.textContent='';
     panel.querySelector('.ism-cap-save').textContent='이미지 저장 · 공유';
 }
-async function captureDataUrl(url){
-    if(!url||/^data:/i.test(url))return url;
-    const res=await fetch(url,{credentials:'same-origin'});if(!res.ok)throw Error('사진을 읽을 수 없습니다.');
-    const blob=await res.blob();return new Promise((resolve,reject)=>{const fr=new FileReader();fr.onload=()=>resolve(fr.result);fr.onerror=reject;fr.readAsDataURL(blob);});
-}
-async function prepareCaptureImages(root,wallpaper,cache){
-    const data=src=>{if(!cache.has(src))cache.set(src,captureDataUrl(src).catch(e=>{cache.delete(src);throw e;}));return cache.get(src);};
-    await Promise.all([...root.querySelectorAll('img')].map(async img=>{
-        const src=img.getAttribute('src');if(!src){img.remove();return;}
-        img.src=await data(src);if(img.decode){await img.decode();}
-        else if(!img.complete)await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;});
-        if(!img.naturalWidth)throw Error('사진을 불러오지 못했습니다.');
-    }));
-    if(wallpaper?.type==='image')return {...wallpaper,value:await data(wallpaper.value)};return wallpaper;
-}
-// html2canvas does not reliably clip nowrap/ellipsis text or paint overflowing SVG.
-// Measure the same DOM as the preview, bake the existing paths into bounded SVG images.
-function fitCaptureText(el){
-    const text=el.textContent;if(!text||el.scrollWidth<=el.clientWidth)return;
-    const chars=Array.from(text);let lo=0,hi=chars.length;
-    while(lo<hi){const mid=Math.ceil((lo+hi)/2);el.textContent=chars.slice(0,mid).join('')+'…';if(el.scrollWidth<=el.clientWidth)lo=mid;else hi=mid-1;}
-    el.textContent=chars.slice(0,lo).join('')+'…';
-}
-function captureVectorImage(svg,w,h,box,left,top){
-    const clone=svg.cloneNode(true);clone.removeAttribute('class');clone.removeAttribute('style');clone.setAttribute('xmlns','http://www.w3.org/2000/svg');clone.setAttribute('width',w);clone.setAttribute('height',h);clone.setAttribute('viewBox',box);
-    [...svg.querySelectorAll('path')].forEach((p,i)=>{const dest=clone.querySelectorAll('path')[i],c=getComputedStyle(p);for(const key of ['fill','stroke','stroke-width','stroke-linecap','stroke-linejoin'])dest.setAttribute(key,c.getPropertyValue(key));});
-    const img=document.createElement('img');img.className='ism-cap-vector';img.alt='';img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(clone));
-    for(const [key,val] of Object.entries({position:'absolute',display:'block',width:w+'px',height:h+'px','min-width':w+'px','max-width':w+'px','min-height':h+'px','max-height':h+'px',left:left+'px',top:top+'px',right:'auto',bottom:'auto','object-fit':'fill','border-radius':'0','pointer-events':'none','z-index':'0'}))img.style.setProperty(key,val,'important');
-    svg.replaceWith(img);return img;
-}
-function prepareCaptureVectors(thread){
-    // Lock the preview quote width before shortening overflow text, then remeasure its curves.
-    for(const q of thread.querySelectorAll('.ism-inline-quote')){
-        const button=q.querySelector('.ism-quote-jump');
-        if(button)button.style.setProperty('width',button.offsetWidth+'px','important');
-        for(const el of q.querySelectorAll('.ism-inline-original,small'))fitCaptureText(el);
-    }
-    inlineReplyGeometry(thread);
-    for(const q of thread.querySelectorAll('.ism-inline-quote')){
-        const b=q.querySelector('.ism-quote-jump'),o=q.querySelector('.ism-inline-outline'),c=q.querySelector('.ism-inline-curve');
-        if(b&&o){const w=b.offsetWidth,h=b.offsetHeight;captureVectorImage(o,w+12,h+6,'-6 -3 '+(w+12)+' '+(h+6),-7,-4);}
-        if(c){let bottom=1;for(const p of c.querySelectorAll('path[d]')){try{const r=p.getBBox();bottom=Math.max(bottom,Math.ceil(r.y+r.height+4));}catch{}}const w=q.offsetWidth;captureVectorImage(c,w,bottom,'0 0 '+w+' '+bottom,0,0);}
-    }
-    for(const b of thread.querySelectorAll('.ism-bubble.tail:not(.emoji):not(.ism-photo)')){
-        const me=b.closest('.ism-row').classList.contains('me'),color=getComputedStyle(b).backgroundColor;
-        const svg='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="16" viewBox="0 0 14 16"><path fill="'+color+'" '+(me?'':'transform="translate(14 0) scale(-1 1)"')+' d="M 0 0 H 7 C 7 8 10 13 14 16 C 7 16 3 13 0 11 Z"/></svg>';
-        const img=document.createElement('img');img.className='ism-cap-tail';img.alt='';img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);img.style.setProperty(me?'right':'left','-7px','important');b.prepend(img);
-    }
-}
+// Render only the visible capture-paper DOM. No document cloning, iframe, stylesheet
+// loading, base64 conversion of photos, or dependency on html2canvas.
 function captureScale(w,h){return Math.min(2,16000/w,16000/h,Math.sqrt(12000000/(w*h)));}
+function capDeadline(work,ms,message){
+    let timer;
+    return Promise.race([Promise.resolve(work),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),ms);})]).finally(()=>clearTimeout(timer));
+}
+function capLoadImage(src,cache){
+    if(!cache.has(src)){
+        const img=new Image();if(/^https?:/i.test(src)&&new URL(src,location.href).origin!==location.origin)img.crossOrigin='anonymous';
+        const work=new Promise((resolve,reject)=>{img.onload=()=>resolve(img);img.onerror=()=>reject(Error('배경 사진을 읽지 못했습니다.'));img.src=src;if(img.complete&&img.naturalWidth)resolve(img);});
+        cache.set(src,capDeadline(work,4000,'배경 사진 로딩 시간이 초과되었습니다.').catch(e=>{cache.delete(src);throw e;}));
+    }
+    return cache.get(src);
+}
+function capReadyImage(img){
+    if(!img.getAttribute('src'))return Promise.resolve();
+    if(img.complete&&img.naturalWidth)return Promise.resolve();
+    let cleanup=()=>{};
+    const work=new Promise((resolve,reject)=>{
+        if(img.complete){img.naturalWidth?resolve():reject(Error('사진을 읽지 못했습니다.'));return;}
+        const ok=()=>resolve(),fail=()=>reject(Error('사진을 읽지 못했습니다.'));
+        cleanup=()=>{img.removeEventListener('load',ok);img.removeEventListener('error',fail);};
+        img.addEventListener('load',ok,{once:true});img.addEventListener('error',fail,{once:true});
+        if(img.complete){img.naturalWidth?resolve():fail();}
+    });
+    return capDeadline(work,4000,'사진 로딩 시간이 초과되었습니다.').finally(cleanup);
+}
+function capRect(el,origin){
+    const r=el.getBoundingClientRect();
+    return {x:(r.left-origin.left)/origin.sx,y:(r.top-origin.top)/origin.sy,w:r.width/origin.sx,h:r.height/origin.sy};
+}
+function capRounded(g,r,radius){
+    const q=Math.max(0,Math.min(radius||0,r.w/2,r.h/2)),x=r.x,y=r.y,w=r.w,h=r.h;
+    g.beginPath();g.moveTo(x+q,y);g.lineTo(x+w-q,y);g.quadraticCurveTo(x+w,y,x+w,y+q);g.lineTo(x+w,y+h-q);g.quadraticCurveTo(x+w,y+h,x+w-q,y+h);g.lineTo(x+q,y+h);g.quadraticCurveTo(x,y+h,x,y+h-q);g.lineTo(x,y+q);g.quadraticCurveTo(x,y,x+q,y);g.closePath();
+}
+function capRadius(c,r){return c.borderTopLeftRadius.includes('%')?Math.min(r.w,r.h)*parseFloat(c.borderTopLeftRadius)/100:parseFloat(c.borderTopLeftRadius)||0;}
+function capPaintBox(g,r,c,shadow=false){
+    if(r.w<=0||r.h<=0)return;
+    const bg=c.backgroundColor;if(!bg||bg==='transparent'||bg==='rgba(0, 0, 0, 0)')return;
+    capRounded(g,r,capRadius(c,r));
+    if(shadow){g.strokeStyle='#ffffff';g.lineWidth=4;g.stroke();}
+    g.fillStyle=bg;g.fill();
+}
+function capDrawPhoto(g,img,r,c,fit='cover'){
+    if(!img.naturalWidth||!img.naturalHeight||!r.w||!r.h)return;
+    const iw=img.naturalWidth,ih=img.naturalHeight;
+    g.save();capRounded(g,r,capRadius(c,r));g.clip();
+    const k=fit==='contain'?Math.min(r.w/iw,r.h/ih):Math.max(r.w/iw,r.h/ih);
+    if(fit==='fill')g.drawImage(img,r.x,r.y,r.w,r.h);
+    else g.drawImage(img,r.x+(r.w-iw*k)/2,r.y+(r.h-ih*k)/2,iw*k,ih*k);
+    g.restore();
+}
+function capGradientStops(parts){
+    const stops=parts.map((p,i)=>{const m=p.trim().match(/^(#[a-f0-9]+|transparent)(?:\s+([\d.]+)%)?$/i);if(!m)throw Error('지원하지 않는 배경 색상입니다.');return {color:m[1],at:m[2]===undefined?(parts.length===1?0:i/(parts.length-1)):Number(m[2])/100};});
+    return stops;
+}
+function capPaintPreset(g,css,w,h){
+    const layers=css.match(/(?:repeating-linear|linear|radial)-gradient\([^()]*\)/g)||[];
+    for(const layer of layers.reverse()){
+        const open=layer.indexOf('('),kind=layer.slice(0,open),parts=layer.slice(open+1,-1).split(',').map(x=>x.trim());
+        const position=parts.shift(),stops=capGradientStops(parts);
+        g.save();
+        if(kind==='radial-gradient'){
+            const m=position.match(/ellipse at ([\d.]+)% ([\d.]+)%/);if(!m){g.restore();continue;}
+            const x=w*Number(m[1])/100,y=h*Number(m[2])/100;
+            const rx=Math.max(x,w-x)*Math.SQRT2,ry=Math.max(y,h-y)*Math.SQRT2;
+            g.translate(x,y);g.scale(rx,ry);const grad=g.createRadialGradient(0,0,0,0,0,1);
+            stops.forEach(s=>grad.addColorStop(s.at,s.color));g.fillStyle=grad;g.fillRect(-x/rx,-y/ry,w/rx,h/ry);
+        }else{
+            const angle=parseFloat(position)*Math.PI/180,dx=Math.sin(angle),dy=-Math.cos(angle),len=Math.abs(dx)*w+Math.abs(dy)*h;
+            const grad=g.createLinearGradient(w/2-dx*len/2,h/2-dy*len/2,w/2+dx*len/2,h/2+dy*len/2);
+            if(kind==='repeating-linear-gradient'){
+                const period=stops.at(-1).at-stops[0].at;
+                if(period>0)for(let offset=0;offset<1;offset+=period)for(const s of stops){const at=s.at+offset;if(at<=1)grad.addColorStop(at,s.color);}
+            }else stops.forEach(s=>grad.addColorStop(s.at,s.color));
+            g.fillStyle=grad;g.fillRect(0,0,w,h);
+        }
+        g.restore();
+    }
+}
+function capPaintWallpaper(g,paper,p,img,w,h){
+    const c=getComputedStyle(paper);g.fillStyle=c.backgroundColor;g.fillRect(0,0,w,h);
+    if(p?.type==='preset'&&WALLPAPERS[p.value])capPaintPreset(g,WALLPAPERS[p.value].css,w,h);
+    if(p?.type==='image'&&img){const k=Math.max(w/img.naturalWidth,h/img.naturalHeight);g.drawImage(img,(w-img.naturalWidth*k)/2,(h-img.naturalHeight*k)/2,img.naturalWidth*k,img.naturalHeight*k);g.fillStyle='#ffffff25';g.fillRect(0,0,w,h);}
+}
+function capFont(g,c){
+    g.font=[c.fontStyle,c.fontWeight,c.fontSize,c.fontFamily].join(' ');
+    g.textAlign='left';g.textBaseline='alphabetic';
+    if('letterSpacing' in g)g.letterSpacing=c.letterSpacing==='normal'?'0px':c.letterSpacing;
+}
+function capBaseline(g,text,r,c){
+    const m=g.measureText(text),fs=parseFloat(c.fontSize)||14;
+    const a=Number.isFinite(m.fontBoundingBoxAscent)?m.fontBoundingBoxAscent:fs*.8;
+    const d=Number.isFinite(m.fontBoundingBoxDescent)?m.fontBoundingBoxDescent:fs*.2;
+    return r.y+(r.h-a-d)/2+a;
+}
+const capSegmenter=typeof Intl.Segmenter==='function'?new Intl.Segmenter(undefined,{granularity:'grapheme'}):null;
+function capGraphemes(text){
+    if(capSegmenter)return [...capSegmenter.segment(text)].map(x=>({start:x.index,end:x.index+x.segment.length,text:x.segment}));
+    let i=0;return Array.from(text,c=>{const start=i;i+=c.length;return {start,end:i,text:c};});
+}
+function capTextLines(node,origin){
+    const text=node.nodeValue||'',range=document.createRange(),lines=[];
+    if(!text.trim())return lines;
+    range.selectNodeContents(node);
+    const rects=range.getClientRects();
+    if(rects.length===1){const r=rects[0];if(r.width&&r.height)return [{x:(r.left-origin.left)/origin.sx,y:(r.top-origin.top)/origin.sy,w:r.width/origin.sx,h:r.height/origin.sy,text:text.replace(/[ \t\r\n]+/g,' ')}];}
+    const parts=capGraphemes(text);let line=null;
+    // Group actual browser line fragments rather than re-wrap text by an estimated width.
+    for(const p of parts){
+        range.setStart(node,p.start);range.setEnd(node,p.end);
+        const r=range.getBoundingClientRect();if(!r.height||!r.width)continue;
+        const box={x:(r.left-origin.left)/origin.sx,y:(r.top-origin.top)/origin.sy,w:r.width/origin.sx,h:r.height/origin.sy};
+        if(line&&Math.abs(line.y-box.y)<1&&box.x>=line.x-1&&box.x<=line.x+line.w+2){
+            line.text+=p.text;line.w=Math.max(line.w,box.x+box.w-line.x);
+        }else{line={...box,text:p.text};lines.push(line);}
+    }
+    return lines;
+}
+function capEllipsis(g,text,maxWidth){
+    if(g.measureText(text).width<=maxWidth)return text;
+    const parts=capGraphemes(text);let lo=0,hi=parts.length;
+    while(lo<hi){const mid=Math.ceil((lo+hi)/2),t=text.slice(0,parts[mid-1]?.end||0)+'…';if(g.measureText(t).width<=maxWidth)lo=mid;else hi=mid-1;}
+    return text.slice(0,parts[lo-1]?.end||0)+'…';
+}
+function capDrawText(g,node,c,origin){
+    const lines=capTextLines(node,origin);if(!lines.length)return;
+    capFont(g,c);g.fillStyle=c.color;
+    const clipping=node.parentElement?.closest('.ism-inline-original,.ism-inline-quote small');
+    for(const r of lines){
+        let text=r.text,width=r.w;
+        if(clipping){const b=capRect(clipping,origin);width=Math.min(width,b.x+b.w-r.x);if(width<=0)continue;text=capEllipsis(g,text,width);g.save();g.beginPath();g.rect(b.x,b.y,b.w,b.h);g.clip();}
+        g.fillText(text,r.x,capBaseline(g,text,r,c),Math.max(1,width+.2));
+        if(clipping)g.restore();
+    }
+}
+function capDrawSvg(g,svg,origin){
+    const r=capRect(svg,origin);g.save();g.translate(r.x,r.y);
+    for(const el of svg.querySelectorAll('path[d]')){
+        const d=el.getAttribute('d');if(!d)continue;
+        const c=getComputedStyle(el),path=new Path2D(d);g.save();
+        const m=el.transform?.baseVal?.consolidate()?.matrix;if(m)g.transform(m.a,m.b,m.c,m.d,m.e,m.f);
+        if(c.fill!=='none'){g.fillStyle=c.fill;g.fill(path);}
+        if(c.stroke!=='none'){g.strokeStyle=c.stroke;g.lineWidth=parseFloat(c.strokeWidth)||1;g.lineCap=c.strokeLinecap||'round';g.lineJoin=c.strokeLinejoin||'round';g.stroke(path);}
+        g.restore();
+    }
+    g.restore();
+}
+function capDrawTail(g,el,r,c){
+    const me=el.closest('.ism-row')?.classList.contains('me');
+    g.save();g.translate(me?r.x+r.w-7:r.x+7,r.y+r.h-16);if(!me)g.scale(-1,1);
+    g.fillStyle=c.backgroundColor;g.fill(new Path2D('M 0 0 H 7 C 7 8 10 13 14 16 C 7 16 3 13 0 11 Z'));g.restore();
+}
+function capDrawElement(g,el,origin){
+    const c=getComputedStyle(el);if(c.display==='none'||c.visibility==='hidden'||Number(c.opacity)===0)return;
+    g.save();g.globalAlpha*=Number(c.opacity)||1;
+    const r=capRect(el,origin);
+    if(el.matches('svg')){capDrawSvg(g,el,origin);g.restore();return;}
+    if(el.matches('img')){capPaintBox(g,r,c);capDrawPhoto(g,el,r,c,c.objectFit==='fill'?'fill':c.objectFit==='contain'?'contain':'cover');g.restore();return;}
+    if(el.matches('.ism-bubble.tail:not(.emoji):not(.ism-photo)'))capDrawTail(g,el,r,c);
+    // Reaction dots are behind the circular reaction badge.
+    if(el.matches('.ism-tb'))for(const dot of el.querySelectorAll(':scope > i')){const dc=getComputedStyle(dot);capPaintBox(g,capRect(dot,origin),dc,true);}
+    capPaintBox(g,r,c,el.matches('.ism-tb'));
+    for(const child of el.childNodes){
+        if(child.nodeType===3)capDrawText(g,child,c,origin);
+        else if(child.nodeType===1&&!child.matches('.ism-tb > i,.ism-inline-curve,.ism-spin'))capDrawElement(g,child,origin);
+    }
+    g.restore();
+}
 async function createCapturePng(s,paper,wallpaper){
-    const width=Math.ceil(paper.offsetWidth);
-    if(!width)throw Error('캡처 크기를 확인할 수 없습니다.');
-    const stage=paper.cloneNode(true);stage.classList.add('ism-capture-stage');stage.style.setProperty('width',width+'px','important');
-    stage.style.setProperty('max-width','none','important');
-    const content=stage.querySelector('.ism-thread');$root[0].append(stage);
+    const started=performance.now();
+    const images=[...paper.querySelectorAll('img')];
+    const [,background]=await Promise.all([Promise.all(images.map(capReadyImage)),wallpaper?.type==='image'?capLoadImage(wallpaper.value,s.imageCache):Promise.resolve(null)]);
+    if(!captureValid(s)||!s.preview||!paper.isConnected)throw Error('캡처가 취소되었습니다.');
+    const content=paper.querySelector('.ism-thread');inlineReplyGeometry(content);
+    const w=paper.offsetWidth,h=paper.offsetHeight;if(!w||!h)throw Error('캡처 크기를 확인할 수 없습니다.');
+    const scale=captureScale(w,h);if(scale<.25)throw Error('선택 범위가 너무 깁니다. 나누어 캡처해 주세요.');
+    const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.floor(w*scale));canvas.height=Math.max(1,Math.floor(h*scale));
+    const g=canvas.getContext('2d');if(!g)throw Error('이미지 생성에 실패했습니다.');
     try{
-        const p=await prepareCaptureImages(content,wallpaper,s.imageCache);
-        if(!captureValid(s)||!s.preview)throw Error('캡처가 취소되었습니다.');
-        paintWallpaper(stage,p);
-        if(document.fonts?.ready)await document.fonts.ready;
-        prepareCaptureVectors(content);stage.classList.add('ism-cap-raster');
-        await Promise.all([...content.querySelectorAll('.ism-cap-vector,.ism-cap-tail')].map(img=>img.decode?img.decode():Promise.resolve()));
-        const w=Math.ceil(stage.offsetWidth),h=Math.ceil(stage.offsetHeight);if(!w||!h)throw Error('캡처 크기를 확인할 수 없습니다.');
-        const scale=captureScale(w,h);if(scale<0.25)throw Error('선택 범위가 너무 깁니다. 나누어 캡처해 주세요.');
-        if(!captureRendererPromise)captureRendererPromise=import(new URL('./vendor/html2canvas.esm.js',import.meta.url).href).then(m=>m.default).catch(e=>{captureRendererPromise=null;throw e;});
-        const render=await captureRendererPromise;
-        // Clone only the export, its ancestors and stylesheet context, not the entire ST chat.
-        const ignoreElements=el=>!stage.contains(el)&&!el.contains(stage)&&!el.closest('head')&&!el.matches('style,link[rel="stylesheet"]');
-        const canvas=await render(stage,{scale,backgroundColor:null,logging:false,useCORS:true,allowTaint:false,imageTimeout:15000,removeContainer:true,width:w,height:h,ignoreElements});
-        if(!canvas.width||!canvas.height)throw Error('이미지 생성에 실패했습니다.');
-        return await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('PNG를 저장할 수 없습니다.')),'image/png'));
-    }finally{stage.remove();}
+        g.scale(canvas.width/w,canvas.height/h);
+        const rect=paper.getBoundingClientRect(),origin={left:rect.left,top:rect.top,sx:rect.width/w||1,sy:rect.height/h||1};
+        capPaintWallpaper(g,paper,wallpaper,background,w,h);
+        // Curves span sibling rows: paint them below the avatars and message bubbles.
+        for(const svg of content.querySelectorAll('.ism-inline-curve'))capDrawSvg(g,svg,origin);
+        for(const child of content.children)capDrawElement(g,child,origin);
+        const blob=await capDeadline(new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('PNG를 저장할 수 없습니다.')),'image/png')),8000,'PNG 저장 시간이 초과되었습니다.');
+        dlog('capture canvas ms',Math.round(performance.now()-started),{width:canvas.width,height:canvas.height});
+        return blob;
+    }catch(e){if(e?.name==='SecurityError')throw Error('외부 이미지의 보안 제한으로 캡처를 저장할 수 없습니다.');throw e;}
+    finally{canvas.width=0;canvas.height=0;}
 }
 function downloadCapture(file){
     const url=URL.createObjectURL(file),a=document.createElement('a');a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),4000);
