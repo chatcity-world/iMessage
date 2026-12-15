@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.56';
+const ISM_VERSION = '3.34.57';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -1285,7 +1285,7 @@ function job_allowsNoReply() { return currentJobNoReply; }
 
 let currentJobFixed = false;
 
-function buildQuietPrompt(tid, task, typing = typingObservation(tid)) {
+function buildQuietPrompt(tid, task) {
     if (currentJobFixed) {
         const en = settings().outputLang === 'en';
         return [
@@ -1320,7 +1320,7 @@ function buildQuietPrompt(tid, task, typing = typingObservation(tid)) {
         '- Never repeat what was already said or already agreed in the texts (plans, times, "see you later") — every new text says something new. If there is nothing new to say, send nothing.',
         ...langRules(tc?.type === 'group'),
         reactRule(tid, tc?.type === 'group'),
-        userTypingRule(tid, typing),
+        '- Never claim to see the user typing, editing or deleting an unsent draft, or a typing indicator. Unsent text and typing behavior are not available to characters.',
         replyRule(tid),
         wallpaperRule(tid),
         ...(picReady() ? [
@@ -2243,8 +2243,7 @@ async function runQueue() {
                     if (groupJob) { try { await ensureGroupPhotoDescription(job.tid,true); } catch (e) { dlog('group photo analysis fail', String(e?.message||e)); } }
                     try { await ensureWallpaperDescription(job.tid,true); } catch (e) { dlog('wallpaper analysis fail',String(e?.message||e)); }
                 }
-                let typing = job.fixedLines ? null : typingObservation(job.tid);
-                let prompt = buildQuietPrompt(job.tid, job.task, typing);
+                let prompt = buildQuietPrompt(job.tid, job.task);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
                 try {
@@ -2266,12 +2265,10 @@ async function runQueue() {
                     if (seen) photo.cap = seen.slice(0, 300);
                     else window.toastr?.warning?.('지금 연결된 API가 사진을 못 받아서 사진 없이 답장을 받아요. (사진 플러그인을 깔면 Codex가 대신 사진을 봐줘요)', 'iMessage');
                     photoData = null;
-                    typing = job.fixedLines ? null : typingObservation(job.tid);
-                    let p2 = buildQuietPrompt(job.tid, job.task, typing);
+                    let p2 = buildQuietPrompt(job.tid, job.task);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
                     raw = String(await callTexts(job.tid, p2, null) || '');
                 }
-                if (raw.trim()) consumeTypingObservation(typing);
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
                 if (!job.fixedLines) {
                     const tcx = contactById(job.tid);
@@ -2889,8 +2886,7 @@ async function maybeInitiate(reason) {
         const activityAt = idleActivityAt(st);
         const list = cands.map(c => {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
-            const typing = userTypingContext(c.id);
-            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? '; members may keep chatting' : ''}` : ''}${typing ? ' — ' + typing + ' May naturally react to typing behavior, never draft content.' : ''}`;
+            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? '; members may keep chatting' : ''}` : ''}`;
         }).join('\n');
         // 토큰 절약: 메인 대화 전체 대신 최근 스토리 몇 개 + 최근 문자만 짧게 보냄 (실제 선톡 문자는 전체 맥락으로 씀)
         const story = (ctx().chat || []).filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
@@ -2905,7 +2901,7 @@ async function maybeInitiate(reason) {
             timing,
             `Candidates:\n${list}`,
             'Pick only someone not physically with the user who has a natural reason to text (e.g. finished practice, got home, follow-up). If busy, still together, or no reason, pick NONE. Do not repeat old messages.',
-            'Only explicit verified typing observations in the candidate list may be used; never infer typing from silence or an open chat.',
+            'Never infer that the user is typing or editing unsent drafts from silence, past messages, or an open chat.',
             'Output only <pick>exact name</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n') : [
             `A question about ${userName()}'s phone in an ongoing story.`,
@@ -2918,7 +2914,7 @@ async function maybeInitiate(reason) {
             reason === 'return' ? `${userName()} just picked up their phone again after a while of no texting. Time may have passed in the story since the last text — someone may text about what happened meanwhile (finished practice, got home, etc.), or nobody.` : '',
             reason === 'pfp' ? `${pfpRule()}\nWould anyone react to this by texting ${userName()} now? Pick only someone who realistically would care (close friend, crush, partner, sibling, the person who changed it showing it off). If nobody would, say NONE.` : '',
             `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone if it would be natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, keep a chat going, are bored, it has been a while). If nobody would, say NONE.`,
-            'Only explicit verified typing observations in the candidate list may be used; never infer typing from silence or an open chat.',
+            'Never infer that the user is typing or editing unsent drafts from silence, past messages, or an open chat.',
             'Output ONLY <pick>exact name from the list</pick> or <pick>NONE</pick>.',
         ].filter(Boolean).join('\n');
         // 판단 시각을 요청 전에 저장해 새로고침·복귀로 같은 호출이 반복되지 않게 함.
@@ -3550,89 +3546,6 @@ let swallowClicksUntil = 0;
 let threadAtBottom = true, pinBottomUntil = 0; // 대화방 안에서 앱을 닫았으면 다시 열 때 그 방으로
 let currentThread = null;
 let typingThread = null;
-// 실제 입력 이벤트에서 확인한 행동만 기록. 초안 내용은 AI에 전달하지 않음.
-const USER_TYPING_TTL = 6000;
-const USER_TYPING_MEMORY = 120000;
-const USER_TYPING_LONG = 15000;
-let userTyping = null;
-function clearUserTyping() { userTyping = null; }
-function typingInRoom(tid) {
-    return !!tid && phoneOpen && view === 'thread' && currentThread === tid && document.visibilityState === 'visible';
-}
-function typingInputFocused() {
-    const el = $root?.find('.ism-field textarea')[0];
-    return !!el && document.activeElement === el;
-}
-function typingIsActive(state, at) {
-    return !!state?.active && at - state.lastAt < USER_TYPING_TTL && typingInputFocused();
-}
-function noteUserTyping(tid, beforeLength, afterLength, at = Date.now()) {
-    if (!typingInRoom(tid) || !typingInputFocused()) return;
-    if (!beforeLength && !afterLength) return;
-    const delta = afterLength - beforeLength;
-    if (!userTyping || userTyping.tid !== tid || at - userTyping.lastAt >= USER_TYPING_MEMORY || userTyping.sent) {
-        userTyping = { tid, lastAt: at, startAt: at, active: false, starts: 0, erasures: 0, deleted: 0, counted: false, long: false, sent: false, seenActive: 0, seenStarts: 0, seenErasures: 0, seenLong: false };
-    }
-    const t = userTyping;
-    const wasActive = typingIsActive(t, at);
-    // 실제 마지막 입력까지의 시간만 계산. 읽기/대기 시간을 입력 지속 시간에 더하지 않음.
-    if (wasActive && at - t.startAt >= USER_TYPING_LONG) t.long = true;
-    if (afterLength > 0 && !wasActive) { t.starts++; t.startAt = at; }
-    if (delta < 0) {
-        t.deleted += -delta;
-        if (!t.counted && (afterLength === 0 || t.deleted >= 3)) { t.erasures++; t.counted = true; }
-    } else if (delta > 0) {
-        t.deleted = 0;
-        t.counted = false;
-    }
-    t.active = afterLength > 0;
-    t.lastAt = at;
-}
-function stopUserTyping() {
-    if (userTyping) userTyping.active = false;
-}
-function finishUserTyping(tid, at = Date.now()) {
-    if (!userTyping || userTyping.tid !== tid || at - userTyping.lastAt >= USER_TYPING_MEMORY) return;
-    stopUserTyping();
-    if (userTyping.erasures >= 2 || userTyping.starts >= 2 || userTyping.long) userTyping.sent = true;
-    else clearUserTyping();
-}
-function typingObservation(tid, at = Date.now()) {
-    const t = userTyping;
-    if (!typingInRoom(tid) || !t || t.tid !== tid || at - t.lastAt >= USER_TYPING_MEMORY) return null;
-    const active = typingIsActive(t, at);
-    const newActive = active && t.starts > t.seenActive;
-    const repeated = t.erasures - t.seenErasures >= 2;
-    const restarted = t.starts - t.seenStarts >= 2;
-    const long = t.long && !t.seenLong;
-    if (!newActive && !repeated && !restarted && !long) return null;
-    const parts = [];
-    if (repeated) parts.push('repeatedly typed and erased their draft');
-    if (restarted && !repeated) parts.push('repeatedly started and stopped typing');
-    if (long) parts.push('spent a long time typing');
-    if (active) parts.push('is typing now');
-    else if (t.sent) parts.push('has since sent a message');
-    else parts.push('stopped without sending');
-    return { state: t, text: 'The user ' + parts.join('; ') + '.', activeRun: active ? t.starts : 0, starts: restarted ? t.starts : 0, erasures: repeated ? t.erasures : 0, long };
-}
-function userTypingContext(tid, at = Date.now()) {
-    return typingObservation(tid, at)?.text || '';
-}
-function consumeTypingObservation(obs) {
-    if (!obs || userTyping !== obs.state) return;
-    const t = obs.state;
-    t.seenActive = Math.max(t.seenActive, obs.activeRun);
-    t.seenStarts = Math.max(t.seenStarts, obs.starts);
-    t.seenErasures = Math.max(t.seenErasures, obs.erasures);
-    t.seenLong ||= obs.long;
-}
-function userTypingRule(tid, obs = typingObservation(tid)) {
-    const guard = 'Only the current verified typing observation is evidence of actual typing. Opening, reading, being online, silence, past dialogue or recently sent texts are NOT evidence. Never invent or repeat claims of seeing typing, erased drafts, or a typing indicator; never claim to know unsent text.';
-    return obs
-        ? '- VERIFIED TYPING OBSERVATION: ' + obs.text + ' ' + guard + ' React only if natural, or ignore it.'
-        : '- NO NEW VERIFIED TYPING OBSERVATION. ' + guard + ' Do not mention seeing the user type or erase anything in this turn.';
-}
-
 let composeSel = [];
 let composeInviteTid = null; // 사람 추가를 시작한 대화방, 일반 새 메시지와 구분
 let searchQ = '';
@@ -3793,7 +3706,6 @@ const drafts = {};
 const replyDrafts = new Map();
 function setView(v) {
     if(v!=='thread')closeReplyFocus();
-    clearUserTyping();
     $root?.find('.ism-mention-picker').hide().removeData('mentionSnapshot');
     view = v;
     $root.find('.ism-screen').attr('data-view', v);
@@ -4428,14 +4340,9 @@ function bindUI() {
         const id=mentionButton(e)?.dataset.mention;
         if(id)selectMention(id,$mentionPicker.data('mentionSnapshot'));
     });
-    const send = () => { mentionPress=null; $mentionPicker.hide().removeData('mentionSnapshot'); const v=$ta.val(),tid=currentThread; if(!String(v||'').trim()) {stopUserTyping();return;} finishUserTyping(tid); const replyTo=replyDrafts.get(tid); if(!activeReplyFocus(tid))replyDrafts.delete(tid); $ta.val(''); if(tid)delete drafts[tid]; resize(); renderReplyComposer(tid); if(tid)sendUserText(tid,v,replyTo); };
-    $ta.on('input', e => {
+    const send = () => { mentionPress=null; $mentionPicker.hide().removeData('mentionSnapshot'); const v=$ta.val(),tid=currentThread; if(!String(v||'').trim()) return; const replyTo=replyDrafts.get(tid); if(!activeReplyFocus(tid))replyDrafts.delete(tid); $ta.val(''); if(tid)delete drafts[tid]; resize(); renderReplyComposer(tid); if(tid)sendUserText(tid,v,replyTo); };
+    $ta.on('input', () => {
         const value = String($ta.val() || '');
-        // 초안 본문은 기존 UI 보관용으로만 사용. 입력 감지에는 길이 변화만 전달.
-        const before = String(drafts[currentThread] || '');
-        if (e.originalEvent?.isTrusted && document.activeElement === $ta[0] && currentThread && view === 'thread' && before !== value) {
-            noteUserTyping(currentThread, before.trim().length, value.trim().length);
-        }
         if (currentThread && view === 'thread') drafts[currentThread] = value;
         resize();
         renderMentionPicker($ta[0]);
@@ -4463,7 +4370,7 @@ function bindUI() {
     window.visualViewport?.addEventListener('resize', () => setTimeout(refreshCaret, 120));
     $root.on('pointerdown', '.ism-inputbar', (e) => dlog('tap inputbar', e.target.tagName + '.' + String(e.target.className).slice(0, 20)));
     document.addEventListener('focusin', (e) => { if (phoneOpen && !$root[0].contains(e.target)) dlog('focus went outside app', e.target.id || e.target.tagName); }, true);
-    $ta.on('blur', () => { if (!mentionPress) $mentionPicker.hide().removeData('mentionSnapshot'); stopUserTyping(); $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
+    $ta.on('blur', () => { if (!mentionPress) $mentionPicker.hide().removeData('mentionSnapshot'); $root.removeClass('ism-kb'); setTimeout(updateViewport, 300); });
     $ta.on('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
     });
@@ -5215,7 +5122,6 @@ function closePhone(e) {
     dlog('close phone', e?.type || 'code', e?.target?.className?.toString?.().slice(0, 40) || '');
     closeReplyFocus();
     phoneOpen = false;
-    clearUserTyping();
     resumeThread = view === 'thread' && currentThread ? currentThread : (view === 'compose' ? composeInviteTid : null);
     resetCompose();
     closeSheet();
@@ -6081,7 +5987,6 @@ jQuery(async () => {
     if (T.GROUP_UPDATED) ev.on(T.GROUP_UPDATED, () => rerender());
 
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState !== 'visible') clearUserTyping();
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
         if (document.visibilityState === 'visible') initIdleClock();
     });
