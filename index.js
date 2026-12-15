@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.46';
+const ISM_VERSION = '3.34.47';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -863,9 +863,9 @@ function bindReplySwipe() {
 }
 // Shared conversation wallpapers; no arbitrary remote URL from model output.
 const WALLPAPERS={
-    sky:{name:'하늘',desc:'soft blue and white sky gradient',css:'linear-gradient(155deg,#a9d8ff,#edf6ff 65%,#bed4ff)'},
-    water:{name:'물',desc:'soft blue teal water-like gradient',css:'linear-gradient(150deg,#8cd5dd,#d9f2ef 50%,#b2c8ee)'},
-    aurora:{name:'오로라',desc:'pastel lavender and mint aurora gradient',css:'radial-gradient(ellipse at 15% 20%,#c7b7f7,transparent 60%),radial-gradient(ellipse at 85% 60%,#8edbd0,transparent 65%),#e1e7ff'},
+    sky:{name:'하늘',desc:'soft blue sky with warm peach clouds',css:'radial-gradient(ellipse at 22% 73%,#fff0dcbd,transparent 53%),radial-gradient(ellipse at 85% 43%,#f9e0e99c,transparent 46%),linear-gradient(180deg,#638fc4 0%,#a9c9e7 43%,#f8d7bf 83%,#eebaa1 100%)'},
+    water:{name:'물',desc:'soft blue water with luminous ripples',css:'repeating-linear-gradient(168deg,transparent 0%,#ffffff22 8%,#ffffff70 12%,transparent 19%),radial-gradient(ellipse at 30% 78%,#f5faffb0,transparent 64%),linear-gradient(175deg,#328fae,#85bdcf 43%,#c9dbe7 76%,#94aabc)'},
+    aurora:{name:'오로라',desc:'luminous teal and blue aurora on a deep indigo sky',css:'linear-gradient(115deg,transparent 8%,#29e9d51a 18%,#4cf3d994 23%,transparent 31%,#1f9be555 38%,#67efd977 43%,transparent 54%,#5765ee88 68%,transparent 86%),radial-gradient(ellipse at 31% 30%,#0cae9bbb,transparent 49%),radial-gradient(ellipse at 77% 78%,#505ccead,transparent 58%),linear-gradient(160deg,#071e32,#12374e 45%,#22295f)'},
     rose:{name:'핑크',desc:'soft pink gradient',css:'linear-gradient(160deg,#f1c8d8,#fff1e9)'},
     sand:{name:'샌드',desc:'warm cream and sand gradient',css:'linear-gradient(160deg,#f3e1c8,#fff8ef)'},
     lavender:{name:'라벤더',desc:'soft lavender gradient',css:'linear-gradient(150deg,#ded1f7,#f6f2ff)'}
@@ -930,15 +930,39 @@ async function applyUserWallpaper(tid,choice){
     if(settings().enabled&&settings().autoReply){currentOrigin=null;generateTexts(tid,groupEventText(ev)+' React only if natural; no invented photo details. You may output [NO_REPLY].',{allowNoReply:true});}
 }
 function openWallpaperSheet(tid){
-    const st=store(),th=thread(tid);if(!th)return;let choice=th.wallpaper?{...th.wallpaper}:{type:'default'},dirty=false;
-    $root.find('.ism-sheet').remove();const $s=$(`<div class="ism-sheet ism-wallpaper-sheet"><div class="ism-sheet-box"><div class="ism-gphoto-head"><button data-wall="cancel">취소</button><b>배경</b><button data-wall="save">완료</button></div><div class="ism-wall-preview"><span>iMessage</span><i>안녕!</i><b>안녕 :)</b></div><div class="ism-wall-grid"><button data-wall="default">없음</button>${Object.entries(WALLPAPERS).map(([id,p])=>`<button data-preset="${id}"><i style="background:${p.css}"></i>${p.name}</button>`).join('')}<button data-wall="upload">사진 선택</button></div><input type="file" accept="image/*" class="ism-wall-file" hidden><div class="ism-gphoto-shared"></div></div></div>`);
-    const photos=groupPhotoOptions(tid,'user');if(photos.length)$s.find('.ism-gphoto-shared').html('<small>공유한 사진</small><div>'+photos.map(m=>`<button data-wall-shared="${esc(m.id)}"><img src="${esc(m.img)}"></button>`).join('')+'</div>');
+    const st=store(),th=thread(tid),tc=contactById(tid);
+    if(!th||!tc)return;
+    let choice=th.wallpaper?{...th.wallpaper}:{type:'default'},dirty=false,uploadTicket=0,loading=false;
+    $root.find('.ism-sheet').remove();
+    const tile=(attr, label, body)=>`<button type="button" class="ism-wall-tile" ${attr} aria-pressed="false"><span class="ism-wall-swatch">${body}<span class="ism-wall-check" aria-hidden="true">✓</span></span><span class="ism-wall-label">${esc(label)}</span></button>`;
+    const $s=$(`<div class="ism-sheet ism-wallpaper-sheet"><div class="ism-sheet-box">
+      <div class="ism-wall-head"><button type="button" data-wall="cancel" aria-label="취소"><svg viewBox="0 0 24 24" width="19" height="19"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><b>배경사진 변경</b><button type="button" data-wall="save" aria-label="완료"><svg viewBox="0 0 24 24" width="21" height="21"><path d="m5 12 5 5 9-10" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
+      <div class="ism-wall-preview"><div class="ism-wall-preview-head">${avatarHtml(tc,34)}<span>${esc(tc.name)}</span></div><div class="ism-wall-preview-msgs"><div class="ism-wall-sample them">안녕!</div><div class="ism-wall-sample me">안녕 :)</div><div class="ism-wall-sample them">오늘 뭐 해?</div></div><div class="ism-wall-preview-field">iMessage</div></div>
+      <div class="ism-wall-section-title">배경</div><div class="ism-wall-grid">
+      ${tile('data-wall="default"','기본','<span class="ism-wall-art ism-wall-default"></span>')}
+      ${tile('data-wall="upload"','사진 선택','<span class="ism-wall-art ism-wall-upload"><svg viewBox="0 0 32 32" width="28" height="28" fill="none"><rect x="4" y="5" width="24" height="22" rx="5" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="12" r="2.5" fill="currentColor"/><path d="m5 23 7-7 5 5 4-4 6 6" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></span>')}
+      ${Object.entries(WALLPAPERS).map(([id,p])=>tile('data-preset="'+id+'"',p.name,'<span class="ism-wall-art" style="background-image:'+esc(p.css)+'"></span>')).join('')}
+      </div><input type="file" accept="image/*" class="ism-wall-file" hidden><div class="ism-wall-shared"></div>
+    </div></div>`);
+    const photos=groupPhotoOptions(tid,'user');
+    if(photos.length)$s.find('.ism-wall-shared').html('<div class="ism-wall-section-title">공유한 사진</div><div class="ism-wall-grid">'+photos.map(m=>tile('data-wall-shared="'+esc(m.id)+'"','', '<img class="ism-wall-art" src="'+esc(m.img)+'" alt="공유 사진">')).join('')+'</div>');
     const alive=()=>store()===st&&st.threads[tid]===th&&currentThread===tid&&$s[0].isConnected;
-    const preview=()=>{let p=choice.type==='shared'?{type:'image',value:photos.find(m=>m.id===choice.value)?.img}:choice.type==='default'?null:choice;paintWallpaper($s.find('.ism-wall-preview')[0],p);};
-    $s.on('click','[data-wall]',function(){if(!alive())return;const a=this.dataset.wall;if(a==='cancel'){closeSheet();return;}if(a==='save'){if(dirty)applyUserWallpaper(tid,choice);closeSheet();return;}if(a==='upload'){$s.find('.ism-wall-file')[0].click();return;}if(a==='default'){choice={type:'default'};dirty=true;preview();}});
-    $s.on('click','[data-preset]',function(){choice={type:'preset',value:this.dataset.preset};dirty=true;preview();});
-    $s.on('click','[data-wall-shared]',function(){choice={type:'shared',value:this.dataset.wallShared};dirty=true;preview();});
-    $s.on('change','.ism-wall-file',async function(){const f=this.files?.[0];if(!f)return;try{const v=await readImage(f,768,false);if(alive()){choice={type:'image',value:v};dirty=true;preview();}}catch{window.toastr?.error?.('배경 사진을 읽지 못했어요.','iMessage');}});
+    const preview=()=>{
+        const p=choice.type==='shared'?{type:'image',value:photos.find(m=>m.id===choice.value)?.img}:choice.type==='default'?null:choice;
+        paintWallpaper($s.find('.ism-wall-preview')[0],p);
+        const savedShared=choice.type==='image'&&photos.find(m=>m.img===choice.value);
+        $s.find('.ism-wall-tile').each(function(){
+            const d=this.dataset;
+            const selected=d.wall==='default'?choice.type==='default':d.wall==='upload'?choice.type==='image'&&!savedShared:d.preset?choice.type==='preset'&&choice.value===d.preset:d.wallShared?(choice.type==='shared'&&choice.value===d.wallShared)||savedShared?.id===d.wallShared:false;
+            this.classList.toggle('selected',!!selected);this.setAttribute('aria-pressed',String(!!selected));
+        });
+        $s.find('[data-wall="save"]').prop('disabled',loading);
+    };
+    const select=p=>{uploadTicket++;loading=false;choice=p;dirty=true;preview();};
+    $s.on('click','[data-wall]',function(){if(!alive())return;const a=this.dataset.wall;if(a==='cancel'){uploadTicket++;closeSheet();return;}if(a==='save'){if(loading)return;if(dirty)applyUserWallpaper(tid,choice);closeSheet();return;}if(a==='upload'){$s.find('.ism-wall-file')[0].click();return;}if(a==='default')select({type:'default'});});
+    $s.on('click','[data-preset]',function(){if(alive()&&Object.prototype.hasOwnProperty.call(WALLPAPERS,this.dataset.preset))select({type:'preset',value:this.dataset.preset});});
+    $s.on('click','[data-wall-shared]',function(){if(alive()&&photos.some(m=>m.id===this.dataset.wallShared))select({type:'shared',value:this.dataset.wallShared});});
+    $s.on('change','.ism-wall-file',async function(){const f=this.files?.[0];this.value='';if(!f||!alive())return;const ticket=++uploadTicket;loading=true;preview();try{const v=await readImage(f,768,false);if(alive()&&ticket===uploadTicket)select({type:'image',value:v});}catch{if(alive()&&ticket===uploadTicket)window.toastr?.error?.('배경 사진을 읽지 못했어요.','iMessage');}finally{if(alive()&&ticket===uploadTicket){loading=false;preview();}}});
     $root.find('.ism-screen').append($s);preview();requestAnimationFrame(()=>$s.addClass('show'));
 }
 
@@ -3968,7 +3992,7 @@ function bindUI() {
   <div class="ism-sheet-box">
     <div class="ism-sheet-preview">${esc(tc.name)}</div>
     ${tc.type === 'group' ? '<button data-h="rename">그룹 이름 변경</button><button data-h="gphoto">그룹 사진 변경</button>' : ''}
-    <button data-h="wallpaper">배경</button>
+    <button data-h="wallpaper">배경사진 변경</button>
     <button data-h="invite">사람 추가</button>
     <button data-h="clear" class="danger">대화 내용 전체 삭제</button>
   </div>
