@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.47';
+const ISM_VERSION = '3.34.48';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -766,11 +766,11 @@ let replyFocus = null;
 const inlineDrafts = new Map();
 function replyCountLabel(n, en = isEnUI()) { return en ? n+' '+(n===1?'Reply':'Replies') : n+'개의 답장'; }
 function repliesFor(tid,id) { return threadMessages(tid).filter(m=>m.replyTo===id); }
-function replyCountHtml(tid,m,n) {
-    if(!n)return '';
+function replyCountHtml(tid,m,n,metaHtml='') {
+    if(!n)return metaHtml;
     const side=m.sender==='user'?'me':'them';
     const grp=contactById(tid)?.type==='group'?' grp':'';
-    return `<div class="ism-reply-count-row ${side}${grp}"><button type="button" class="ism-reply-count" data-quote="${esc(m.id)}">${esc(replyCountLabel(n))}</button></div>`;
+    return `<div class="ism-reply-count-row ${side}${grp}"><button type="button" class="ism-reply-count" data-quote="${esc(m.id)}">${esc(replyCountLabel(n))}</button>${metaHtml}</div>`;
 }
 function replyQuoteHtml(tid,m,side) {
     const q=quotedMessage(tid,m.replyTo);
@@ -778,7 +778,10 @@ function replyQuoteHtml(tid,m,side) {
     const grp=contactById(tid)?.type==='group'?' grp':'';
     const body=q?(q.img||q.pic?(isEnUI()?'Photo':'사진'):String(q.text||'')):(isEnUI()?'Message unavailable':'메시지를 사용할 수 없음');
     const name=q&&grp?(q.sender==='user'?userName():threadName(q.sender)):'';
-    return `<div class="ism-inline-quote ${source} to-${side}${grp}"><button type="button" class="ism-quote-jump" data-quote="${esc(m.replyTo)}" ${q?'':'disabled'}>${q?.img?`<img src="${esc(q.img)}" alt="${isEnUI()?'Photo':'사진'}">`:''}<span>${name?`<small>${esc(name)}</small>`:''}<span class="ism-inline-original">${esc(body)}</span></span></button><span class="ism-inline-curve" aria-hidden="true"></span></div>`;
+    const tail='<svg class="ism-inline-tail" viewBox="0 0 21 13" aria-hidden="true" focusable="false"><path class="ism-inline-tail-fill" d="M4.5 .5 H21 V12.5 H16 C12 12.5 10.2 11.1 8.6 9.4 C6.3 11.2 3.7 12.2 .8 12 C3.2 9.6 4.5 5.7 4.5 .5Z"/><path class="ism-inline-tail-stroke" d="M4.5 .5 C4.5 5.7 3.2 9.6 .8 12 C3.7 12.2 6.3 11.2 8.6 9.4 C10.2 11.1 12 12.5 16 12.5 H21"/></svg>';
+    const sameSide=source===side;
+    const curve=sameSide?'<svg class="ism-inline-curve short" viewBox="0 0 8 15" aria-hidden="true" focusable="false"><path d="M3 2 V12"/></svg>':'<svg class="ism-inline-curve" viewBox="0 0 29 35" aria-hidden="true" focusable="false"><path d="M3 2 V15 C3 25 10 31 19 31 H25"/></svg>';
+    return `<div class="ism-inline-quote ${source} to-${side}${grp}"><button type="button" class="ism-quote-jump" data-quote="${esc(m.replyTo)}" ${q?'':'disabled'}>${q?.img?`<img src="${esc(q.img)}" alt="${isEnUI()?'Photo':'사진'}">`:''}<span>${name?`<small>${esc(name)}</small>`:''}<span class="ism-inline-original">${esc(body)}</span></span>${tail}</button>${curve}</div>`;
 }
 function replyFocusKey(tid,id){return JSON.stringify([tid,id]);}
 function activeReplyFocus(tid=currentThread){return replyFocus?.tid===tid?replyFocus:null;}
@@ -5314,22 +5317,23 @@ function renderThread() {
             html += `<div class="ism-bubble${breaksAfter ? ' tail' : ''}${isEmojiOnly ? ' emoji' : ''}">${mentionHtml(tid,m.text).replace(/\n/g, '<br>')}` +
                 (m.tr && !isEmojiOnly ? `<div class="ism-tr">${mentionHtml(tid,m.tr)}</div>` : '') + `${tb}</div></div>`;
         }
-        html+=replyCountHtml(tid,m,replyCounts.get(m.id)||0);
+        let metaHtml='';
         // 시간 표시: 같은 사람이 같은 분에 보낸 묶음의 마지막 말풍선 아래 한 번
         const sameMinuteNext = next && next.sender === m.sender && next.time === m.time;
         if (m.translating) {
-            html += '<div class="ism-msgtime me ism-translating"><i class="ism-spin"></i>번역 중…</div>';
+            metaHtml += '<div class="ism-msgtime me ism-translating"><i class="ism-spin"></i>번역 중…</div>';
         } else if (i === lastUserIdx) {
             const nextOther = msgs.slice(lastUserIdx + 1).find(x => x.sender !== 'user');
             const rt = nextOther ? fromStamp(nextOther.time) : null;
             const tth = store()?.threads?.[tid];
             const seen = tth?.seenAt && tth.seenId === m.id ? fromStamp(tth.seenAt) : null;
             const readAt = rt || seen;
-            if (!isGroup) html += `<div class="ism-receipt">${repliedAfter || readAt ? `<b>${isEnUI() ? 'Read' : '읽음'}</b> ${readAt ? fmtClock(readAt) : ''}` : `${isEnUI() ? 'Delivered' : '전송됨'} ${fmtClock(d)}`}</div>`;
-            else html += `<div class="ism-msgtime me">${fmtClock(d)}</div>`;
+            if (!isGroup) metaHtml += `<div class="ism-receipt">${repliedAfter || readAt ? `<b>${isEnUI() ? 'Read' : '읽음'}</b> ${readAt ? fmtClock(readAt) : ''}` : `${isEnUI() ? 'Delivered' : '전송됨'} ${fmtClock(d)}`}</div>`;
+            else metaHtml += `<div class="ism-msgtime me">${fmtClock(d)}</div>`;
         } else if (!sameMinuteNext) {
-            html += `<div class="ism-msgtime ${side}${isGroup && side === 'them' ? ' grp' : ''}">${fmtClock(d)}</div>`;
+            metaHtml += `<div class="ism-msgtime ${side}${isGroup && side === 'them' ? ' grp' : ''}">${fmtClock(d)}</div>`;
         }
+        html+=replyCountHtml(tid,m,replyCounts.get(m.id)||0,metaHtml);
         prevTime = d;
     });
     if (memberNotices.has(msgs.length)) html += memberNotices.get(msgs.length);
