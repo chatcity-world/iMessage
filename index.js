@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.40';
+const ISM_VERSION = '3.34.41';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -323,10 +323,12 @@ function membershipMemory(tid, viewers) {
 // 단톡 프로필은 채팅 메타데이터에 저장. 변경 이력은 기존 참여 이벤트와 같은 열람 범위를 사용.
 const GROUP_EMOJI = ['🍻','🐈','🖤','🔥','🎮','🍕','🐺','🎓','✈️','💋','🏠','🍀','🎉','😂','🫶','🌙','🎧','☕'];
 const GROUP_COLORS = ['#64748b','#506fa9','#a16692','#668b80','#c18056','#7968ab'];
+const GROUP_COLOR_NAMES = ['slate gray','muted blue','muted rose','sage green','warm caramel','muted purple'];
 function groupPhotoLabel(photo) {
     if (!photo) return 'default member avatars';
-    if (photo.type === 'emoji') return 'emoji ' + photo.value;
-    if (photo.type === 'monogram') return 'monogram ' + photo.value;
+    const color = GROUP_COLOR_NAMES[GROUP_COLORS.indexOf(photo.color)] || GROUP_COLOR_NAMES[0];
+    if (photo.type === 'emoji') return 'emoji ' + photo.value + ' on a ' + color + ' background';
+    if (photo.type === 'monogram') return 'monogram ' + photo.value + ' on a ' + color + ' background';
     return photo.desc ? 'photo: ' + photo.desc : 'a custom uploaded group photo (contents unknown unless described)';
 }
 function groupEventText(ev, ko = false) {
@@ -352,7 +354,7 @@ function groupAction(tid, actor, kind, value, time) {
         if (p?.type === 'shared') {
             const m = groupPhotoOptions(tid, actor).find(m => m.id === p.value);
             if (!m) return null;
-            p = { type: 'image', value: m.img, desc: String(m.cap || m.pic || 'previously shared photo').replace(/^\s*[^|]{1,120}\|\s*/, '').slice(0, 250) };
+            p = { type: 'image', value: m.img, desc: String(m.cap || m.pic || '').replace(/^\s*[^|]{1,120}\|\s*/, '').slice(0, 250) };
         }
         if (p?.type === 'emoji') {
             const v = String(p.value || '').trim();
@@ -368,11 +370,13 @@ function groupAction(tid, actor, kind, value, time) {
             if (typeof p.value !== 'string' || !/^(data:image\/(?:jpeg|png|webp|gif);base64,|https?:\/\/|\/)/i.test(p.value)) return null;
             p = {type:'image',value:p.value,desc:String(p.desc || '').slice(0,250)};
         } else if (p !== null) return null;
-        if (JSON.stringify(g.photo || null) === JSON.stringify(p)) return null;
+        if (JSON.stringify(g.photo ? {type:g.photo.type,value:g.photo.value,...(g.photo.color ? {color:g.photo.color}:{}),...(g.photo.desc !== undefined ? {desc:g.photo.desc}: {})} : null) === JSON.stringify(p)) return null;
+        if (p?.type === 'image' && g.photo?.type === 'image' && p.value === g.photo.value) return null;
         if (p) g.photo = p; else delete g.photo;
         label = groupPhotoLabel(p);
     } else return null;
-    const ev = {kind, actor, actorName: actor === 'user' ? userName() : threadName(actor), value: label, audience:[...g.members], after:th.messages[th.messages.length-1]?.id || null, index:th.messages.length, time:time || nextStamp(tid,actor)};
+    const ev = {kind, actor, actorName: actor === 'user' ? userName() : threadName(actor), value: label, ...(kind === 'photo' ? {photoEventId: uid()} : {}), audience:[...g.members], after:th.messages[th.messages.length-1]?.id || null, index:th.messages.length, time:time || nextStamp(tid,actor)};
+    if (kind === 'photo' && g.photo) g.photo.eventId = ev.photoEventId;
     (th.memberEvents ||= []).push(ev);
     return ev;
 }
@@ -387,10 +391,55 @@ function parseGroupAction(line, members, leaving) {
     if (!p) return null;
     return {sender:who.id,text:'',groupAction:{kind:'photo',value:{type:p[1].toLowerCase(),value:p[2].trim()}}};
 }
+
+// 그룹 이미지의 실제 내용을 한 번 분석하고, 해당 변경 이벤트와 현재 프로필에 저장.
+const groupPhotoAnalysis = new WeakMap();
+function storeGroupPhotoDescription(g, th, photo, desc) {
+    if (g.photo !== photo || !desc) return false;
+    photo.desc = desc;
+    const events = th?.memberEvents || [];
+    const ev = photo.eventId
+        ? events.find(e => e.photoEventId === photo.eventId)
+        : [...events].reverse().find(e => e.kind === 'photo');
+    if (ev) ev.value = groupPhotoLabel(photo);
+    return true;
+}
+async function ensureGroupPhotoDescription(tid, inQueue = false) {
+    const st = store(), g = groupRecord(tid), th = st?.threads?.[tid], p = g?.photo;
+    if (p?.type !== 'image' || p.desc || p.analysisAttempted) return;
+    if (groupPhotoAnalysis.has(p)) return await groupPhotoAnalysis.get(p);
+    const valid = () => store() === st && groupRecord(tid) === g && g.photo === p;
+    const work = (async () => {
+        if (picPluginCheck) { try { await picPluginCheck; } catch {} }
+        if (!valid()) return;
+        if (!picPlugin && !inQueue && (ourGenerating || mainBusy())) return;
+        let data;
+        try { data = await refImage(p.value); } catch {}
+        if (!valid() || !data) return;
+        let desc = '';
+        if (picPlugin) {
+            try { desc = await describeViaPlugin(data); } catch(e) { dlog('group photo describe plugin fail',String(e?.message||e).slice(0,100)); }
+        }
+        if (!desc && valid() && !apiNoVisionGet() && (inQueue || (!ourGenerating && !mainBusy()))) {
+            try {
+                const raw = String(await callQuiet('Describe only what is actually visible in the attached group profile image, in one short English sentence (subjects, objects, scene, colors, visible text). Do not guess identities, relationships, story facts or hidden details. Output ONLY <description>the visual description</description>. If you cannot see the image, output ONLY <description>UNKNOWN</description>.',forceChIdFor(tid),data)||'').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi,'');
+                desc = raw.match(/<description>([\s\S]*?)<\/description>/i)?.[1] || '';
+            } catch(e) { dlog('group photo describe vision fail',String(e?.message||e).slice(0,100)); }
+        }
+        if (!valid()) return;
+        desc = String(desc||'').replace(/\s+/g,' ').trim().slice(0,250);
+        p.analysisAttempted = true;
+        if (desc && !/^(unknown|none|cannot see|no image|unable to)/i.test(desc)) storeGroupPhotoDescription(g, th, p, desc);
+        await persist();
+    })();
+    groupPhotoAnalysis.set(p,work);
+    try { await work; } finally { groupPhotoAnalysis.delete(p); }
+}
+
 function groupProfileRule(tid) {
     const g = groupRecord(tid);
     if (!g) return '';
-    const photos = groupPhotoOptions(tid).map(m => m.id + ': ' + String(m.cap || m.pic || 'previously shared photo').replace(/^\s*[^|]{1,120}\|\s*/, '').slice(0,160)).join('; ');
+    const photos = groupPhotoOptions(tid).map(m => m.id + ': ' + String(m.cap || m.pic || 'previously shared photo').replace(/^\s*[^|]{1,120}\|\s*/, '').slice(0,160) + ' (known only to ' + audienceNames(messageAudience(tid,m)) + ')').join('; ');
     return '- Current group name: ' + g.name + '; current group photo: ' + groupPhotoLabel(g.photo) + '. Any current member may occasionally change the name or photo if it naturally fits their personality and the chat. Use an exact member name on a separate line inside <sms>: Name: [GROUP_NAME: new name] or Name: [GROUP_PHOTO: EMOJI | emoji], [GROUP_PHOTO: MONOGRAM | initials], [GROUP_PHOTO: DEFAULT]' + (photos ? ', or [GROUP_PHOTO: SHARED | exact photo ID] (only a photo that member actually received). Recent photo IDs: ' + photos : '') + '. Do not force changes, invent an uploaded photo, or repeat a change. Other members may naturally react to a real change in the same generation or later, or ignore it.';
 }
 
@@ -775,6 +824,8 @@ function updateInjection(forceEmpty = false) {
                     `[Private chat knowledge — participants: ${audience}. Only these people can know its contents directly. Every other character, including off-screen or unregistered NPCs, is unaware unless the story has established that they were told, shown, or otherwise actually learned the specific information.]`,
                 ];
                 const tracked = membershipTracked(tid);
+                const group = groupRecord(tid);
+                if (group) parts.push('Current group profile: ' + group.name + '; ' + groupPhotoLabel(group.photo) + '. Only current group members can see this current profile.');
                 const summary = scopedSummary(tid, threadPeople(tid), true);
                 if (tracked) parts.push('Membership changed: line-level Known only labels below override the current participant list. Former members retain earlier knowledge; re-added members never saw messages sent while absent.');
                 if (summary) parts.push(`Earlier (summary): ${summary}`);
@@ -1861,6 +1912,7 @@ async function runQueue() {
                     }
                     try { await ensureVoices(job.tid); } catch { /* ignore */ }
                     try { await ensureRelations(job.tid); } catch { /* ignore */ }
+                    if (groupJob) { try { await ensureGroupPhotoDescription(job.tid,true); } catch (e) { dlog('group photo analysis fail', String(e?.message||e)); } }
                 }
                 let typing = job.fixedLines ? null : typingObservation(job.tid);
                 let prompt = buildQuietPrompt(job.tid, job.task, typing);
@@ -1978,7 +2030,7 @@ async function runQueue() {
                 if (groupJob && !isUser && (!initialMembers.has(items[i].sender) || !threadPeople(job.tid).includes(items[i].sender))) continue;
                 if (items[i].groupAction) {
                     const ev = groupJob && !isUser && groupAction(job.tid, items[i].sender, items[i].groupAction.kind, items[i].groupAction.value, baseMs === null ? null : toStamp(new Date(baseMs + accSec * 1000)));
-                    if (ev) { setTyping(job.tid, false); rerender(); await persist(); notifyIncoming(job, {sender:items[i].sender,text:groupEventText(ev,true),groupNotice:true}); }
+                    if (ev) { setTyping(job.tid, false); rerender(); await persist(); if(ev.kind==='photo') { try { await ensureGroupPhotoDescription(job.tid,true); } catch {} } notifyIncoming(job, {sender:items[i].sender,text:groupEventText(ev,true),groupNotice:true}); }
                     continue;
                 }
                 if (items[i].leave) {
@@ -3341,10 +3393,12 @@ async function applyUserGroupAction(tid, kind, value) {
     rerender();
     await persist();
     if (store() !== st || !groupRecord(tid)) return;
+    if (kind === 'photo') { try { await ensureGroupPhotoDescription(tid); } catch(e) { dlog('group photo analysis fail',String(e?.message||e)); } }
+    if (store() !== st || !groupRecord(tid) || (kind === 'photo' && (groupRecord(tid).photo?.eventId || null) !== (value === null ? null : ev.photoEventId))) return;
     // 유저의 그룹 설정 변경은 정상적인 그룹 상호작용 1회로 처리, 반응은 강제하지 않음.
     if (settings().autoReply && settings().enabled) {
         currentOrigin = null;
-        generateTexts(tid, groupEventText(ev) + ' Members may naturally react to this change, continue the conversation, or output ONLY [NO_REPLY]. Do not invent the contents of an uploaded photo.', {allowNoReply:true});
+        generateTexts(tid, groupEventText(ev) + ' Members may naturally react to this change, continue the conversation, or output ONLY [NO_REPLY]. Use the stored visual description if available; if unavailable do not invent the contents of the photo.', {allowNoReply:true});
     }
 }
 function openGroupPhotoSheet(tid) {
