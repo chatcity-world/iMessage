@@ -2039,3 +2039,91 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-launcher .ism-mention-badge,#ism_inbtn .ism-mention-badge{position:absolute;top:-6px;left:-6px;border-radius:50%;width:20px;height:20px;background:#007aff;color:#fff;font:700 13px/20px -apple-system,sans-serif;text-align:center;pointer-events:none;z-index:2}
 #ism_inbtn{position:relative}
 #ism_inbtn .ism-mention-badge{width:15px;height:15px;font-size:10px;line-height:15px;top:-4px;left:-4px}
+
+/* Draft mention highlighting: preserve native textarea, caret and IME. */
+#ism-root .ism-field .ism-draft-mirror {
+    position:absolute; z-index:0; box-sizing:border-box; margin:0; border:0;
+    overflow:hidden; pointer-events:none!important; user-select:none!important;
+    -webkit-user-select:none!important; background:transparent!important;
+    color:var(--ism-text)!important; white-space:pre-wrap; overflow-wrap:break-word;
+}
+#ism-root .ism-field .ism-draft-mirror[hidden] { display:none!important; }
+#ism-root#ism-root .ism-field.ism-draft-highlight textarea {
+    position:relative; z-index:1; color:transparent!important;
+    -webkit-text-fill-color:transparent!important; background-color:transparent!important;
+}
+#ism-root .ism-draft-mirror .ism-draft-mention {
+    color:var(--ism-blue,#007aff)!important; font:inherit; letter-spacing:inherit;
+}
+
+/* Conversation replies and shared backgrounds */
+#ism-root .ism-quote-row{display:flex;padding:4px 16px 2px;align-items:center;min-width:0}
+#ism-root .ism-quote-row.me{justify-content:flex-end}
+#ism-root .ism-quote-jump{display:flex;align-items:center;gap:7px;max-width:76%;min-width:0;padding:7px 12px;background:var(--ism-bg);border:1px solid var(--ism-line);border-radius:14px;color:var(--ism-sub);text-align:left;font-size:13px;line-height:17px;box-sizing:border-box;opacity:.9}
+#ism-root .ism-quote-jump>span{min-width:0;display:flex;flex-direction:column;overflow:hidden}
+#ism-root .ism-quote-jump>span>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ism-root .ism-quote-jump small{font-size:11px;color:var(--ism-sub)}
+#ism-root .ism-quote-jump img{width:36px;height:36px;object-fit:cover;border-radius:7px;flex:none}
+#ism-root .ism-reply-compose[hidden]{display:none!important}
+#ism-root .ism-reply-compose{position:absolute;left:16px;right:16px;bottom:100%;display:flex;align-items:center;justify-content:space-between;min-width:0;padding:9px 13px;border-radius:15px;background:var(--ism-bar);color:var(--ism-text);box-shadow:0 2px 12px #0002;box-sizing:border-box}
+#ism-root .ism-reply-compose>div{min-width:0;display:flex;flex-direction:column;gap:3px;overflow:hidden;font-size:12px}
+#ism-root .ism-reply-compose>div span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ism-sub)}
+#ism-root .ism-reply-cancel{font-size:23px;color:var(--ism-sub);padding:4px 9px;border:0;background:none;flex:none}
+#ism-root#ism-root .ism-v-thread.ism-replying .ism-thread{padding-bottom:126px!important}
+#ism-root#ism-root.ism-noframe:not(.ism-kb) .ism-v-thread.ism-replying .ism-thread{padding-bottom:calc(env(safe-area-inset-bottom,0px) + 126px)!important}
+#ism-root .ism-v-thread.ism-replying .ism-mention-picker{bottom:calc(100% + 59px)}
+#ism-root .ism-wallpaper-sheet .ism-sheet-box{max-height:min(74vh,640px);overflow:auto;padding:10px 12px 14px}
+#ism-root .ism-wall-preview{height:145px;border-radius:17px;margin:8px 0 14px;background:var(--ism-bg);display:flex;flex-direction:column;gap:8px;padding:12px;box-sizing:border-box;color:var(--ism-text);font-size:13px;overflow:hidden}
+#ism-root .ism-wall-preview>span{text-align:center;font-size:11px;color:#555}
+#ism-root .ism-wall-preview i,#ism-root .ism-wall-preview b{font-style:normal;font-weight:400;border-radius:14px;padding:7px 12px;width:max-content;background:#fff;color:#222}
+#ism-root .ism-wall-preview b{align-self:flex-end;background:#007aff;color:#fff}
+#ism-root .ism-wall-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+#ism-root .ism-wall-grid button{min-width:0!important;min-height:70px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;border:0!important;font-size:13px;padding:5px;box-sizing:border-box}
+#ism-root .ism-wall-grid button i{display:block;width:100%;height:58px;border-radius:10px}
+#ism-root .ism-wallpaper-on .ism-sep,#ism-root .ism-wallpaper-on .ism-member-notice,#ism-root .ism-wallpaper-on .ism-msgtime,#ism-root .ism-wallpaper-on .ism-receipt{color:var(--ism-text);text-shadow:0 0 4px #fff,0 0 8px #fff}
+/* iMessage inline replies: a compact outlined source bubble, not an author card. */
+#ism-root .ism-reply-count-row{display:flex;padding:0 5px 4px;line-height:17px;min-width:0}
+#ism-root .ism-reply-count-row.me{justify-content:flex-end}
+#ism-root .ism-reply-count-row.them.grp{padding-left:34px}
+#ism-root .ism-reply-count{font:500 12px/17px var(--ism-font)!important;color:var(--ism-blue,#007aff)!important;padding:0 2px!important;margin:0!important;border:0!important;box-shadow:none!important;background:none!important;width:auto!important;min-width:0!important;cursor:pointer}
+#ism-root .ism-inline-quote{position:relative;display:flex;align-items:flex-start;padding:6px 2px 0;margin-top:8px;min-width:0;min-height:34px}
+#ism-root .ism-inline-quote.me{justify-content:flex-end}
+#ism-root .ism-inline-quote.them.grp{padding-left:32px}
+#ism-root .ism-inline-quote .ism-quote-jump{position:relative;display:flex;align-items:center;gap:6px;max-width:76%;min-width:0;width:auto!important;min-height:26px;box-sizing:border-box;padding:4px 10px!important;background:transparent!important;border:1px solid #8e8e936b!important;border-radius:15px!important;box-shadow:none!important;color:var(--ism-sub)!important;font:400 12px/16px var(--ism-font)!important;opacity:1;overflow:visible;cursor:pointer;text-align:left}
+#ism-root .ism-inline-quote .ism-quote-jump>span{display:flex;flex-direction:column;min-width:0;overflow:hidden}
+#ism-root .ism-inline-quote .ism-inline-original{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+#ism-root .ism-inline-quote small{font-size:10px;line-height:12px;color:inherit}
+#ism-root .ism-inline-quote img{width:34px;height:34px;object-fit:cover;border-radius:7px;flex:none}
+#ism-root .ism-inline-quote .ism-quote-jump::after{content:'';position:absolute;bottom:-1px;left:-4px;width:7px;height:7px;border-bottom:1px solid #8e8e936b;border-left:1px solid #8e8e936b;background:var(--ism-bg);border-radius:0 0 0 6px;transform:skewX(-25deg);pointer-events:none}
+#ism-root .ism-inline-quote.me .ism-quote-jump::after{left:auto;right:-4px;border-left:0;border-right:1px solid #8e8e936b;border-radius:0 0 6px 0;transform:skewX(25deg)}
+#ism-root .ism-inline-curve{position:absolute;top:100%;height:36px;width:30px;box-sizing:border-box;border:solid #8e8e933b;border-width:0 0 4px 4px;border-radius:0 0 0 22px;left:13px;pointer-events:none}
+#ism-root .ism-inline-quote.them.grp .ism-inline-curve{left:43px}
+#ism-root .ism-inline-quote.me .ism-inline-curve{left:auto;right:13px;border-width:0 4px 4px 0;border-radius:0 0 22px 0}
+#ism-root .ism-inline-quote.them.to-them .ism-inline-curve,#ism-root .ism-inline-quote.me.to-me .ism-inline-curve{height:17px;width:13px;border-bottom-width:0;border-radius:0;}
+#ism-root .ism-inline-quote+.ism-row{margin-top:19px!important}
+/* Thread focus: blur the main transcript, keep the original native input and keyboard. */
+#ism-root .ism-reply-focus-open>.ism-thread,#ism-root .ism-reply-focus-open>.ism-header{filter:blur(8px);pointer-events:none!important}
+#ism-root .ism-reply-focus-open>.ism-header>*{pointer-events:none!important}
+#ism-root .ism-reply-focus{position:absolute;inset:0;z-index:5;background:rgba(245,245,247,.58);overflow:hidden;pointer-events:auto;}
+#ism-root.ism-dark .ism-reply-focus{background:rgba(20,20,22,.5)}
+#ism-root .ism-reply-focus-list{height:100%;box-sizing:border-box;overflow-y:auto;overscroll-behavior:contain;padding:88px 16px 76px;display:flex;flex-direction:column;justify-content:flex-start;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+#ism-root.ism-noframe .ism-reply-focus-list{padding-top:calc(env(safe-area-inset-top,0px) + 74px)}
+#ism-root .ism-reply-focus-list::-webkit-scrollbar{display:none}
+#ism-root .ism-reply-focus-list>.ism-row{flex:none;margin-top:7px;margin-bottom:4px}
+#ism-root .ism-reply-focus-list>.ism-row:first-child{margin-top:0;margin-bottom:18px}
+#ism-root .ism-reply-focus-open>.ism-inputbar{z-index:6!important}
+#ism-root .ism-reply-focus-list .ism-bubble.tail::after{background:transparent!important}
+
+#ism-root .ism-reply-focus-head{position:absolute;z-index:2;top:0;left:0;right:0;display:flex;justify-content:center;padding:8px 16px 12px;pointer-events:none;box-sizing:border-box}
+#ism-root.ism-noframe .ism-reply-focus-head{padding-top:calc(env(safe-area-inset-top,0px) + 8px)}
+#ism-root .ism-reply-focus-head .ism-contact{pointer-events:none!important;max-width:64%!important;gap:0!important}
+#ism-root .ism-reply-focus-head .ism-av,#ism-root .ism-reply-focus-head .ism-gav{width:60px!important;height:60px!important;--s:60px!important}
+#ism-root .ism-reply-focus-close{position:absolute;right:16px;top:12px;display:flex!important;align-items:center;justify-content:center;width:40px!important;height:40px!important;min-width:0!important;border:0!important;border-radius:50%!important;background:var(--ism-chip,#fff)!important;box-shadow:var(--ism-chip-shadow)!important;color:var(--ism-text)!important;pointer-events:auto;padding:0!important}
+#ism-root.ism-noframe .ism-reply-focus-close{top:calc(env(safe-area-inset-top,0px) + 12px)}
+#ism-root .ism-reply-focus-list{padding-top:124px}
+#ism-root.ism-noframe .ism-reply-focus-list{padding-top:calc(env(safe-area-inset-top,0px) + 124px)}
+/* Draw the tail itself over the blurred background instead of cutting it out with a white rectangle. */
+#ism-root .ism-reply-focus-list .ism-bubble.tail::after{display:none!important}
+#ism-root .ism-reply-focus-list .ism-row .ism-bubble.tail::before{width:10px!important;height:12px!important;bottom:0!important;border-radius:0!important;clip-path:path('M 0 0 C 2 6 4 10 10 12 C 5 12 2 10 0 8 Z')}
+#ism-root .ism-reply-focus-list .ism-row.me .ism-bubble.tail::before{right:-5px!important;left:auto!important}
+#ism-root .ism-reply-focus-list .ism-row.them .ism-bubble.tail::before{left:-5px!important;right:auto!important;transform:scaleX(-1)}
