@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.44';
+const ISM_VERSION = '3.34.45';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 
@@ -3647,10 +3647,19 @@ function bindUI() {
     const showSheet = (html, focusRename) => {
         $root.find('.ism-sheet').remove();
         $root.find('.ism-screen').append(html);
-        requestAnimationFrame(() => {
-            $root.find('.ism-sheet').addClass('show');
-            if (focusRename) { const i = $root.find('.ism-rename-in')[0]; i?.focus(); i?.select(); }
-        });
+        const $sheet = $root.find('.ism-sheet');
+        if (focusRename) {
+            // iOS requires focus in the original trusted tap, not a timer or animation frame.
+            $sheet.addClass('show');
+            const i = $sheet.find('.ism-rename-in')[0];
+            if (i) {
+                try { i.focus({preventScroll:true}); } catch { i.focus(); }
+                i.select();
+                updateViewport();
+            }
+        } else {
+            requestAnimationFrame(() => $sheet.addClass('show'));
+        }
     };
     const openRenameGroup = () => {
         const tc = contactById(currentThread);
@@ -3681,7 +3690,7 @@ function bindUI() {
     });
     $root.on('click', '.ism-sheet [data-h]', function () {
         const h = this.dataset.h;
-        if (h === 'rename') { closeSheet(); setTimeout(openRenameGroup, 260); return; }
+        if (h === 'rename') { openRenameGroup(); return; }
         if (h === 'gphoto') { openGroupPhotoSheet(currentThread); return; }
         if (h === 'invite') {
             if (!contactById(currentThread)) return;
