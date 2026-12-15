@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.61';
+const ISM_VERSION = '3.34.62';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -4868,7 +4868,7 @@ function closeContext() {
 }
 
 /* ---------- conversation range capture: local PNG ---------- */
-let captureState=null,captureRenderChain=Promise.resolve(),captureRendererPromise=null;
+let captureState=null,captureRendererPromise=null;
 function captureRange(messages,anchor,end){
     const a=messages.findIndex(m=>m.id===anchor),b=messages.findIndex(m=>m.id===end);
     return a<0||b<0?[]:messages.slice(Math.min(a,b),Math.max(a,b)+1);
@@ -4895,7 +4895,7 @@ function captureView(){return $root?.find('.ism-v-thread')[0];}
 function captureValid(s){return captureState===s&&s.store===store()&&s.tid===currentThread&&view==='thread';}
 function closeCapture(){
     const s=captureState;captureState=null;
-    if(s?.url)URL.revokeObjectURL(s.url);
+    s?.observer?.disconnect();if(s?.frame)cancelAnimationFrame(s.frame);
     $root?.find('.ism-capture-bar,.ism-capture-panel').remove();
     $root?.find('.ism-cap-selected,.ism-cap-anchor,.ism-cap-end').removeClass('ism-cap-selected ism-cap-anchor ism-cap-end');
     captureView()?.classList.remove('ism-capture-selecting');
@@ -4905,9 +4905,9 @@ function beginCapture(id){
     closeCapture();closeReplyFocus();closeContext();closeViewer();
     const v=captureView();if(!v)return;
     $root.find('.ism-field textarea')[0]?.blur();
-    captureState={tid:currentThread,store:store(),anchor:id,end:id,hideName:false,background:!!store()?.threads?.[currentThread]?.wallpaper,translation:isEnUI(),en:isEnUI(),revision:0,url:null,file:null};
+    captureState={tid:currentThread,store:store(),anchor:id,end:id,hideName:false,background:!!store()?.threads?.[currentThread]?.wallpaper,translation:isEnUI(),en:isEnUI(),revision:0,file:null,saving:false,observer:null,frame:0,imageCache:new Map()};
     pinBottomUntil=0;v.classList.add('ism-capture-selecting');
-    v.insertAdjacentHTML('beforeend','<div class="ism-capture-bar"><div class="ism-cap-top"><button type="button" data-cap="cancel">취소</button><b>캡처</b><button type="button" data-cap="preview">완료</button></div><div class="ism-cap-hint" role="status"></div></div>');
+    v.insertAdjacentHTML('afterbegin','<div class="ism-capture-bar"><div class="ism-cap-top"><button type="button" data-cap="cancel">취소</button><b>캡처</b><button type="button" data-cap="preview">완료</button></div><div class="ism-cap-hint" role="status"></div></div>');
     updateCaptureSelection();v.querySelector('.ism-row[data-id="'+CSS.escape(id)+'"]')?.scrollIntoView({block:'nearest'});
 }
 function updateCaptureSelection(){
@@ -4932,102 +4932,136 @@ function bindCaptureUI(){
         switch(this.dataset.cap){
             case 'cancel':closeCapture();break;
             case 'preview':openCapturePreview(s);break;
-            case 'back':s.preview=false;s.revision++;s.file=null;if(s.url){URL.revokeObjectURL(s.url);s.url=null;}$root.find('.ism-capture-panel').remove();break;
+            case 'back':s.preview=false;s.revision++;s.file=null;s.saving=false;s.observer?.disconnect();if(s.frame)cancelAnimationFrame(s.frame);s.frame=0;$root.find('.ism-capture-panel').remove();break;
             case 'save':saveCapture(s);break;
         }
     });
     $root.on('change','.ism-capture-panel input[data-cap-opt]',function(){
         const s=captureState;if(!s||!captureValid(s)||!s.preview)return;
-        const key=this.dataset.capOpt;if(['hideName','background','translation'].includes(key)){s[key]=this.checked;queueCaptureRender(s);}
+        const key=this.dataset.capOpt;if(['hideName','background','translation'].includes(key)){s[key]=this.checked;renderCapturePreview(s);}
     });
 }
 function openCapturePreview(s){
     if(!captureValid(s)||s.preview||!captureRange(threadMessages(s.tid),s.anchor,s.end).length)return;
-    s.preview=true;
+    s.preview=true;s.html=threadContentHtml(s.tid,captureRange(threadMessages(s.tid),s.anchor,s.end),true);s.wallpaper=store()?.threads?.[s.tid]?.wallpaper||null;
     const panel=document.createElement('section');panel.className='ism-capture-panel';
-    panel.innerHTML='<div class="ism-cap-preview-head"><button type="button" data-cap="back">이전</button><b>캡처 미리보기</b><button type="button" data-cap="cancel">닫기</button></div><div class="ism-cap-preview-scroll"><div class="ism-cap-status" role="status">이미지 만드는 중…</div><img class="ism-cap-image" alt="선택한 대화 캡처" hidden></div><div class="ism-cap-options"><label>내 이름 가리기<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="hideName"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label><label>대화방 배경 포함<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="background"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label>'+(s.en?'<label>번역문 포함<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="translation"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label>':'')+'<button type="button" class="ism-cap-save" data-cap="save" disabled>이미지 저장 · 공유</button></div>';
-    captureView().appendChild(panel);panel.querySelectorAll('[data-cap-opt]').forEach(el=>el.checked=!!s[el.dataset.capOpt]);queueCaptureRender(s);
+    panel.innerHTML='<div class="ism-cap-preview-head"><button type="button" data-cap="back">이전</button><b>캡처 미리보기</b><button type="button" data-cap="cancel">닫기</button></div><div class="ism-cap-preview-scroll"><div class="ism-capture-paper"><div class="ism-thread"></div></div></div><div class="ism-cap-options"><label>내 이름 가리기<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="hideName"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label><label>대화방 배경 포함<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="background"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label>'+(s.en?'<label>번역문 포함<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="translation"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label>':'')+'<div class="ism-cap-status" role="status" hidden></div><button type="button" class="ism-cap-save" data-cap="save">이미지 저장 · 공유</button></div>';
+    captureView().appendChild(panel);panel.querySelectorAll('[data-cap-opt]').forEach(el=>el.checked=!!s[el.dataset.capOpt]);renderCapturePreview(s);
+}
+function capturePanel(){return captureView()?.querySelector('.ism-capture-panel');}
+function renderCapturePreview(s){
+    if(!captureValid(s)||!s.preview)return;
+    const panel=capturePanel(),paper=panel?.querySelector('.ism-capture-paper'),content=paper?.querySelector('.ism-thread');if(!content)return;
+    s.revision++;s.file=null;s.observer?.disconnect();if(s.frame)cancelAnimationFrame(s.frame);s.frame=0;
+    content.innerHTML=s.html;
+    if(s.hideName)maskCaptureName(content);
+    if(s.en&&!s.translation)content.querySelectorAll('.ism-tr').forEach(x=>x.remove());
+    content.querySelectorAll('.ism-translating').forEach(x=>x.remove());content.querySelectorAll('.translating').forEach(x=>x.classList.remove('translating'));
+    const wallpaper=s.background?s.wallpaper:null;
+    paper.classList.toggle('ism-wallpaper-on',!!wallpaper);paintWallpaper(paper,wallpaper);
+    const update=()=>{if(!s.frame)s.frame=requestAnimationFrame(()=>{s.frame=0;if(captureValid(s)&&s.preview&&content.isConnected)inlineReplyGeometry(content);});};
+    inlineReplyGeometry(content);update();
+    if(typeof ResizeObserver==='function'){s.observer=new ResizeObserver(update);s.observer.observe(content);for(const el of content.querySelectorAll('.ism-bubble,.ism-quote-jump,.ism-sender'))s.observer.observe(el);}
+    for(const img of content.querySelectorAll('img'))if(!img.complete){img.addEventListener('load',update,{once:true});img.addEventListener('error',update,{once:true});}
+    const status=panel.querySelector('.ism-cap-status');status.hidden=true;status.textContent='';
+    panel.querySelector('.ism-cap-save').textContent='이미지 저장 · 공유';
 }
 async function captureDataUrl(url){
     if(!url||/^data:/i.test(url))return url;
     const res=await fetch(url,{credentials:'same-origin'});if(!res.ok)throw Error('사진을 읽을 수 없습니다.');
     const blob=await res.blob();return new Promise((resolve,reject)=>{const fr=new FileReader();fr.onload=()=>resolve(fr.result);fr.onerror=reject;fr.readAsDataURL(blob);});
 }
-async function prepareCaptureImages(root,wallpaper){
-    const cache=new Map(),data=src=>{if(!cache.has(src))cache.set(src,captureDataUrl(src));return cache.get(src);};
+async function prepareCaptureImages(root,wallpaper,cache){
+    const data=src=>{if(!cache.has(src))cache.set(src,captureDataUrl(src).catch(e=>{cache.delete(src);throw e;}));return cache.get(src);};
     await Promise.all([...root.querySelectorAll('img')].map(async img=>{
         const src=img.getAttribute('src');if(!src){img.remove();return;}
-        img.src=await data(src);if(img.decode){try{await img.decode();}catch{throw Error('사진을 불러오지 못했습니다.');}}
+        img.src=await data(src);if(img.decode){await img.decode();}
         else if(!img.complete)await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;});
         if(!img.naturalWidth)throw Error('사진을 불러오지 못했습니다.');
     }));
     if(wallpaper?.type==='image')return {...wallpaper,value:await data(wallpaper.value)};return wallpaper;
 }
-function captureSvg(svg,w,h,box,left,top){
-    svg.setAttribute('xmlns','http://www.w3.org/2000/svg');svg.setAttribute('width',w);svg.setAttribute('height',h);svg.setAttribute('viewBox',box);
-    for(const [k,v] of Object.entries({width:w+'px',height:h+'px',left:left+'px',top:top+'px',right:'auto',bottom:'auto'}))svg.style.setProperty(k,v,'important');
-    for(const path of svg.querySelectorAll('path')){const c=getComputedStyle(path);for(const k of ['fill','stroke','stroke-width','stroke-linecap','stroke-linejoin'])path.setAttribute(k,c.getPropertyValue(k));}
+// html2canvas does not reliably clip nowrap/ellipsis text or paint overflowing SVG.
+// Measure the same DOM as the preview, bake the existing paths into bounded SVG images.
+function fitCaptureText(el){
+    const text=el.textContent;if(!text||el.scrollWidth<=el.clientWidth)return;
+    const chars=Array.from(text);let lo=0,hi=chars.length;
+    while(lo<hi){const mid=Math.ceil((lo+hi)/2);el.textContent=chars.slice(0,mid).join('')+'…';if(el.scrollWidth<=el.clientWidth)lo=mid;else hi=mid-1;}
+    el.textContent=chars.slice(0,lo).join('')+'…';
 }
-function prepareCaptureVectors(thread,wallpaper){
+function captureVectorImage(svg,w,h,box,left,top){
+    const clone=svg.cloneNode(true);clone.removeAttribute('class');clone.removeAttribute('style');clone.setAttribute('xmlns','http://www.w3.org/2000/svg');clone.setAttribute('width',w);clone.setAttribute('height',h);clone.setAttribute('viewBox',box);
+    [...svg.querySelectorAll('path')].forEach((p,i)=>{const dest=clone.querySelectorAll('path')[i],c=getComputedStyle(p);for(const key of ['fill','stroke','stroke-width','stroke-linecap','stroke-linejoin'])dest.setAttribute(key,c.getPropertyValue(key));});
+    const img=document.createElement('img');img.className='ism-cap-vector';img.alt='';img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(new XMLSerializer().serializeToString(clone));
+    for(const [key,val] of Object.entries({position:'absolute',display:'block',width:w+'px',height:h+'px','min-width':w+'px','max-width':w+'px','min-height':h+'px','max-height':h+'px',left:left+'px',top:top+'px',right:'auto',bottom:'auto','object-fit':'fill','border-radius':'0','pointer-events':'none','z-index':'0'}))img.style.setProperty(key,val,'important');
+    svg.replaceWith(img);return img;
+}
+function prepareCaptureVectors(thread){
+    // Lock the preview quote width before shortening overflow text, then remeasure its curves.
+    for(const q of thread.querySelectorAll('.ism-inline-quote')){
+        const button=q.querySelector('.ism-quote-jump');
+        if(button)button.style.setProperty('width',button.offsetWidth+'px','important');
+        for(const el of q.querySelectorAll('.ism-inline-original,small'))fitCaptureText(el);
+    }
     inlineReplyGeometry(thread);
     for(const q of thread.querySelectorAll('.ism-inline-quote')){
         const b=q.querySelector('.ism-quote-jump'),o=q.querySelector('.ism-inline-outline'),c=q.querySelector('.ism-inline-curve');
-        if(b&&o){const w=b.offsetWidth,h=b.offsetHeight;captureSvg(o,w+12,h+4,'-6 -2 '+(w+12)+' '+(h+4),-7,-3);}
-        if(c){let bottom=1;for(const p of c.querySelectorAll('path[d]')){try{const r=p.getBBox();bottom=Math.max(bottom,Math.ceil(r.y+r.height+4));}catch{}}const w=q.offsetWidth;captureSvg(c,w,bottom,'0 0 '+w+' '+bottom,0,0);}
+        if(b&&o){const w=b.offsetWidth,h=b.offsetHeight;captureVectorImage(o,w+12,h+6,'-6 -3 '+(w+12)+' '+(h+6),-7,-4);}
+        if(c){let bottom=1;for(const p of c.querySelectorAll('path[d]')){try{const r=p.getBBox();bottom=Math.max(bottom,Math.ceil(r.y+r.height+4));}catch{}}const w=q.offsetWidth;captureVectorImage(c,w,bottom,'0 0 '+w+' '+bottom,0,0);}
     }
-    // html2canvas does not support CSS clip-path; use the existing wallpaper-tail path as SVG.
-    if(wallpaper)for(const b of thread.querySelectorAll('.ism-bubble.tail:not(.emoji):not(.ism-photo)')){
-        const me=b.closest('.ism-row').classList.contains('me'),svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
-        svg.setAttribute('class','ism-cap-tail');svg.setAttribute('width','14');svg.setAttribute('height','16');svg.setAttribute('viewBox','0 0 14 16');
-        svg.style.setProperty('position','absolute','important');svg.style.setProperty('bottom','0','important');svg.style.setProperty(me?'right':'left','-7px','important');
-        const p=document.createElementNS(svg.namespaceURI,'path');p.setAttribute('d','M 0 0 H 7 C 7 8 10 13 14 16 C 7 16 3 13 0 11 Z');p.setAttribute('fill',getComputedStyle(b).backgroundColor);
-        if(!me)p.setAttribute('transform','translate(14 0) scale(-1 1)');svg.append(p);b.prepend(svg);
+    for(const b of thread.querySelectorAll('.ism-bubble.tail:not(.emoji):not(.ism-photo)')){
+        const me=b.closest('.ism-row').classList.contains('me'),color=getComputedStyle(b).backgroundColor;
+        const svg='<svg xmlns="http://www.w3.org/2000/svg" width="14" height="16" viewBox="0 0 14 16"><path fill="'+color+'" '+(me?'':'transform="translate(14 0) scale(-1 1)"')+' d="M 0 0 H 7 C 7 8 10 13 14 16 C 7 16 3 13 0 11 Z"/></svg>';
+        const img=document.createElement('img');img.className='ism-cap-tail';img.alt='';img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);img.style.setProperty(me?'right':'left','-7px','important');b.prepend(img);
     }
 }
 function captureScale(w,h){return Math.min(2,16000/w,16000/h,Math.sqrt(12000000/(w*h)));}
-async function createCapturePng(s,opts){
-    const range=captureRange(threadMessages(s.tid),s.anchor,s.end);if(!range.length)throw Error('선택한 메시지를 찾을 수 없습니다.');
-    const width=Math.max(240,Math.round(captureView()?.querySelector(':scope > .ism-thread')?.clientWidth||360));
-    const stage=document.createElement('div');stage.className='ism-capture-stage';stage.style.width=width+'px';
-    const content=document.createElement('div');content.className='ism-thread';content.innerHTML=threadContentHtml(s.tid,range,true);
-    if(opts.hideName)maskCaptureName(content);
-    if(s.en&&!opts.translation)content.querySelectorAll('.ism-tr').forEach(x=>x.remove());
-    content.querySelectorAll('.ism-translating').forEach(x=>x.remove());content.querySelectorAll('.translating').forEach(x=>x.classList.remove('translating'));
-    stage.append(content);$root[0].append(stage);
+async function createCapturePng(s,paper,wallpaper){
+    const width=Math.ceil(paper.offsetWidth);
+    if(!width)throw Error('캡처 크기를 확인할 수 없습니다.');
+    const stage=paper.cloneNode(true);stage.classList.add('ism-capture-stage');stage.style.setProperty('width',width+'px','important');
+    stage.style.setProperty('max-width','none','important');
+    const content=stage.querySelector('.ism-thread');$root[0].append(stage);
     try{
-        const wallpaper=opts.background?store()?.threads?.[s.tid]?.wallpaper:null,p=await prepareCaptureImages(content,wallpaper);
+        const p=await prepareCaptureImages(content,wallpaper,s.imageCache);
         if(!captureValid(s)||!s.preview)throw Error('캡처가 취소되었습니다.');
-        if(p){stage.classList.add('ism-wallpaper-on');paintWallpaper(stage,p);}
-        if(document.fonts?.ready)await document.fonts.ready;prepareCaptureVectors(content,p);
+        paintWallpaper(stage,p);
+        if(document.fonts?.ready)await document.fonts.ready;
+        prepareCaptureVectors(content);stage.classList.add('ism-cap-raster');
+        await Promise.all([...content.querySelectorAll('.ism-cap-vector,.ism-cap-tail')].map(img=>img.decode?img.decode():Promise.resolve()));
         const w=Math.ceil(stage.offsetWidth),h=Math.ceil(stage.offsetHeight);if(!w||!h)throw Error('캡처 크기를 확인할 수 없습니다.');
         const scale=captureScale(w,h);if(scale<0.25)throw Error('선택 범위가 너무 깁니다. 나누어 캡처해 주세요.');
         if(!captureRendererPromise)captureRendererPromise=import(new URL('./vendor/html2canvas.esm.js',import.meta.url).href).then(m=>m.default).catch(e=>{captureRendererPromise=null;throw e;});
         const render=await captureRendererPromise;
-        const canvas=await render(stage,{scale,backgroundColor:null,logging:false,useCORS:true,allowTaint:false,imageTimeout:15000,removeContainer:true,width:w,height:h});
+        // Clone only the export, its ancestors and stylesheet context, not the entire ST chat.
+        const ignoreElements=el=>!stage.contains(el)&&!el.contains(stage)&&!el.closest('head')&&!el.matches('style,link[rel="stylesheet"]');
+        const canvas=await render(stage,{scale,backgroundColor:null,logging:false,useCORS:true,allowTaint:false,imageTimeout:15000,removeContainer:true,width:w,height:h,ignoreElements});
         if(!canvas.width||!canvas.height)throw Error('이미지 생성에 실패했습니다.');
         return await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error('PNG를 저장할 수 없습니다.')),'image/png'));
     }finally{stage.remove();}
 }
-function queueCaptureRender(s){
-    const revision=++s.revision,opts={hideName:s.hideName,background:s.background,translation:s.translation};
-    s.file=null;if(s.url){URL.revokeObjectURL(s.url);s.url=null;}
-    const panel=captureView()?.querySelector('.ism-capture-panel');if(!panel)return;
-    const img=panel.querySelector('.ism-cap-image'),status=panel.querySelector('.ism-cap-status'),save=panel.querySelector('.ism-cap-save');
-    img.hidden=true;img.removeAttribute('src');status.hidden=false;status.textContent='이미지 만드는 중…';save.disabled=true;
-    const valid=()=>captureValid(s)&&s.preview&&s.revision===revision&&panel.isConnected;
-    captureRenderChain=captureRenderChain.catch(()=>{}).then(async()=>{
-        if(!valid())return;
-        try{
-            const blob=await createCapturePng(s,opts);if(!valid())return;
-            s.file=new File([blob],'imessage_'+Date.now()+'.png',{type:'image/png'});s.url=URL.createObjectURL(blob);
-            img.src=s.url;img.hidden=false;status.hidden=true;save.disabled=false;
-        }catch(e){if(valid()){status.textContent='캡처 실패: '+String(e?.message||e);dlog('capture error',String(e?.message||e));}}
-    });
+function downloadCapture(file){
+    const url=URL.createObjectURL(file),a=document.createElement('a');a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),4000);
 }
-function saveCapture(s){
-    if(!captureValid(s)||!s.file)return;const file=s.file;
-    const download=()=>{const url=URL.createObjectURL(file),a=document.createElement('a');a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),4000);};
-    if(navigator.canShare?.({files:[file]})&&navigator.share){navigator.share({files:[file]}).catch(e=>{if(e?.name!=='AbortError')download();});return;}download();
+function shareCapture(file){
+    if(navigator.canShare?.({files:[file]})&&navigator.share){navigator.share({files:[file]}).catch(e=>{if(e?.name!=='AbortError')downloadCapture(file);});return;}downloadCapture(file);
+}
+async function saveCapture(s){
+    if(!captureValid(s)||!s.preview||s.saving)return;
+    if(s.file){shareCapture(s.file);return;}
+    const panel=capturePanel(),paper=panel?.querySelector('.ism-capture-paper');if(!paper)return;
+    const status=panel.querySelector('.ism-cap-status'),button=panel.querySelector('.ism-cap-save'),revision=s.revision;
+    const valid=()=>captureValid(s)&&s.preview&&panel.isConnected&&s.revision===revision;
+    s.saving=true;button.disabled=true;button.textContent='이미지 만드는 중…';status.hidden=true;
+    const controls=[...panel.querySelectorAll('input[data-cap-opt]')];controls.forEach(el=>el.disabled=true);
+    try{
+        const blob=await createCapturePng(s,paper,s.background?s.wallpaper:null);if(!valid())return;
+        s.file=new File([blob],'imessage_'+Date.now()+'.png',{type:'image/png'});
+        // Web Share needs a user gesture; long exports may expire it on mobile.
+        if(navigator.canShare?.({files:[s.file]})&&navigator.share&&navigator.userActivation?.isActive===false){status.hidden=false;status.textContent='이미지가 준비되었습니다. 저장 · 공유를 눌러주세요.';}
+        else shareCapture(s.file);
+    }catch(e){if(valid()){status.hidden=false;status.textContent='캡처 실패: '+String(e?.message||e);dlog('capture error',String(e?.message||e));}}
+    finally{if(valid()){s.saving=false;button.disabled=false;button.textContent='이미지 저장 · 공유';controls.forEach(el=>el.disabled=false);}}
 }
 
 function openContext(id, $bubble) {
