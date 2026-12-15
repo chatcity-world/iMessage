@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.78';
+const ISM_VERSION = '3.34.79';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1431,8 +1431,10 @@ async function callConnectionProfile(prompt, image) {
     } catch { /* use fallback */ }
     const input = image ? [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: image } }] }] : prompt;
     try {
+        dlog('connection profile request', profile.name, profile.model || '(default model)');
         const result = await service.sendRequest(id, input, maxTokens, { stream: false, extractData: true, includePreset: true, includeInstruct: false });
         if (typeof result?.content !== 'string') throw new Error('연결 프로필 응답이 올바르지 않아요.');
+        dlog('connection profile success', profile.name, profile.model || '(default model)');
         return result.content;
     } catch (e) {
         throw new Error(String(e?.cause?.message || e?.message || e));
@@ -3274,8 +3276,8 @@ function groupDestinationEvidence(text,groups,people,user) {
 /** Resolve without recent-app-activity guesses; only actual story evidence can break a tie. */
 function resolveGroupDestination(text,groups,people,user,senderIds,recentTexts=[]) {
     const e=groupDestinationEvidence(text,groups,people,user);
-    const groupish=e.explicit||GROUP_DEST_RE.test(text)||senderIds.length>=2;
-    if(!groupish)return {tid:null,reason:'not group',groupish:false};
+    const groupish=e.explicit||GROUP_DEST_RE.test(text);
+    if(!groupish)return senderIds.length>=2?{tid:null,reason:'multiple senders without an explicit group destination',groupish:true}:{tid:null,reason:'not group',groupish:false};
     if(e.explicit){
         if(e.ids.length===1)return {tid:e.ids[0],reason:e.reason,groupish:true};
         if(e.roster&&!e.ids.length&&!groups.some(g=>g.members.some(id=>e.roster.includes(id))))return {tid:null,createIds:e.roster,reason:'new explicit roster',groupish:true};
@@ -3295,11 +3297,51 @@ function resolveGroupDestination(text,groups,people,user,senderIds,recentTexts=[
     if(senderIds.length>=2&&!groups.some(g=>g.members.some(id=>senderIds.includes(id))))return {tid:null,createIds:senderIds,reason:'new group senders',groupish:true};
     return {tid:null,reason:candidates.length>1?'ambiguous group membership':'insufficient group evidence',groupish:true};
 }
+/** Identify destination changes in narration, not in message content. */
+function storyRoutingLine(line, groups, people, user) {
+    const raw=String(line||'').trim();
+    const header=raw.replace(/^[\s>*_\x60"'“‘「『【\[]+|[\s:*_\x60"'”’」』】\]]+$/g,'').trim();
+    if(groups.some(g=>groupDestNorm(g.name)===groupDestNorm(header)))return {text:header,kind:'group'};
+    if(!raw||/^\s*(?:>|\x60|["“「『])/.test(raw)||extractNamedLines(raw,people).length)return {text:'',kind:null};
+    const prose=raw.replace(/\x60[^\x60]*\x60|"[^"]*"|“[^”]*”|「[^」]*」|『[^』]*』/g,' ');
+    const priv=[...prose.matchAll(PRIVATE_RE)];
+    const group=[...prose.matchAll(GROUP_RE)];
+    if(priv.length&&group.length){
+        const lastPrivate=priv.at(-1).index,lastGroup=group.at(-1).index;
+        const tail=prose.slice(lastGroup);
+        const groupAction=/(?:에(?:서|다가)?|으로|을\s*열|를\s*열)|\b(?:opened|sent|posted|wrote|replied|switched)\b/i.test(tail)||/\b(?:in|into|to|opened|switched to|posted in|sent to)\s+(?:the\s+|a\s+|our\s+)?$/i.test(prose.slice(0,lastGroup));
+        return {text:prose,kind:lastGroup>lastPrivate&&groupAction?'group':'private'};
+    }
+    if(priv.length)return {text:prose,kind:'private'};
+    if(group.length)return {text:prose,kind:'group'};
+    const e=groupDestinationEvidence(prose,groups,people,user);
+    const activity=/\b(?:texted|messaged|posted|sent|replied|opened|notification|chat)\b|문자|메시지|메세지|알림|채팅|톡방/i.test(prose);
+    return {text:prose,kind:e.explicit&&activity?'group':null};
+}
+function storyRouteParts(text, groups, people, user) {
+    const parts=[];let lines=[],kind=null;
+    for(const line of String(text||'').split('\n')){
+        const mark=storyRoutingLine(line,groups,people,user).kind;
+        if(mark&&kind&&mark!==kind){
+            if(lines.some(x=>x.trim()))parts.push({text:lines.join('\n'),kind});
+            lines=[];
+        }
+        if(mark)kind=mark;
+        lines.push(line);
+    }
+    if(lines.some(x=>x.trim()))parts.push({text:lines.join('\n'),kind});
+    return parts;
+}
+function storyRoutingText(text,groups,people,user){
+    return String(text||'').split('\n').map(line=>storyRoutingLine(line,groups,people,user).text).filter(Boolean).join('\n');
+}
+
 function detectGroupThread(text,recentTexts=[]) {
     const people=peopleContacts(),groups=groupThreads(),user=userName();
     const lineSenders=new Set(extractNamedLines(text,people).map(l=>l.sender).filter(id=>id!=='user'));
     const speakers=people.filter(p=>lineSenders.has(p.id)||aliasesOf(p.name).some(n=>new RegExp('(?:^|\\n|[\\s"“\x27(\x60])'+reEsc(n)+'\\s*[:：]','i').test(text)));
-    const result=resolveGroupDestination(text,groups,people,user,speakers.map(p=>p.id),recentTexts);
+    const evidence=storyRoutingText(text,groups,people,user);
+    const result=resolveGroupDestination(evidence,groups,people,user,speakers.map(p=>p.id),[]);
     if(result.createIds){
         const st=store();
         if(st){
@@ -3451,21 +3493,38 @@ async function checkMainChat(atIndex) {
     await scanNpcs({ force: true });
     if(store()!==st || (ctx().chat||[])[idx]!==msg)return;
     const recentTexts=chat.slice(Math.max(0,idx-4),idx).reverse().filter(m=>!m.is_system&&m.mes).map(m=>String(m.mes));
-    const destination=detectGroupThread(text,recentTexts);
-    const gtid=destination.tid;
-    if(destination.groupish&&!gtid){
-        dlog(`#${idx}`, 'group transfer held:',destination.reason);
-        return; // No wrong group or private chat; leave unprocessed for a later scan.
+    const parts=storyRouteParts(text,groupThreads(),peopleContacts(),userName());
+    const routes=[];
+    for(const part of parts){
+        const cue=textingCue(part.text,msg.is_user);
+        const quoted=backtickLines(part.text).length||extractNamedLines(part.text,peopleContacts()).length;
+        if(parts.length>1&&!cue.hit&&!quoted&&!storySentPhoto(part.text))continue;
+        const destination=part.kind==='private'?{tid:null,groupish:false,reason:'explicit private chat'}:detectGroupThread(part.text,recentTexts);
+        if(destination.groupish&&!destination.tid){dlog('#'+idx,'group transfer held:',destination.reason);continue;}
+        if(!destination.tid){
+            const named=[...new Set(extractNamedLines(part.text,peopleContacts()).map(l=>l.sender).filter(id=>id!=='user'))];
+            if(named.length>1){dlog('#'+idx,'private transfer held: multiple possible senders');continue;}
+            const who=named.length===1?contactById(named[0]):incomingSender(part.text,cue.senderPos)||pickSender(part.text,Math.max(0,cue.pos),msg);
+            if(!who){dlog('#'+idx,'private transfer held: no sender');continue;}
+            routes.push({part,destination,cue,who});
+        }else routes.push({part,destination,cue,who:null});
     }
-    if(gtid)dlog(`#${idx}`, 'group destination ->',threadName(gtid),destination.reason);
+    if(!routes.length)return;
+    dlog('#'+idx,'story routes',routes.map(x=>({kind:x.destination.tid?'group':'private',name:threadName(x.destination.tid||x.who.id),reason:x.destination.reason})));
     st.seenKeys.push(key);
     if(st.seenKeys.length>400)st.seenKeys.splice(0,st.seenKeys.length-400);
     if(!msg.is_user&&st.seenMsg[idx])removeOrigin(idx);
     st.seenMsg[idx]=key;
     st.byIdx[idx]=`${idx}:${msg.swipe_id??0}:${hash(text)}`;
-    currentOrigin=idx;
-    currentOriginKey=key;
     persist();
+    for(const route of routes){
+        currentOrigin=idx;
+        currentOriginKey=key;
+        transferStoryPart(route.part.text,msg,idx,key,route.destination.tid,route.who,route.cue.hit||hit,st);
+    }
+    currentOrigin=null;
+}
+function transferStoryPart(text,msg,idx,key,gtid,who,hit,st){
     if (gtid) {
         const g = contactById(gtid);
         // 본문에 "이름: 내용" 줄이 있으면 보낸 사람을 코드로 확정하고, 모델은 문장만 다듬게 함
@@ -3507,12 +3566,11 @@ async function checkMainChat(atIndex) {
             `The latest story message shows activity in the group chat "${g.name}" on ${userName()}'s phone (members: ${groupMembers(g).map(m => m.name).join(', ')}). ` +
             'Transcribe the group chat messages that appear in the story, in order, one bubble per line as "Name: message". If the story quotes the exact words, use them; if it only describes them, write the natural messages. ' +
             `If ${userName()} sent something to the group in this scene, put it on lines starting with ">> ". Do not invent messages the story does not imply. ` +
-            (gtid ? 'The resolved group is the exact destination and is visible to the user as a member, including exchanges between other members. Do not redirect to another chat or output NOT_FOR_USER merely because the user was not the sender or addressee. Use ONLY the source scene below; dialogue spoken aloud is not a text. If the scene explicitly says a character sent a photo here, output a separate "Name: [PIC: WHO | English description]" line for each such photo in story order, even if the user did not request it. Do not omit an already-sent photo or replace it with a textual promise.\nSOURCE SCENE:\n'+text : ''),
+            (gtid ? 'The resolved group is the exact destination and is visible to the user as a member, including exchanges between other members. Do not redirect to another chat or output NOT_FOR_USER merely because the user was not the sender or addressee. Use ONLY the source scene below; dialogue spoken aloud is not a text. Exclude all private messages even if the sender is also a group member. If the scene explicitly says a character sent a photo here, output a separate "Name: [PIC: WHO | English description]" line for each such photo in story order, even if the user did not request it. Do not omit an already-sent photo or replace it with a textual promise.\nSOURCE SCENE:\n'+text : ''),
             { allowSkip: true, allowUserLines: !!msg.is_user, fromUserIdx: msg.is_user ? idx : null, retryNamedTransfer: !msg.is_user });
         return;
     }
 
-    const who = incomingSender(text, senderPos) || pickSender(text, pos, msg);
     dlog(`#${idx}`, '1:1 ->', who?.name || '(none)');
     if (!who) return;
     // 내 메시지에 문자 내용이 따옴표/백틱으로 있으면 그대로 내 말풍선으로 넣고, 상대 답장은 따로 생성
@@ -3543,7 +3601,7 @@ async function checkMainChat(atIndex) {
         `(matched phrase: "${hit}"). Write exactly that text message as it arrives on ${userName()}'s phone. ` +
         `If the story already states or quotes what the text says, use that content (you may split it into bubbles). ` +
         `If the narration actually describes ${userName()} texting ${who.name}: FIRST output ${userName()}'s text exactly as the story gives it (or a natural version of what the story says was sent), one bubble per line, each line starting with ">> ". THEN write ${who.name}'s reply (or [NO_REPLY]/[SEEN] if ${who.name} realistically wouldn't reply now). ` +
-        `IMPORTANT: this is ${userName()}'s phone. If the text in the story was sent to someone OTHER than ${userName()} (e.g. to another character), or was exchanged between other characters, ${userName()} cannot see it: output ONLY [NOT_FOR_USER].`,
+        `IMPORTANT: this is ${userName()}'s phone. If the text in the story was sent to someone OTHER than ${userName()} (e.g. to another character), or was exchanged between other characters, ${userName()} cannot see it: output ONLY [NOT_FOR_USER]. Transcribe only texts in this exact private conversation, never group chat messages or spoken dialogue. If the scene explicitly contains a photo sent to this private chat, include its PIC directive. SOURCE SCENE:\n${text}`,
         { allowSkip: true, allowUserLines: true, fromUserIdx: msg.is_user ? idx : null },
     );
 }
@@ -6110,6 +6168,7 @@ function buildSettings() {
         else if (this.type === 'number') s[k] = Number(this.value);
         else s[k] = this.value;
         save();
+        if(k==='connectionProfile') { const profile=connectionProfiles().find(p=>p.id===s[k]); dlog('connection profile selected', profile?.name || (s[k]?'unavailable':'main chat'), profile?.model || ''); }
         if((k==='autoFirst'||k==='enabled')&&!s[k]){pfpEpoch++;const st=store();if(st?.pfpPending){delete st.pfpPending;void persist();}}
         if (k === 'enabled' && !s[k]) closePhone();
         rerender();
