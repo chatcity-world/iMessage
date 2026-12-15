@@ -2189,7 +2189,7 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 #ism-root .ism-cap-hint{font:400 11px/15px var(--ism-font)!important;color:var(--ism-sub);text-align:center;padding:2px 0 0}
 #ism-root#ism-root .ism-capture-selecting>.ism-thread{padding-top:8px!important;padding-bottom:16px!important;min-height:0!important;flex:1 1 0!important}
 #ism-root#ism-root.ism-noframe .ism-capture-selecting>.ism-thread{padding-top:8px!important;padding-bottom:calc(env(safe-area-inset-bottom,0px) + 12px)!important}
-#ism-root .ism-capture-selecting>.ism-thread>.ism-cap-muted{opacity:.28!important}
+#ism-root .ism-capture-selecting>.ism-thread>.ism-cap-muted{opacity:.58!important}
 #ism-root .ism-capture-selecting>.ism-thread>.ism-cap-selected{opacity:1!important}
 #ism-root .ism-capture-panel{position:absolute;inset:0;z-index:10;display:flex;flex-direction:column;background:var(--ism-bg);color:var(--ism-text);padding:2px 0 0;box-sizing:border-box;pointer-events:auto;font:400 13px/18px var(--ism-font)}
 #ism-root.ism-noframe .ism-capture-panel{padding-top:calc(env(safe-area-inset-top,0px) + 4px)}
