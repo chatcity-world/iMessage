@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.115';
+const ISM_VERSION = '3.34.116';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1483,11 +1483,14 @@ function logDecision(label,target,reason) {
 }
 // Display existing reply decisions only. This metadata is never used to
 // determine availability, schedule a reply or build any model prompt.
-function logReplyReason(tid,status,reason,dueAt=null){
+function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined){
     const th=store()?.threads?.[tid];
     if(!th)return false;
     const history=Array.isArray(th.replyReasonHistory)?th.replyReasonHistory:[];
     const entry={at:Date.now(),status,reason:typeof reason==='string'?reason.slice(0,100):''};
+    const last=th.messages?.at(-1);
+    const related=messageId===undefined?(last?.sender==='user'?last.id:null):messageId;
+    if(related)entry.messageId=related;
     if(Number.isFinite(dueAt)&&dueAt>0)entry.dueAt=dueAt;
     th.replyReasonHistory=[...history.slice(-39),entry];
     refreshReplyReasons(tid);
@@ -3374,6 +3377,8 @@ async function runQueue() {
             setTyping(job.tid, true);
             // (문자 생성은 이제 메인 프롬프트를 안 써서 메인 채팅용 문자 내용을 비우지 않음 — 비우면 그 사이 메인 답이 문자 내용을 못 봄)
             let items = [];
+            const replyTarget=threadMessages(job.tid).at(-1);
+            const replyMessageId=!job.fixedLines&&(job.allowNoReply||job.allowUserLines)&&replyTarget?.sender==='user'?replyTarget.id:null;
             try {
                 currentJobNoReply = !!(job.allowNoReply || job.allowUserLines);
                 currentJobFixed = !!job.fixedLines;
@@ -3487,7 +3492,7 @@ async function runQueue() {
                     // 유저 폰으로 온 문자가 아님 → 아무것도 안 함
                     items = [];
                 } else if ((job.allowNoReply || job.allowUserLines) && nr && !others.length && th0) {
-                    logReplyReason(job.tid,nr[1].toUpperCase()==='SEEN'?'seen':'silent',decision.reason);
+                    logReplyReason(job.tid,nr[1].toUpperCase()==='SEEN'?'seen':'silent',decision.reason,null,replyMessageId||undefined);
                     // 메인 채팅에서 내가 보낸 문자는 먼저 넣고
                     for (const it of items) {
                         pushPhoneMessage(th0,{ id: uid(), sender: 'user', text: it.text, ...(it.tr ? { tr: it.tr } : {}), time: nextStamp(job.tid, 'user'), read: false });
@@ -3502,11 +3507,18 @@ async function runQueue() {
                 } else if (th0 && !job.pfpSenders && (mainLinkEnabled()||(!job.retryCheck&&!th0.detachedReply))) {
                     clearPendingReply(th0);
                 }
+                // An empty or reaction-only model result can leave the user's text unanswered
+                // without the expected decision tag. Record what actually happened, not a guessed reason.
+                if(replyMessageId&&!notMine&&!others.length&&!nr){
+                    logReplyReason(job.tid,job.reacted?'reacted':'failed',decision.reason||(job.reacted?'문자 대신 메시지에 반응했어요.':'모델이 답장도 미응답 사유도 반환하지 않았어요.'),null,replyMessageId);
+                    await persist();
+                }
             } catch (e) {
                 if(!mainLinkJobValid(job))continue;
                 console.error('[iMessage] generation failed', e);
                 dlog('gen error', String(e?.message || e).slice(0, 120));
                 noteApiError(e);
+                if(replyMessageId&&logReplyReason(job.tid,'failed','문자 생성 요청에 실패했어요. 캐릭터의 미응답 사유는 확인되지 않았어요.',null,replyMessageId))await persist();
                 window.toastr?.error?.('문자 생성 실패: ' + (e?.message || e), 'iMessage');
             } finally {
                 updateInjection();
@@ -4002,6 +4014,7 @@ async function checkPendingReply(job) {
     } catch(e) {
         noteApiError(e);
         dlog('retry availability check failed; keep pending',threadName(job.tid));
+        if(pendingRetryValid(job)&&logReplyReason(job.tid,'failed','답장 가능 여부를 확인하는 요청에 실패했어요.'))await persist();
         return false;
     }
     if(!pendingRetryValid(job))return false;
@@ -4135,12 +4148,16 @@ function processDetachedReplies(){
                 await persist();
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
                 const plannedAt=Date.now();
-                let plan=null;
-                try{plan=parseDetachedReplyPlan(await callRaw(detachedReplyPlanPrompt(tid,plannedAt),{type:'답장 시각 판단',tid}),plannedAt);}
-                catch(e){noteApiError(e);dlog('detached reply planning error',String(e?.message||e));}
+                let plan=null,planFailure='';
+                try{
+                    const raw=await callRaw(detachedReplyPlanPrompt(tid,plannedAt),{type:'답장 시각 판단',tid});
+                    plan=parseDetachedReplyPlan(raw,plannedAt);
+                    if(!plan){const detail=splitDecisionReason(raw).reason;if(detail)planFailure='판단 태그 오류 · '+detail;}
+                }
+                catch(e){noteApiError(e);planFailure='답장 시각을 판단하는 요청에 실패했어요.';dlog('detached reply planning error',String(e?.message||e));}
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
                 if(!plan||plan.silent){
-                    logReplyReason(tid,!plan?'failed':plan.seen?'seen':'silent',plan?.reason||(!plan?'유효한 답장 판단 태그 없음':''));
+                    logReplyReason(tid,!plan?'failed':plan.seen?'seen':'silent',plan?.reason||(!plan?(planFailure||'모델이 유효한 답장 판단을 반환하지 않았어요.'):''));
                     if(plan?.seen&&contactById(tid)?.type!=='group'){
                         th.seenAt=nextStamp(tid,'__seen');th.seenId=th.messages.at(-1).id;
                     }
@@ -7243,7 +7260,37 @@ function switchDebugTab(tab){
     if(tab==='log')panel.find('.ism-dbg-log').text(dbg.join('\n')||'(기록 없음)');
     else refreshTokenDebug();
 }
-const REPLY_REASON_STATUSES={seen:'읽씹',silent:'미응답',waiting:'대기 중',ready:'답장 가능',scheduled:'답장 예약',failed:'판단 실패'};
+const REPLY_REASON_STATUSES={seen:'읽씹',silent:'미응답',waiting:'대기 중',ready:'답장 가능',scheduled:'답장 예약',failed:'판단 실패',reacted:'반응만 남김',unknown:'사유 미기록'};
+// Also show the real current state for messages sent before history was introduced,
+// or while a decision has not returned yet. Never manufacture a character's reason.
+function currentReplyReasonHistory(tid,st=store()){
+    const th=st?.threads?.[tid],history=Array.isArray(th?.replyReasonHistory)?th.replyReasonHistory:[];
+    const last=th?.messages?.at(-1);
+    if(last?.sender!=='user')return history;
+    const created=phoneMessageCreated(last),stamp=fromStamp(last.time)?.getTime();
+    const at=created||stamp;
+    if(!Number.isFinite(at))return history;
+    const r=th.detachedReply;
+    if(history.some(e=>e&&(e.messageId===last.id||(!e.messageId&&created&&e.at>=created)||(!e.messageId&&r?.id&&e.at>=r.sinceAt)||(r?.state==='waiting'&&e.status==='scheduled'&&e.dueAt===r.dueAt))))return history;
+    let status='unknown',reason='이 문자에 대한 판단 사유가 저장되지 않았어요.';
+    let dueAt=null;
+    if(r?.state==='waiting'&&Number.isFinite(r.dueAt)){
+        status='scheduled';dueAt=r.dueAt;reason='답장 예약은 남아 있지만 당시 판단 사유는 저장되지 않았어요.';
+    }else if(!settings().enabled||!settings().autoReply){
+        reason='자동 답장이 꺼져 있어요.';
+    }else if(apiPaused()&&(th.pending||r)){
+        status='waiting';reason='API 오류로 백그라운드 답장 판단이 일시 중지됐어요.';
+    }else if(r?.state==='plan'||r?.state==='sending'||replyTimers[tid]||typingThread===tid||queue.some(j=>j.tid===tid&&mainLinkJobValid(j))){
+        status='waiting';reason='답장 여부를 판단 중이에요. 판단이 끝나면 사유가 표시돼요.';
+    }else if(!mainLinkEnabled()&&th.pending){
+        status='waiting';reason='답장 판단을 기다리고 있어요.';
+    }else if(th.seenId===last.id){
+        status='seen';reason='읽음은 기록됐지만 당시 미응답 사유는 저장되지 않았어요.';
+    }else if(th.pending){
+        status='waiting';reason='미응답 상태로 다음 판단을 기다리고 있어요. 이전 사유는 저장되지 않았어요.';
+    }
+    return [...history,{at:Math.max(at,history.at(-1)?.at||0),status,reason,...(dueAt?{dueAt}:{})}];
+}
 let replyReasonPanel=null,replyReasonTapCount=0,replyReasonTapTime=0,replyReasonTapTid=null,replyReasonTapStore=null;
 function resetReplyReasonTaps(){
     replyReasonTapCount=0;replyReasonTapTime=0;replyReasonTapTid=null;replyReasonTapStore=null;
@@ -7283,13 +7330,14 @@ function refreshReplyReasons(tid){
     if(!replyReasonPanel)return;
     if(!phoneOpen||view!=='thread'||replyReasonPanel.tid!==currentThread||replyReasonPanel.st!==store()){closeReplyReasons();return;}
     if(tid!==replyReasonPanel.tid)return;
-    const history=store()?.threads?.[tid]?.replyReasonHistory;
-    if(replyReasonPanel.history===history)return;
-    replyReasonPanel.history=history;
+    const history=currentReplyReasonHistory(tid);
+    const html=replyReasonsHTML(history);
+    if(replyReasonPanel.history===html)return;
     const $list=$root?.find('.ism-reasons-list');
     if(!$list?.length)return;
+    replyReasonPanel.history=html;
     const top=$list.scrollTop();
-    $list.html(replyReasonsHTML(history)).scrollTop(top);
+    $list.html(html).scrollTop(top);
 }
 function openReplyReasons(tid){
     if(!phoneOpen||view!=='thread'||tid!==currentThread||!contactById(tid))return;
@@ -7571,6 +7619,7 @@ function setTyping(tid, on, stick) {
         if (follow) scrollBottom();
     }
     if (view === 'list') renderList();
+    if(replyReasonPanel)refreshReplyReasons(tid);
 }
 
 /* ---------------------------------------------------------------- render */
