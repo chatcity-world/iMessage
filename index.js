@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.99';
+const ISM_VERSION = '3.34.100';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1305,58 +1305,65 @@ function crossContext(tid) {
             last:String(eligible[eligible.length-1]?.m.time || ''),used:false});
     }
     rooms.sort((a,b) => b.last.localeCompare(a.last));
-    let spent = estimateTokens('Other chats: use only facts each writer knows, never disclose private facts unless naturally shared.');
-    const reserve = 500;
-    function add(room, line, cap) {
-        const cost = estimateTokens(line) + (room.used ? 0 : estimateTokens(room.header));
-        if (spent + cost > cap) return false;
-        spent += cost;
-        room.used = true;
-        return true;
+    const intro='Other chats: relevant topics may continue naturally across rooms. Each writer knows only messages they received or were told about; respect Known only labels and never reveal private facts unless naturally shared.';
+    let spent=estimateTokens(intro)+1,count=0;
+    function roomCost(room){return room.used?0:estimateTokens(room.header)+1;}
+    function add(room,line,cap){
+        const cost=estimateTokens(line)+1+roomCost(room);
+        if(spent+cost>cap)return false;
+        spent+=cost;room.used=true;return true;
     }
-    // Preserve recent membership/appearance notices before spending the memory budget on summaries.
-    for (const room of rooms) {
-        for (const ev of [...room.events].reverse()) if (add(room,ev,500)) room.notes.unshift(ev);
+    // Keep membership and appearance notices under their existing budget.
+    for(const room of rooms){
+        for(const ev of [...room.events].reverse())if(add(room,ev,500))room.notes.unshift(ev);
     }
-    // Use existing, authorized summaries. Keep them whole; never add an extra model call to compress.
-    for (const room of rooms) {
-        if (!room.summary) continue;
-        const line = 'Earlier summary: ' + room.summary;
-        const cap = (rooms.some(r=>r.summaryShown) ? CROSS_MEMORY_LIMIT : CROSS_TOKEN_LIMIT - reserve);
-        if (add(room,line,cap)) { room.notes.unshift(line);room.summaryIncluded=true;room.summaryShown=true;continue; }
-        // If a whole authorized summary cannot fit, keep a small exact excerpt with its audience
-        // label intact. It does NOT count as covering every summarized bubble.
+    function addMessage(room,x,cap){
+        if(!x||count>=CROSS_RECENT_LIMIT||room.chosen.length>=CROSS_ROOM_LIMIT||room.chosen.includes(x.m))return false;
+        const rendered=scopedLines(room.oid,[x.m],viewers,{compact:true})[0];
+        if(!rendered||!add(room,rendered,cap))return false;
+        room.chosen.push(x.m);count++;return true;
+    }
+    // First cover the live exchange in each connected room, round-robin newest first.
+    // Long old summaries may no longer crowd out the latest actual message(s).
+    const recentCap=rooms.some(r=>r.summary)?CROSS_TOKEN_LIMIT-350:CROSS_TOKEN_LIMIT;
+    for(let depth=0;depth<6&&count<CROSS_RECENT_LIMIT;depth++){
+        for(const room of rooms)addMessage(room,room.eligible.at(-1-depth),recentCap);
+    }
+    // With the remaining budget, share older memory across eligible rooms.
+    // Audience labels are retained even when only an exact excerpt fits.
+    const summaries=rooms.filter(r=>r.summary);
+    const memoryCap=Math.min(CROSS_TOKEN_LIMIT,spent+CROSS_MEMORY_LIMIT);
+    for(const [i,room] of summaries.entries()){
+        const cap=spent+Math.floor((memoryCap-spent)/(summaries.length-i));
+        const line='Earlier summary: '+room.summary;
+        if(add(room,line,cap)){room.notes.unshift(line);room.summaryIncluded=true;continue;}
         const scope=room.summary.match(/^(\[Known only to [^\]]+\]\s*)/);
         const prefix='Earlier summary excerpt: '+(scope?.[1]||'');
-        const remaining=Math.min(600,cap-spent-(room.used?0:estimateTokens(room.header))-estimateTokens(prefix)-4);
-        if(remaining>=100){
+        const remaining=Math.min(600,cap-spent-roomCost(room)-estimateTokens(prefix)-4);
+        if(remaining>=65){
             const body=scope?room.summary.slice(scope[0].length):room.summary;
             const excerpt=prefix+extractiveHighlights(body,remaining);
-            if(add(room,excerpt,cap)){room.notes.unshift(excerpt);room.summaryShown=true;}
+            if(add(room,excerpt,cap))room.notes.unshift(excerpt);
         }
     }
-    const candidates = rooms.flatMap(room => {
-        // Retain recent continuity and prioritize concrete events over older chatter.
-        // Summaries only cover bubbles for readers included in their audience.
-        const tail = new Set(room.eligible.slice(-4));
-        const eligible = room.eligible.filter(x => tail.has(x) || !x.m.s || !room.summaryIncluded ||
-            !x.known.every(id => room.summaryKnown.includes(id)));
-        return eligible.map(x=>({...x,room,priority:tail.has(x)?10:crossEventPriority(x.m)}))
-            .sort((a,b)=>b.priority-a.priority||String(b.m.time||'').localeCompare(String(a.m.time||'')))
-            .slice(0,CROSS_ROOM_LIMIT);
+    // Spend unused room on missing recent bubbles, then important older events.
+    // Only authorized full summaries suppress already summarized raw messages.
+    const candidates=rooms.flatMap(room=>{
+        const tail=new Set(room.eligible.slice(-6));
+        return room.eligible.filter(x=>!room.chosen.includes(x.m)&&
+            (tail.has(x)||!x.m.s||!room.summaryIncluded||!x.known.every(id=>room.summaryKnown.includes(id))))
+            .map(x=>({...x,room,priority:tail.has(x)?10:crossEventPriority(x.m)}));
     }).sort((a,b)=>b.priority-a.priority||String(b.m.time||'').localeCompare(String(a.m.time||'')));
-    let count = 0;
-    for (const x of candidates) {
-        if (count >= CROSS_RECENT_LIMIT) break;
-        const rendered = scopedLines(x.room.oid,[x.m],viewers,{compact:true})[0];
-        if (rendered && add(x.room,rendered,CROSS_TOKEN_LIMIT)) { x.room.chosen.push(x.m);count++; }
+    for(const x of candidates){
+        if(count>=CROSS_RECENT_LIMIT)break;
+        addMessage(x.room,x,CROSS_TOKEN_LIMIT);
     }
     const blocks = rooms.filter(r=>r.used).map(r=>{
         const selected = new Set(r.chosen);
         const msgs = r.eligible.filter(x=>selected.has(x.m)).map(x=>x.m);
         return [r.header,...r.notes,...scopedLines(r.oid,msgs,viewers,{compact:true})].join('\n');
     });
-    return blocks.length ? ['Other chats: use only facts each writer knows, never disclose private facts unless naturally shared.',...blocks] : [];
+    return blocks.length ? [intro,...blocks] : [];
 }
 
 
@@ -2574,7 +2581,7 @@ function picAppearanceRule(tid) {
     const tc = contactById(tid);
     const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
     const names = [...new Set([...people.map(p => p.name), userName()].filter(Boolean))];
-    return `Visible people${names.length ? ' ('+names.join(', ')+')' : ''}: preserve height, shoulder width, frame, physique, tattoos/scars, hair and relevant features. Never narrow broad shoulders or normalize silhouettes; proportional anatomy, established muscle build, reduce only unintended exaggeration. Face refs guide face/hair, not body. No invented details or unseen people.`;
+    return `Visible people${names.length ? ' ('+names.join(', ')+')' : ''}: preserve height, shoulder width, frame, physique, tattoos/scars, hair and relevant features. Never narrow broad shoulders or normalize silhouettes; natural anatomy and established muscle build; no inflated muscles or extreme bodybuilding bulk unless established. Face refs guide face/hair, not body. No invented details or unseen people.`;
 }
 
 /** 사진 속 인물 외모 참고용 프사: 사진에 나오는 사람만 (음식·풍경·물건 사진엔 안 붙임)
@@ -2675,7 +2682,7 @@ function photoHasPeople(prompt, rawPic) {
 // Photo coherence for every provider; only apply the character-specific clause to people photos.
 function photoRealismPrompt(prompt, rawPic) {
     const common='Natural composition and perspective, physically coherent spatial relationships, surface contact and occlusion.';
-    const person='Natural poses, actions, expressions and gaze suited to the scene, realistic anatomy, and seamless integration of face, body, lighting and surroundings as a single photo, never a pasted-on face. Respect the requested framing.';
+    const person='Candid, character-appropriate facial expressions, gaze, poses and actions that fit the moment; avoid stiff, staged posing unless requested. Anatomically natural joints, proportions, weight balance and contact with surfaces; no limbs merging into objects or feet sinking into the ground. Face, body, perspective and lighting must form one coherent photograph, never a pasted-on face. Respect requested viewpoint and framing.';
     return photoHasPeople(prompt,rawPic)?common+' '+person:common;
 }
 function naturalPhysiquePrompt(prompt, rawPic) {
