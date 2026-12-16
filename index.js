@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.117';
+const ISM_VERSION = '3.34.118';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4019,7 +4019,7 @@ async function checkPendingReply(job) {
         return false;
     }
     if(!pendingRetryValid(job))return false;
-    if(logReplyReason(job.tid,({READY:'ready',WAIT:'waiting',SEEN:'seen'}[outcome]),reason))void persist();
+    if(logReplyReason(job.tid,({READY:'ready',WAIT:'silent',SEEN:'seen'}[outcome]),reason))void persist();
     if(outcome==='READY'){
         // Independent API calls: use the unchanged generation prompt, not the preflight prompt or its evidence twice.
         await waitMainIdle();
@@ -7267,15 +7267,22 @@ function currentReplyReasonHistory(tid,st=store()){
     const th=st?.threads?.[tid],history=(Array.isArray(th?.replyReasonHistory)?th.replyReasonHistory:[]).filter(e=>e&&isNonReplyReason(e.status));
     const last=th?.messages?.at(-1);
     if(last?.sender!=='user')return history;
-    const r=th.detachedReply;
-    if(r?.state==='waiting'||r?.state==='plan'||r?.state==='sending'||replyTimers[tid]||typingThread===tid||queue.some(j=>j.tid===tid&&mainLinkJobValid(j)))return history;
-    if(history.some(e=>e.messageId===last.id))return history;
+    const r=th.detachedReply,now=Date.now();
     const at=phoneMessageCreated(last)||fromStamp(last.time)?.getTime();
     if(!Number.isFinite(at))return history;
-    if(th.seenId===last.id)return [...history,{at,status:'seen',reason:'읽음은 기록됐지만 당시 미응답 사유는 저장되지 않았어요.'}];
-    if(!settings().enabled||!settings().autoReply)return [...history,{at,status:'unknown',reason:'자동 답장이 꺼져 있어요.'}];
-    if(apiPaused()&&(th.pending||r))return [...history,{at,status:'failed',reason:'API 오류로 답장 판단이 일시 중지됐어요.'}];
-    return history;
+    if(history.some(e=>e.messageId===last.id))return history;
+    let status='unknown',reason='';
+    if(!settings().enabled||!settings().autoReply)reason='자동 답장이 꺼져 있어요.';
+    else if(apiPaused()&&(th.pending||r)){status='failed';reason='API 오류로 답장 판단이 일시 중지됐어요.';}
+    else if(r?.state==='waiting'&&Number.isFinite(r.dueAt)&&r.dueAt>now)return history;
+    else if(r?.state==='waiting'&&Number.isFinite(r.dueAt)&&now-r.dueAt>120000){status='failed';reason='예약 시간이 지났지만 답장이 생성되지 않았어요. 캐릭터의 사유는 확인되지 않았어요.';}
+    else if(now-at<120000)return history;
+    else if(r?.state==='plan'||r?.state==='sending'||replyTimers[tid]||typingThread===tid||queue.some(j=>j.tid===tid&&mainLinkJobValid(j)))reason='답장 처리가 아직 끝나지 않았어요. 캐릭터의 사유는 확인되지 않았어요.';
+    else if(r?.state==='waiting')return history;
+    else if(th.seenId===last.id){status='seen';reason='읽음은 기록됐지만 당시 미응답 사유는 저장되지 않았어요.';}
+    else if(th.pending)reason='미응답 상태로 남아 있어요. 당시 판단 사유는 저장되지 않았어요.';
+    else reason='답장이 없고 활성 답장 예약도 확인되지 않아요. 당시 판단 사유는 저장되지 않았어요.';
+    return [...history,{at,status,reason}];
 }
 let replyReasonPanel=null,replyReasonTapCount=0,replyReasonTapTime=0,replyReasonTapTid=null,replyReasonTapStore=null;
 function resetReplyReasonTaps(){
