@@ -1804,6 +1804,27 @@ html.ism-pc-launch #chat { padding-bottom: 72px !important; scroll-padding-botto
 }
 #ism-settings .ism-set-toggle input[type="checkbox"] { width: 20px; height: 20px; margin: 0 !important; }
 
+/* Options belonging to the main-story OFF switch, not peer settings. */
+#ism-settings #ism_main_off_options {
+    margin-top: -5px;
+    margin-left: 16px;
+    padding: 3px 8px 3px 12px;
+    border-left: 2px solid rgba(127,127,127,.28);
+    border-radius: 0 8px 8px 0;
+    background: rgba(127,127,127,.065);
+}
+#ism-settings #ism_main_off_options > label.ism-set-toggle {
+    min-height: 30px;
+}
+#ism-settings #ism_main_off_options > label.ism-set-toggle > span {
+    font-size: 13px;
+    font-weight: 400 !important;
+}
+#ism-settings #ism_main_off_options > label.ism-set-toggle + label.ism-set-toggle {
+    margin-top: 2px !important;
+}
+
+
 /* Settings switches: keep native checkbox state and keyboard access. */
 #ism-settings .ism-setting-switch {
     position: relative; display: inline-block; width: 46px; height: 26px;
