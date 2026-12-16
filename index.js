@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.90';
+const ISM_VERSION = '3.34.91';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -456,14 +456,14 @@ function membershipNotices(tid, viewers, narrator = false) {
         return [narrator || known.length !== viewers.length ? `[Known only to ${audienceNames(narrator ? ev.audience : known)}] ${notice}` : notice];
     });
 }
-function scopedLines(tid, msgs, viewers, { narrator = false, compact = false } = {}) {
+function scopedLines(tid, msgs, viewers, { narrator = false, compact = false, oldPhoto = false } = {}) {
     const clock = compact ? {} : null;
-    if (!membershipTracked(tid)) return msgs.map(m => lineForPrompt(m, tid, clock));
+    if (!membershipTracked(tid)) return msgs.map(m => lineForPrompt(m, tid, clock, {oldPhoto}));
     return msgs.flatMap(m => {
         const ids = messageAudience(tid, m);
         const known = viewers.filter(id => ids.includes(id));
         if (!narrator && !known.length) return [];
-        const text = lineForPrompt(m, tid, clock);
+        const text = lineForPrompt(m, tid, clock, {oldPhoto});
         return [narrator || known.length !== viewers.length ? `[Known only to ${audienceNames(narrator ? ids : known)}] ${text}` : text];
     });
 }
@@ -1056,7 +1056,38 @@ function openWallpaperSheet(tid){
     $root.find('.ism-screen').append($s);preview();requestAnimationFrame(()=>$s.addClass('show'));
 }
 
-function lineForPrompt(m, tid, compactClock = null) {
+// Old-photo memory only: a bounded extract of the existing description, no API call,
+// no changed stored caption, no inferred event. Prioritize photo type, place, action,
+// objects and clothing over recurring identity/body details.
+const OLD_PHOTO_DESC_TOKENS = 85;
+function compactOldPhotoDescription(value,limit=OLD_PHOTO_DESC_TOKENS) {
+    const text=String(value||'').replace(/\s+/g,' ').trim();
+    if(!text||estimateTokens(text)<=limit)return text;
+    const action=/\b(?:selfie|snap(?:shot)?|photo|photograph|screen(?:shot)?|holding|holds|held|wearing|wears|wore|showing|shows|flashing|flashes|taking|took|eating|drinking|cooking|carrying|draped|wrapped|reading|sleeping|asleep|walking|running|sitting|sits|standing|stands|lying|lies|leaning|smiling|laughing|kiss(?:ing)?|hug(?:ging)?|working|training|practicing|playing|studying|shower(?:ing)?|showered|resting|opening|picking|pointing|looking|grinning|puckering)\b|셀카|사진|찍[은는었]|입[은는었]|들고|쥔|먹[은는]|마시|앉[은아]|누[운워]|자[는던]|웃[는은]|걷[는던]|훈련|공부|샤워|표정|행동/iu;
+    const scene=/\b(?:room|locker|dorm|bedroom|kitchen|caf[eé]|restaurant|classroom|campus|library|gym|pitch|field|touchline|bench|table|car|train|bus|street|station|house|home|office|beach|garden|shop|meal|coffee|food|book|laptop|phone|towel|bottle|ball|hoodie|jacket|shirt|coat|bag|gift)\b|카페|기숙사|탈의실|강의실|운동장|테이블|차안|책상|음식|커피|노트북|수건|물병|재킷|가방|선물/iu;
+    const significant=/\b(?:muddy|chalk[- ](?:covered|dusted)|wet|damp|soaked|injur(?:ed|y)|bruise(?:d|s)?|bandag(?:e|ed)|cast|handwritten|inscription|receipt|ticket|letter|ring|present|gift|birthday|anniversary)\b|젖[은어]|진흙|멍|부상|붕대|깁스|반지|편지|선물|생일|영수증|티켓/iu;
+    const staticTraits=/\b(?:\d+\s*(?:cm|ft)|\d+[- ]year[- ]old|(?:broad|wide|narrow) shoulders|muscular|athletic build|body type|(?:brown|black|blue|green|hazel|grey|gray) eyes|(?:short|long|straight|curly|wavy) (?:\w+ )?hair|masculine face|feminine face|attractive face|handsome face|faded scars|skin tone)\b|키\s*\d+|근육질|넓은 어깨|눈동자|체형|머리색|피부색|외모/iu;
+    const pieces=text.split(/(?<=[.!?。！？])\s+|[,;]\s+|\s+(?=with\b|and (?:a|an|the|holding|wearing|carrying|showing|looking|standing|sitting|lying)\b)/iu).map(x=>x.trim()).filter(Boolean);
+    const chosen=[];
+    let remaining=limit;
+    const ranked=pieces.map((part,i)=>{
+        const meaningful=action.test(part)||scene.test(part)||significant.test(part);
+        const score=(action.test(part)?5:0)+(scene.test(part)?3:0)+(significant.test(part)?4:0)+(i===0?4:0)-(staticTraits.test(part)&&!meaningful?6:0)-(/\b(?:in the background|background light)\b|배경에/iu.test(part)&&!action.test(part)?2:0);
+        return {part,i,score};
+    }).sort((a,b)=>b.score-a.score||a.i-b.i);
+    // Keep source order in the final line; snippets omitted with an ellipsis are not new facts.
+    for(const item of ranked){
+        if(remaining<12)break;
+        if(item.score<0&&chosen.length)continue;
+        const cap=Math.min(remaining-2,Math.max(24,Math.floor(limit*.55)));
+        const part=fitEstimatedTokens(item.part,cap);
+        if(!part)continue;
+        chosen.push({...item,part});
+        remaining-=estimateTokens(part)+2;
+    }
+    return fitEstimatedTokens(chosen.sort((a,b)=>a.i-b.i).map(x=>x.part).join(' … ')||text,limit);
+}
+function lineForPrompt(m, tid, compactClock = null, {oldPhoto=false}={}) {
     const d = fromStamp(m.time);
     let t = d ? fmtForPrompt(d) : '';
     if (compactClock && d) {
@@ -1075,11 +1106,13 @@ function lineForPrompt(m, tid, compactClock = null) {
         m = { ...m, text: plain || '(emoji)' };
     }
     if (m.img || m.pic) {
-        const desc = String(m.cap || m.pic || '').replace(/^\s*[^|]{1,120}\|\s*/, '');
+        const originalDesc = String(m.cap || m.pic || '').replace(/^\s*[^|]{1,120}\|\s*/, '');
+        const desc = oldPhoto ? compactOldPhotoDescription(originalDesc) : originalDesc;
+        const brief = oldPhoto && desc !== originalDesc ? ' (brief excerpt)' : '';
         // 캐릭터가 보낸 사진 설명은 이미지용으로 지어낸 묘사 → 사실로 쓰지 않게 표시
         const seenBy = membershipTracked(tid) ? "the recipients at the time saw it" : "everyone in this chat saw it";
-        const tag = m.sender === 'user' ? (desc ? `[sent a photo: ${desc}]` : '[sent a photo]')
-            : (desc ? `[sent a photo — ${seenBy}. Picture: ${desc} (what the picture shows; not new story facts)]` : `[sent a photo — ${seenBy}]`);
+        const tag = m.sender === 'user' ? (desc ? `[sent a photo${brief}: ${desc}]` : '[sent a photo]')
+            : (desc ? `[sent a photo — ${seenBy}. Picture${brief}: ${desc} (what the picture shows; not new story facts)]` : `[sent a photo — ${seenBy}]`);
         m = { ...m, text: tag + (m.text ? ' ' + m.text : '') };
     }
     if (m.reactions) m = { ...m, text: `${m.text} (reacted: ${Object.entries(m.reactions).map(([w, r]) => `${w === 'user' ? userName() : threadName(w)} ${reactText(r)}`).join(', ')})` };
@@ -1095,7 +1128,7 @@ function earlierPhotos(tid, count, compact = false) {
     const old = list.slice(0, Math.max(0, list.length - count)).filter(m => m.img || m.pic).slice(-3);
     if (!old.length) return '';
     const clock=compact?{}:null;
-    return `(Photos posted earlier in this chat — everyone in it saw them; bring one up only when someone asks about it or refers to it:\n${old.map(m => lineForPrompt(m, tid,clock)).join('\n')})\n`;
+    return `(Photos posted earlier in this chat — everyone in it saw them; bring one up only when someone asks about it or refers to it:\n${old.map(m => lineForPrompt(m, tid,clock,{oldPhoto:true})).join('\n')})\n`;
 }
 
 function threadAsText(tid, count, compact = false) {
@@ -1355,7 +1388,7 @@ function buildQuietPrompt(tid, task, sections=[]) {
     const sum = scopedSummary(tid, viewers);
     const tracked = membershipTracked(tid);
     const msgs = threadMessages(tid);
-    const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 40)).filter(m => m.img || m.pic).slice(-3), viewers,{compact:true}) : [];
+    const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 40)).filter(m => m.img || m.pic).slice(-3), viewers,{compact:true,oldPhoto:true}) : [];
     const recent=msgs.slice(-40);
     const recentTail=new Set(msgs.slice(-30));
     const summaryAudience=tracked?(store()?.threads?.[tid]?.summaryAudience||viewers):viewers;
