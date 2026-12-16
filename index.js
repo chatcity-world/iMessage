@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.120';
+const ISM_VERSION = '3.34.121';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1538,6 +1538,7 @@ function buildQuietPrompt(tid, task, sections=[]) {
     sections.push(['현재 대화방',history],...cross.map(s=>['다른 대화방',s]));
     const lines = [];
     const common = [
+        '- Before writing, infer current physical co-presence from available chronological context. Keep established companions and locations consistent across rooms unless newer evidence changes them; do not assume everyone is together or apart. Judge each writer’s availability independently.',
         ...(!mainLinkEnabled()?['- '+detachedMessengerRule()]:[]),
         tc?.type==='group' ? '- Only messages visible to the user as a member of this group; members may address each other.' : `- It's ${user}'s phone: only this private conversation, never messages between other people.`,
         phoneTimeRule(),
@@ -2359,22 +2360,10 @@ function storyForMembers(members,{count=6,maxChars=2500,source='',scanCount=30,n
         if(excerpt) entries.unshift(author+': '+excerpt);
         if(entries.length>=count)break;
     }
-    if(!main&&patterns.length){
-        // Keep one older, explicitly named shared-trip reference and a bounded adjacent continuation.
-        // These are evidence, not a persistent activity state or proof of current presence.
-        const trip=/(?:away\s+(?:game|match|trip)|road\s+trip|travel(?:led|ing)?|tournament|training camp|team trip|expedition|원정|합숙|전지훈련|여행|출장)/iu;
-        const older=chat.slice(-100);
-        for(let i=older.length-1;i>=0;i--){
-            const m=older[i],body=cleanStoryText(m.mes);
-            const named=relevantNpcExcerpts(body,patterns,650).find(x=>trip.test(x));
-            if(!named)continue;
-            if(!entries.some(x=>x.includes(named))){
-                const next=older[i+1];
-                const continuation=next?cleanStoryText(next.mes).split(/\n\s*\n/).find(x=>trip.test(x)&&/(?:team|players|squad|group|팀|선수|일행)/iu.test(x)):'';
-                entries.unshift('[Earlier named travel context; historical evidence only, check newer facts] '+named+(continuation?'\n[Adjacent scene; not necessarily witnessed] '+continuation.slice(0,350):''));
-            }
-            break;
-        }
+    if(!main&&latestStatusOnly&&chat.length){
+        // Latest scene is world-state evidence, not automatically an NPC's personal knowledge.
+        const recent=chat.slice(-2).map(m=>removeRepeatedScene(cleanStoryText(m.mes),source).slice(-1000)).filter(Boolean);
+        if(recent.length)entries.push('[Latest scene for physical presence only; private dialogue is not shared]\\n'+recent.join('\\n'));
     }
     if(latestStatus)entries.push('[Latest story status]\n'+latestStatus);
     return entries;
@@ -2432,7 +2421,7 @@ async function storyContext(tid, sections=[],task='') {
     if(!valid())return '';
     if (story) {
         const label=chars.length?'Latest story (older excerpts then two latest messages; chronological, excerpts are incomplete)':'Story references related to the current NPCs (most recent last)';
-        add('메인 스토리','['+label+']\nA mention is not proof of presence. Each writer knows only what they witnessed or were told; do not share unseen private scenes.\n'+story);
+        add('메인 스토리','['+label+']\nInfer each writer’s current physical location and who is actually with them from the latest scene, earlier relevant facts and subsequent departures or arrivals. Preserve established co-presence until evidence changes it; a mention alone is not proof of presence. Being together does not imply identical availability. If uncertain, do not invent separation or proximity. Each writer knows only what they witnessed or were told; do not share unseen private scenes.\n'+story);
     }
     return parts.join('\n\n');
 }
