@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.106';
+const ISM_VERSION = '3.34.105';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -72,6 +72,7 @@ const FIXED_SETTINGS = {
     keywords: DEFAULT_KEYWORDS,
     autoReply: true,
     replyDelay: 1500,
+    injectToMain: true,
     injectPerThread: 10,
     injectDepth: 2,
     summaryEnabled: true,
@@ -101,15 +102,6 @@ function settings() {
 }
 
 function save() { ctx().saveSettingsDebounced(); }
-
-// Main RP linkage is independent of the phone's own chat history and cross-room memory.
-let mainLinkEpoch = 0;
-let storyTransferActive = false;
-function mainLinkEnabled() { return !!settings().injectToMain; }
-function linkedMainChat() { return mainLinkEnabled() ? (ctx().chat || []) : []; }
-function mainLinkJobValid(job) {
-    return job.mainLinkEpoch == null || (mainLinkEnabled() && job.mainLinkEpoch === mainLinkEpoch);
-}
 
 function esc(str) {
     return String(str ?? '')
@@ -639,7 +631,7 @@ function parseStatusTime(mes) {
 
 /** 메인 채팅에서 가장 최근의 날짜/시간을 찾음 */
 function detectStoryTime() {
-    const chat = linkedMainChat();
+    const chat = ctx().chat || [];
     const depth = Math.max(1, +settings().scanDepth || 40);
     let date = null, time = null;
     for (let i = chat.length - 1; i >= 0 && i >= chat.length - depth; i--) {
@@ -1618,8 +1610,6 @@ async function callQuiet(prompt, forceChId, image, meta={type:'이미지 설명'
 async function callQuietUntracked(prompt, forceChId, image, rec) {
     if (settings().connectionProfile) return callConnectionProfile(prompt, image, rec);
     const c = ctx();
-    // Quiet generation can silently include the whole main RP; never use it in isolated mode.
-    if (!mainLinkEnabled()) throw new Error('메인 연동 OFF: 메인 채팅을 포함하는 요청을 사용하지 않아요.');
     const fn = c.generateQuietPrompt;
     if (typeof fn !== 'function') throw new Error('generateQuietPrompt not available');
     const src = Function.prototype.toString.call(fn);
@@ -2138,8 +2128,7 @@ function removeVisibleStoryBubbles(body,msg,idx,records) {
     }).join('\n').trim();
 }
 function storyForMembers(members,{count=6,maxChars=2500,source='',scanCount=30,npcBudget=2400,compactOlder=false,visibleBubbles=[],latestStatusOnly=false}={}) {
-    if(!mainLinkEnabled())return [];
-    const fullChat=linkedMainChat();
+    const fullChat=ctx().chat||[];
     const chat=fullChat.filter(m=>!m.is_system&&m.mes);
     const main=members.some(m=>m.type==='char');
     const who=members.filter(m=>m.type==='npc');
@@ -2200,7 +2189,7 @@ async function storyContext(tid, sections=[],task='') {
         const profile=await smsPersonaForGeneration(persona,tid);
         add('유저 페르소나 ('+profile.status+')','['+userName()+' (the user)]\n'+profile.text);
     }
-    const source=mainLinkEnabled()?sourceSceneFromTask(task):'';
+    const source=sourceSceneFromTask(task);
     // Story source in a transfer task is already present; keep only nonduplicate context.
     const story=storyForMembers(members,{source,compactOlder:true,visibleBubbles:visibleStoryBubbleRecords(tid,sections),latestStatusOnly:true}).join('\n\n');
     // Lorebook scan: NPC-only threads scan only their own story references and current messages.
@@ -2254,18 +2243,16 @@ function fixedTransferContext(tid, fixedLines, sections=[]) {
     return parts.join('\n\n');
 }
 
-async function callTexts(tid, prompt, image, promptSections=[], fixedLines=null, task='', job=null) {
-    if(job&&!mainLinkJobValid(job))return '';
+async function callTexts(tid, prompt, image, promptSections=[], fixedLines=null, task='') {
     const sections=[...promptSections];
     const meta={type:currentJobFixed?'스토리 문자 옮기기':'문자 생성',tid,sections};
-    if (image && settings().connectionProfile) {const full=`${await storyContext(tid,sections,task)}\n\n${prompt}`;if(job&&!mainLinkJobValid(job))return '';return trackTokenRequest(full,meta,image,rec=>callConnectionProfile(full,image,rec),'profile');}
+    if (image && settings().connectionProfile) {const full=`${await storyContext(tid,sections,task)}\n\n${prompt}`;return trackTokenRequest(full,meta,image,rec=>callConnectionProfile(full,image,rec),'profile');}
     if (image) {
         // 사진을 직접 보내는 옛 방식만 메인 프롬프트를 거침 → 그동안만 중복 방지로 비움
         updateInjection(true);
         try { return await callQuiet(prompt, forceChIdFor(tid), image,meta); } finally { updateInjection(); }
     }
     const context = fixedLines?.length ? fixedTransferContext(tid,fixedLines,sections) : await storyContext(tid,sections,task);
-    if(job&&!mainLinkJobValid(job))return '';
     const raw = String(await callRaw(`${context}\n\n${prompt}`,meta) || '');
     return raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
 }
@@ -2458,11 +2445,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null, fromMainLink = false } = {}) {
-    const linked = fromMainLink || storyTransferActive || currentOrigin != null || Number.isInteger(fromUserIdx);
-    if (linked && !mainLinkEnabled()) return;
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null } = {}) {
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, mainLinkEpoch:linked?mainLinkEpoch:null, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -2934,7 +2919,6 @@ async function sendUserPhoto(tid, file) {
 /** NPC 말투 한 줄 (화면엔 안 보이고 안에서만 씀): 없으면 스토리 속 대사를 보고 한 번 만들어 둠 */
 const voiceTried = {};
 async function ensureVoices(tid) {
-    const linkEpoch=mainLinkEpoch;
     const tc = contactById(tid);
     const members = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
     const s = settings();
@@ -2959,7 +2943,6 @@ async function ensureVoices(tid) {
     ].filter(Boolean).join('\n');
     try {
         const r = String(await callRaw(prompt,{type:"말투 분석",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
-        if(linkEpoch!==mainLinkEpoch)return;
         let changed = false;
         for (const n of need) {
             const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(n.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
@@ -2973,17 +2956,14 @@ async function ensureVoices(tid) {
 const relTried = {};
 function relOf(id) { return store()?.rel?.[id]?.text || ''; }
 async function ensureRelations(tid) {
-    const linkEpoch=mainLinkEpoch;
     const st = store();
     if (!st || apiPaused()) return;
     st.rel ||= {};
     const c = ctx();
-    const linked=mainLinkEnabled();
-    const n = linked ? (c.chat||[]).length : allMessages().length;
+    const n = (c.chat || []).length;
     const tc = contactById(tid);
     const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
-    const stale = (key) => { const r = st.rel[key]; return (!r || n - (linked?r.at||0:r.phoneAt??n) >= 20) && Date.now() - (relTried[key] || 0) > 10 * 60 * 1000; };
-    if(!linked)for(const id of [...people.map(p=>p.id),tid])if(st.rel[id]&&st.rel[id].phoneAt==null)st.rel[id].phoneAt=n;
+    const stale = (key) => { const r = st.rel[key]; return (!r || n - (r.at || 0) >= 20) && Date.now() - (relTried[key] || 0) > 10 * 60 * 1000; };
     const need = people.filter(p => stale(p.id));
     // 단톡: 멤버끼리 관계 (누가 누굴 좋아함, 싸움 등)
     const needGroup = tc?.type === 'group' && people.length >= 2 && stale(tid);
@@ -3009,15 +2989,14 @@ async function ensureRelations(tid) {
     ].filter(Boolean).join('\n');
     try {
         const r = String(await callRaw(prompt,{type:"관계 분석",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
-        if(linkEpoch!==mainLinkEpoch||store()!==st)return;
         let changed = false;
         for (const p of need) {
             const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(p.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
-            if (m && m[1].trim()) { st.rel[p.id] = { ...st.rel[p.id], text: m[1].trim().slice(0, 160), ...(linked?{at:n}:{phoneAt:n}) }; changed = true; dlog('relation', p.name, st.rel[p.id].text.slice(0, 60)); }
+            if (m && m[1].trim()) { st.rel[p.id] = { text: m[1].trim().slice(0, 160), at: n }; changed = true; dlog('relation', p.name, st.rel[p.id].text.slice(0, 60)); }
         }
         if (needGroup) {
             const g = r.match(/^\s*[-*]?\s*\**GROUP\**\s*[:：]\s*(.+)$/im);
-            if (g && g[1].trim()) { st.rel[tid] = { ...st.rel[tid], text: g[1].trim().slice(0, 300), ...(linked?{at:n}:{phoneAt:n}) }; changed = true; dlog('group relation', g[1].trim().slice(0, 60)); }
+            if (g && g[1].trim()) { st.rel[tid] = { text: g[1].trim().slice(0, 300), at: n }; changed = true; dlog('group relation', g[1].trim().slice(0, 60)); }
         }
         if (changed) await persist();
     } catch (e) { noteApiError(e); }
@@ -3029,7 +3008,7 @@ async function runQueue() {
         while (queue.length) {
             const job = queue.shift();
             await waitMainIdle();
-            if(!mainLinkJobValid(job)||!pfpJobValid(job))continue;
+            if(!pfpJobValid(job))continue;
             // Only automatic pending-reply retries receive a cheap availability check.
             // No typing indicator or full-card/profile analysis when the recipient is still unavailable.
             if(job.retryCheck && !await checkPendingReply(job))continue;
@@ -3065,7 +3044,6 @@ async function runQueue() {
                     if (groupJob) { try { await ensureGroupPhotoDescription(job.tid,true); } catch (e) { dlog('group photo analysis fail', String(e?.message||e)); } }
                     try { await ensureWallpaperDescription(job.tid,true); } catch (e) { dlog('wallpaper analysis fail',String(e?.message||e)); }
                 }
-                if(!mainLinkJobValid(job)){setTyping(job.tid,false);continue;}
                 const promptSections=[];
                 let prompt = buildQuietPrompt(job.tid, job.task,promptSections);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
@@ -3073,28 +3051,28 @@ async function runQueue() {
                 try {
                     // 사진: 프리셋 없는 생성은 이미지를 못 붙이니 Codex 플러그인이 있으면 Codex가 보고 설명 → 글로 넘김
                     // (플러그인이 없을 때만 기존 방식으로 사진을 직접 보냄. 그 API가 거부한 적 있으면 바로 대신 보기로)
-                    if (photoData && (picPlugin || apiNoVisionGet() || (!mainLinkEnabled()&&!settings().connectionProfile))) throw new Error('describe photo instead');
-                    raw = String(await callTexts(job.tid, prompt, photoData,promptSections,job.fixedLines,job.task,job) || '');
+                    if (photoData && (picPlugin || apiNoVisionGet())) throw new Error('describe photo instead');
+                    raw = String(await callTexts(job.tid, prompt, photoData,promptSections,job.fixedLines,job.task) || '');
                 } catch (e) {
                     if (!photoData) throw e;
-                    if (!picPlugin&&(mainLinkEnabled()||settings().connectionProfile)) apiNoVisionSet();
+                    if (!picPlugin) apiNoVisionSet();
                     // 연결된 API가 사진을 못 받음 (프록시가 이미지 거부 등) → 사진 빼고 다시. 이 사진은 다음부터 안 보냄
                     dlog('photo rejected by API, retry without image', String(e?.message || e).slice(0, 100));
-                    if(mainLinkEnabled()||settings().connectionProfile||picPlugin)photo.noVision = true;
+                    photo.noVision = true;
                     let seen = '';
                     if (picPlugin) {
                         // Codex가 대신 사진을 보고 설명 → 글로 넘김
                         try { seen = await describeViaPlugin(photoData); dlog('photo described by codex', seen.slice(0, 80)); } catch (e2) { dlog('describe fail', String(e2?.message || e2).slice(0, 120)); }
                     }
                     if (seen) photo.cap = seen.slice(0, 300);
-                    else window.toastr?.warning?.(!mainLinkEnabled()&&!settings().connectionProfile?'메인 연동 OFF에서 사진을 읽으려면 이미지 지원 연결 프로필 또는 사진 플러그인이 필요해요. 사진 없이 답장합니다.':'지금 연결된 API가 사진을 못 받아서 사진 없이 답장을 받아요. (사진 플러그인을 깔면 Codex가 대신 사진을 봐줘요)', 'iMessage');
+                    else window.toastr?.warning?.('지금 연결된 API가 사진을 못 받아서 사진 없이 답장을 받아요. (사진 플러그인을 깔면 Codex가 대신 사진을 봐줘요)', 'iMessage');
                     photoData = null;
                     const retrySections=[];
                     let p2 = buildQuietPrompt(job.tid, job.task,retrySections);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
-                    raw = String(await callTexts(job.tid, p2, null,retrySections,job.fixedLines,job.task,job) || '');
+                    raw = String(await callTexts(job.tid, p2, null,retrySections,job.fixedLines,job.task) || '');
                 }
-                if(!mainLinkJobValid(job)||!pfpJobValid(job)){setTyping(job.tid,false);continue;}
+                if(!pfpJobValid(job)){setTyping(job.tid,false);continue;}
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
                 if (!job.fixedLines) {
                     const tcx = contactById(job.tid);
@@ -3172,7 +3150,7 @@ async function runQueue() {
             dlog('job', threadName(job.tid), job.fixedLines ? 'fixed' : 'gen', 'items:', items.length);
             // 이야기에서 가져온 문장은 생성이 실패해도 원문 그대로 넣음
             if (job.fixedLines && !items.length) items = job.fixedLines.map(f => ({ sender: f.sender, text: f.text, tr: '', src: hash(normText(f.text)) }));
-            if(!mainLinkJobValid(job)||!pfpJobValid(job)){setTyping(job.tid,false);continue;}
+            if(!pfpJobValid(job)){setTyping(job.tid,false);continue;}
             const th = thread(job.tid);
             if (job.reacted) { await persist(); rerender(); }
             if (!th || !items.length) {
@@ -3191,7 +3169,7 @@ async function runQueue() {
             // (초 단위로 쌓다가 분이 넘어가면 시간이 바뀜 → 같은 분에 몰리기도, 1~2분씩 벌어지기도 함)
             let baseMs = null, accSec = 0, burstSender = null;
             for (let i = 0; i < items.length; i++) {
-                if(!mainLinkJobValid(job)||!pfpJobValid(job))break;
+                if(!pfpJobValid(job))break;
                 const isUser = items[i].sender === 'user';
                 if (groupJob && !isUser && (!initialMembers.has(items[i].sender) || !threadPeople(job.tid).includes(items[i].sender))) continue;
                 if (items[i].wallpaperAction) {
@@ -3238,7 +3216,7 @@ async function runQueue() {
                         + (switched ? 1000 + Math.random() * 500 : 0);
                     await sleep(wait);
                 }
-                if(!mainLinkJobValid(job)||!pfpJobValid(job)){setTyping(job.tid,false);break;}
+                if(!pfpJobValid(job)){setTyping(job.tid,false);break;}
                 if (groupJob && !isUser && !threadPeople(job.tid).includes(items[i].sender)) continue;
                 // 캐릭터가 보낸 사진
                 const pk = items[i].text.match(/§P(\d+)§/);
@@ -3279,7 +3257,7 @@ async function runQueue() {
             summaryPending.add(job.tid);
             fillMissingTr(job.tid); // 모델이 " ||| 번역"을 빼먹은 말풍선은 따로 번역
             // 단톡 등에서 방금 문자한 사람 = 지금 폰 보는 중 → 그 사람과의 개인 대화에 내 문자가 답 없이 남아 있으면 답장하게
-            if (mainLinkJobValid(job)&&contactById(job.tid)?.type === 'group') {
+            if (contactById(job.tid)?.type === 'group') {
                 const active = [...new Set(items.filter(x => x.sender !== 'user' && !x.leave && !x.groupAction && !x.wallpaperAction && threadPeople(job.tid).includes(x.sender)).map(x => x.sender))];
                 for (const who of active) nudgeUnansweredDm(who, job.tid);
             }
@@ -3603,7 +3581,7 @@ function nudgeUnansweredDm(who, fromTid) {
 function pendingRetryValid(job) {
     const retry=job.retryCheck,st=store();
     const th=st?.threads?.[job.tid],last=th?.messages?.at(-1);
-    return !!(retry&&mainLinkJobValid(job)&&settings().enabled&&st===retry.store&&th===retry.thread&&th.pending&&
+    return !!(retry&&settings().enabled&&st===retry.store&&th===retry.thread&&th.pending&&
         contactById(job.tid)&&last?.sender==='user'&&last===retry.last);
 }
 function pendingRetryPrompt(tid) {
@@ -3664,10 +3642,9 @@ async function checkPendingReply(job) {
 let retryTimer = null;
 function retryPending() {
     clearTimeout(retryTimer);
-    if(!mainLinkEnabled())return;
-    const epoch=mainLinkEpoch,expectedStore=store();
+    const expectedStore=store();
     retryTimer = setTimeout(() => {
-        if (apiPaused()||!mainLinkEnabled()||epoch!==mainLinkEpoch) return;
+        if (apiPaused()) return;
         const st = store();
         if (!st||st!==expectedStore) return;
         for (const [tid, t] of Object.entries(st.threads)) {
@@ -3679,7 +3656,7 @@ function retryPending() {
             generateTexts(tid,
                 `Earlier, ${userName()} texted ${tc.name} (last message(s) in the thread) and ${tc.name} hasn't replied yet. The story has moved on since. ` +
                 `If ${tc.name} would now be able to reply, write the reply (it can naturally acknowledge the late reply if it fits). If they still wouldn't, output ONLY [NO_REPLY] or [SEEN].`,
-                { allowNoReply: true, fromMainLink:true, retryCheck:{store:st,thread:t,last} });
+                { allowNoReply: true, retryCheck:{store:st,thread:t,last} });
         }
     }, 1500);
 }
@@ -3769,24 +3746,22 @@ function pfpRule() {
 }
 
 function storyTick() {
-    if(!mainLinkEnabled())return;
     const st = store();
     if (!st) return;
     st.autoTick = (st.autoTick || 0) + 1;
-    const epoch=mainLinkEpoch;
-    if (st.autoTick >= 4) setTimeout(() => {if(epoch===mainLinkEpoch&&mainLinkEnabled())maybeInitiate('story');}, 9000);
+    if (st.autoTick >= 4) setTimeout(() => maybeInitiate('story'), 9000);
 }
 
 // 유휴 선톡: 채팅별 활동과 판단 이력을 메타데이터에 저장.
 const IDLE_AUTO_INTERVALS = [5, 10, 15, 30].map(m => m * 60 * 1000);
 function ensureIdleClock(st, at = Date.now()) {
-    if (!st || st.idleSince || st.lastRealAt || (mainLinkEnabled()&&st.lastMainAt)) return false;
+    if (!st || st.idleSince || st.lastRealAt || st.lastMainAt) return false;
     // 기존 버전 데이터 이관: 선톡 판단 이력이 있으면 재접속 시에도 중복하지 않음.
     st.idleSince = st.autoAt || at;
     return true;
 }
 function idleActivityAt(st) {
-    return Math.max(st?.idleSince || 0, st?.lastRealAt || 0, mainLinkEnabled()?(st?.lastMainAt || 0):0);
+    return Math.max(st?.idleSince || 0, st?.lastRealAt || 0, st?.lastMainAt || 0);
 }
 function idleCheckCount(st) {
     return st.idleCheckActivityAt === idleActivityAt(st) ? Math.max(0, Number(st.idleCheckCount) || 0) : 0;
@@ -3808,7 +3783,6 @@ function recordIdleCheck(st) {
     st.idleCheckCount = Math.min(count + 1, IDLE_AUTO_INTERVALS.length - 1);
 }
 function noteMainActivity() {
-    if(!mainLinkEnabled())return;
     const st = store();
     if (!st || !available()) return;
     st.lastMainAt = Date.now();
@@ -3868,11 +3842,11 @@ async function initiatePfp(st) {
     const pending=st.pfpPending;
     const events=(st.pfpNews||[]).filter(x=>Date.now()-x.at<12*3600*1000&&(Array.isArray(pending)?pending.includes(x.eventId):!pfpTalked(x)));
     delete st.pfpPending;
-    const epoch=pfpEpoch,linkEpoch=mainLinkEpoch;
+    const epoch=pfpEpoch;
     autoBusy=true;
     try {
         await persist();
-        if(!events.length||!people.length||!settings().autoFirst||!settings().enabled||store()!==st||epoch!==pfpEpoch||linkEpoch!==mainLinkEpoch)return;
+        if(!events.length||!people.length||!settings().autoFirst||!settings().enabled||store()!==st||epoch!==pfpEpoch)return;
         const choices=[];
         rooms.forEach((room,ri)=>people.forEach((p,pi)=>{
             if(room.type==='group'?!room.members.includes(p.id):room.id!==p.id)return;
@@ -3883,7 +3857,7 @@ async function initiatePfp(st) {
             return who?who+(x.removed?' removed their profile picture and now has the default initials avatar':' changed their profile picture'+(x.desc?' (new picture: '+x.desc+')':'')):'';
         }).filter(Boolean).join('; ');
         if(!eventText)return;
-        const story=linkedMainChat().filter(m=>!m.is_system&&m.mes).slice(-4).map(m=>(m.is_user?userName():m.name||'')+': '+String(m.mes).slice(-2200)).join('\n\n');
+        const story=(ctx().chat||[]).filter(m=>!m.is_system&&m.mes).slice(-4).map(m=>(m.is_user?userName():m.name||'')+': '+String(m.mes).slice(-2200)).join('\n\n');
         const peopleText=people.map((p,i)=>(i+1)+'. '+p.name+' — '+[p.desc,p.voice,relOf(p.id)].filter(Boolean).join(' / ')).join('\n');
         const roomText=rooms.map((r,i)=>(i+1)+'. '+r.name+(r.type==='group'?' (group; '+groupMembers(r).map(p=>p.name).join(', ')+')':' (private)')+'; allowed person numbers: '+choices.filter(c=>c.room===i+1).map(c=>c.person).join(', ')+(relOf(r.id)?'; relationship: '+relOf(r.id):'')+'; recent: '+threadMessages(r.id).slice(-3).map(m=>lineForPrompt(m,r.id)).join(' / ').slice(-550)).join('\n');
         const prompt=[
@@ -3897,7 +3871,7 @@ async function initiatePfp(st) {
             'Return ONLY <picks>[{"person":1,"room":2}]</picks> with the chosen number pairs, or <picks>[]</picks> if nobody would text.'
         ].join('\n');
         const raw=await callRaw(prompt,{type:"프로필 반응 판단"});
-        if(store()!==st||!settings().autoFirst||!settings().enabled||epoch!==pfpEpoch||linkEpoch!==mainLinkEpoch)return;
+        if(store()!==st||!settings().autoFirst||!settings().enabled||epoch!==pfpEpoch)return;
         const routes=parsePfpPicks(raw,choices);
         dlog('pfp picks',routes);
         const snapshot=events.map(({id,at,eventId})=>({id,at,eventId}));
@@ -3913,8 +3887,6 @@ async function initiatePfp(st) {
 }
 
 async function maybeInitiate(reason) {
-    if(reason==='story'&&!mainLinkEnabled())return;
-    const linkEpoch=mainLinkEpoch;
     if (autoBusy || !settings().enabled || !settings().autoFirst || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
     const st = store();
     if (!st) return;
@@ -3944,7 +3916,7 @@ async function maybeInitiate(reason) {
             return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? '; members may keep chatting' : ''}` : ''}`;
         }).join('\n');
         // 토큰 절약: 메인 대화 전체 대신 최근 스토리 몇 개 + 최근 문자만 짧게 보냄 (실제 선톡 문자는 전체 맥락으로 씀)
-        const story = linkedMainChat().filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
+        const story = (ctx().chat || []).filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
             .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(idle ? -800 : -1500)}`).join('\n\n');
         const texts = Object.keys(store()?.threads || {}).filter(id => contactById(id))
             .flatMap(id => threadMessages(id).slice(-4).map(m => ({ t: String(m.time || ''), s: lineForPrompt(m, id) })))
@@ -3978,16 +3950,15 @@ async function maybeInitiate(reason) {
             await persist();
             if (store() !== st || document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || idleActivityAt(st) > activityAt) return;
         }
-        if(linkEpoch!==mainLinkEpoch)return;
         const raw = String(await callRaw(prompt,{type:"선톡 판단"}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
-        if (store() !== st||linkEpoch!==mainLinkEpoch) return; // 판단 도중 다른 채팅 또는 연동 모드로 바뀌었으면 폐기
+        if (store() !== st) return; // 판단 도중 다른 채팅으로 바뀌었으면 폐기
         const pk = (raw.match(/<pick>([\s\S]*?)<\/pick>/i)?.[1] || '').trim();
         dlog('auto pick', reason, pk || '(none)');
         if (!pk || /^none$/i.test(pk)) { await persist(); return; }
         const c = cands.find(x => x.name.toLowerCase() === pk.toLowerCase()) || cands.find(x => nameMatches(x.name, pk));
         if (!c) { await persist(); return; }
         await persist();
-        if (store() !== st || linkEpoch!==mainLinkEpoch || (idle && (document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || idleActivityAt(st) > activityAt))) return;
+        if (store() !== st || (idle && (document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || idleActivityAt(st) > activityAt))) return;
         const task = c.id === openTid
             ? (c.type === 'group'
                 ? `${userName()} has not sent a new message in the group chat for a while. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
@@ -3995,7 +3966,7 @@ async function maybeInitiate(reason) {
             : initiateTask(c.id);
         generateTexts(c.id,
             task + (timing ? ` ${timing} Set [TIME] to the natural current in-story time.` : '') + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
-            { notify: true, allowNoReply: true, contextualTime: idle, fromMainLink:reason==='story' });
+            { notify: true, allowNoReply: true, contextualTime: idle });
     } catch (e) {
         dlog('auto error', String(e?.message || e).slice(0, 120));
         noteApiError(e);
@@ -4549,8 +4520,7 @@ function looksLikeTexting(text) {
 
 async function checkMainChat(atIndex) {
     const s = settings();
-    if (!s.enabled || !s.injectToMain || !s.autoDetect || !available()) return;
-    const epoch=mainLinkEpoch;
+    if (!s.enabled || !s.autoDetect || !available()) return;
     const chat = ctx().chat || [];
     const idx = Number.isInteger(atIndex) ? atIndex : chat.length - 1;
     const msg = chat[idx];
@@ -4565,7 +4535,6 @@ async function checkMainChat(atIndex) {
     // 메시지 정체 = 그 답이 생성된 시각(send_date). 번역·요약·인라인 확장이 본문이나 스와이프 번호를
     // 건드려도 같은 답으로 봄. 다른 스와이프로 넘기거나 지우고 다시 생성하면 시각이 달라져 새 답으로 처리
     const key = String(msg.send_date || msg.gen_started || hash(text));
-    if(st.mainLinkSkipKeys?.includes(key))return;
     st.seenMsg ||= {};
     st.byIdx ||= {};
     st.seenKeys ||= [];
@@ -4588,7 +4557,7 @@ async function checkMainChat(atIndex) {
     }
     // Resolve after refreshing NPC contacts, before marking the scene as processed.
     await scanNpcs({ force: true });
-    if(!mainLinkEnabled()||epoch!==mainLinkEpoch||store()!==st || (ctx().chat||[])[idx]!==msg)return;
+    if(store()!==st || (ctx().chat||[])[idx]!==msg)return;
     const recentTexts=chat.slice(Math.max(0,idx-4),idx).reverse().filter(m=>!m.is_system&&m.mes).map(m=>String(m.mes));
     const parts=storyRouteParts(text,groupThreads(),peopleContacts(),userName());
     const routes=[];
@@ -4614,15 +4583,12 @@ async function checkMainChat(atIndex) {
     st.seenMsg[idx]=key;
     st.byIdx[idx]=`${idx}:${msg.swipe_id??0}:${hash(text)}`;
     persist();
-    storyTransferActive=true;
-    try{
-        for(const route of routes){
-            currentOrigin=idx;
-            currentOriginKey=key;
-            transferStoryPart(route.part.text,msg,idx,key,route.destination.tid,route.who,route.cue.hit||hit,st);
-        }
-    }finally{storyTransferActive=false;currentOrigin=null;}
-
+    for(const route of routes){
+        currentOrigin=idx;
+        currentOriginKey=key;
+        transferStoryPart(route.part.text,msg,idx,key,route.destination.tid,route.who,route.cue.hit||hit,st);
+    }
+    currentOrigin=null;
 }
 function transferStoryPart(text,msg,idx,key,gtid,who,hit,st){
     if (gtid) {
@@ -4743,8 +4709,7 @@ function npcScanDue(plan,force) {
 }
 
 async function scanNpcs({ force = false } = {}) {
-    if (!mainLinkEnabled() || npcScanning || !available() || apiPaused()) return;
-    const epoch=mainLinkEpoch;
+    if (npcScanning || !available() || apiPaused()) return;
     const st = store();
     const chat = ctx().chat || [];
     if (!st || !chat.length) return;
@@ -4760,7 +4725,7 @@ async function scanNpcs({ force = false } = {}) {
         await waitMainIdle();
         let n = 0;
         while ((ourGenerating || queue.length || summarizing) && n++ < 240) await sleep(500);
-        if(!mainLinkEnabled()||epoch!==mainLinkEpoch||store()!==st||(ctx().chat||[])!==chat||mainBusy())return;
+        if(store()!==st||(ctx().chat||[])!==chat||mainBusy())return;
         const plan=npcScanPlan(st,chat);
         if(!npcScanDue(plan,force))return;
         const selected=plan.indices.map(i=>chat[i]).filter(m=>m&&!m.is_system&&m.mes);
@@ -4782,7 +4747,7 @@ async function scanNpcs({ force = false } = {}) {
         let raw = '';
         try { raw = String(await callRaw(prompt,{type:"NPC 감지"}) || ''); } catch (e) { noteApiError(e); return; }
         if (!raw.trim()) { noteApiError('empty response'); return; }
-        if (!mainLinkEnabled()||epoch!==mainLinkEpoch||store() !== st || (ctx().chat||[])!==chat) return; // 채팅 또는 연동 모드가 바뀜
+        if (store() !== st || (ctx().chat||[])!==chat) return; // 채팅이 바뀜
         raw = raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         const m = [...raw.matchAll(/<npcs>([\s\S]*?)<\/npcs>/gi)].pop()?.[1] ?? raw.replace(/<aliases>[\s\S]*?<\/aliases>/gi, '').match(/\[[\s\S]*\]/)?.[0];
         let list;
@@ -4836,27 +4801,6 @@ function dlog(...a) {
     console.log('[iMessage]', line);
 }
 
-// Record identities only, not message content. Re-enabling must not import the
-// old scenes the user intentionally kept disconnected while OFF.
-function snapshotMainLinkBoundary(st=store(),chat=ctx().chat||[]) {
-    if(!st)return;
-    const keys=[...new Set([...(st.mainLinkSkipKeys||[]),...chat.slice(-8).filter(m=>m&&!m.is_system).map(m=>String(m.send_date||m.gen_started||hash(String(m.mes||''))))])].slice(-24);
-    const tail=npcScanTail(chat);
-    const changed=JSON.stringify(keys)!==JSON.stringify(st.mainLinkSkipKeys||[])||st.npcScanAt!==chat.length||JSON.stringify(tail)!==JSON.stringify(st.npcScanTail||[]);
-    st.mainLinkSkipKeys=keys;
-    st.npcScanAt=chat.length;st.npcScanTail=tail;
-    st.detectFrom=chat.length;
-    if(changed)void persist();
-}
-function onMainLinkChanged() {
-    mainLinkEpoch++;
-    clearTimeout(detectTimer);
-    clearTimeout(retryTimer);
-    const st=store();
-    if(st){st.autoTick=0;st.idleSince=Date.now();snapshotMainLinkBoundary(st);}
-    dlog('main RP link',mainLinkEnabled()?'ON':'OFF');
-    updateInjection();
-}
 let detectChain = Promise.resolve();
 function scheduleDetect() {
     clearTimeout(detectTimer);
@@ -4866,7 +4810,6 @@ function scheduleDetect() {
         const chat = ctx().chat || [];
         const st = store();
         if (!st) return;
-        if(!mainLinkEnabled()){snapshotMainLinkBoundary(st,chat);return;}
         const last = chat.length - 1;
         if (st.detectFrom === undefined) st.detectFrom = Math.max(0, last - 1);
         // 채팅을 연 뒤 새로 생긴 메시지 + 항상 마지막 2개(다시 생성·스와이프 포함)를 순서대로 확인
@@ -7341,7 +7284,6 @@ function buildSettings() {
     <div class="ism-set-group">
       <label class="ism-set-toggle"><span>iMessage 사용</span><input type="checkbox" data-k="enabled"></label>
       <label class="ism-set-toggle"><span>선톡 받기 <small>캐릭터가 먼저 문자</small></span><input type="checkbox" data-k="autoFirst"></label>
-      <label class="ism-set-toggle"><span>메인 롤플레이 연동 <small>문자 감지 및 내용 반영</small></span><input type="checkbox" data-k="injectToMain"></label>
     </div>
     <div class="ism-set-group">
       <label class="ism-set-row"><span>연결 프로필</span>
@@ -7382,12 +7324,10 @@ function buildSettings() {
     });
     $s.on('input change', '[data-k]', function () {
         const k = this.dataset.k;
-        const before=s[k];
         if (this.type === 'checkbox') s[k] = this.checked;
         else if (this.type === 'number') s[k] = Number(this.value);
         else s[k] = this.value;
         save();
-        if(k==='injectToMain'&&before!==s[k])onMainLinkChanged();
         if(k==='connectionProfile') { const profile=connectionProfiles().find(p=>p.id===s[k]); dlog('connection profile selected', profile?.name || (s[k]?'unavailable':'main chat'), profile?.model || ''); }
         if((k==='autoFirst'||k==='enabled')&&!s[k]){pfpEpoch++;const st=store();if(st?.pfpPending){delete st.pfpPending;void persist();}}
         if (k === 'enabled' && !s[k]) closePhone();
@@ -7656,7 +7596,7 @@ function updateTimePreview() {
     const d = storyNow();
     const detected = s.timeMode === 'auto' ? detectStoryTime() : null;
     $('#ism_timePreview').text(
-        `현재 기준 시간: ${fmtForPrompt(d)}` + (s.timeMode === 'auto' && !detected ? (mainLinkEnabled()?' (채팅에서 못 찾음 → 마지막 문자/실제 시간 사용)':' (메인 연동 OFF → 마지막 문자/실제 시간 사용)') : ''),
+        `현재 기준 시간: ${fmtForPrompt(d)}` + (s.timeMode === 'auto' && !detected ? ' (채팅에서 못 찾음 → 마지막 문자/실제 시간 사용)' : ''),
     );
 }
 
