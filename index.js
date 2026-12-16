@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.100';
+const ISM_VERSION = '3.34.101';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -2681,13 +2681,13 @@ function photoHasPeople(prompt, rawPic) {
 }
 // Photo coherence for every provider; only apply the character-specific clause to people photos.
 function photoRealismPrompt(prompt, rawPic) {
-    const common='Natural composition and perspective, physically coherent spatial relationships, surface contact and occlusion.';
-    const person='Candid, character-appropriate facial expressions, gaze, poses and actions that fit the moment; avoid stiff, staged posing unless requested. Anatomically natural joints, proportions, weight balance and contact with surfaces; no limbs merging into objects or feet sinking into the ground. Face, body, perspective and lighting must form one coherent photograph, never a pasted-on face. Respect requested viewpoint and framing.';
+    const common='Natural composition and perspective.';
+    const person='Natural facial expressions, gaze, poses and actions suited to the character and situation. Natural body proportions. Avoid unnatural pasted-on faces.';
     return photoHasPeople(prompt,rawPic)?common+' '+person:common;
 }
 function naturalPhysiquePrompt(prompt, rawPic) {
     if (!photoHasPeople(prompt, rawPic)) return '';
-    return 'Preserve the established body type, height, skeletal frame, shoulder width and silhouette of each person. Broad shoulders must remain broad; do not slim, narrow or average out any established physical traits. For ordinary muscular or athletic descriptions, render natural, attractive muscle mass and definition without inflated muscles or extreme bodybuilding bulk unless explicitly established. Moderate unintended muscle exaggeration only, while preserving realistic anatomy and distinct character proportions. Keep clothes, pose, framing and facial identity unchanged; do not add people.';
+    return 'Preserve each person’s established body type, height, frame, shoulder width, silhouette and facial identity. Avoid excessive muscle exaggeration without slimming or narrowing established proportions. Keep requested clothes, pose and framing; do not add people.';
 }
 function pollinationsPortraitPrompt(prompt, rawPic) {
     if (!photoHasPeople(prompt, rawPic)) return '';
