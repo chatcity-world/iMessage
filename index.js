@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.119';
+const ISM_VERSION = '3.34.120';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -2358,6 +2358,23 @@ function storyForMembers(members,{count=6,maxChars=2500,source='',scanCount=30,n
         }
         if(excerpt) entries.unshift(author+': '+excerpt);
         if(entries.length>=count)break;
+    }
+    if(!main&&patterns.length){
+        // Keep one older, explicitly named shared-trip reference and a bounded adjacent continuation.
+        // These are evidence, not a persistent activity state or proof of current presence.
+        const trip=/(?:away\s+(?:game|match|trip)|road\s+trip|travel(?:led|ing)?|tournament|training camp|team trip|expedition|원정|합숙|전지훈련|여행|출장)/iu;
+        const older=chat.slice(-100);
+        for(let i=older.length-1;i>=0;i--){
+            const m=older[i],body=cleanStoryText(m.mes);
+            const named=relevantNpcExcerpts(body,patterns,650).find(x=>trip.test(x));
+            if(!named)continue;
+            if(!entries.some(x=>x.includes(named))){
+                const next=older[i+1];
+                const continuation=next?cleanStoryText(next.mes).split(/\n\s*\n/).find(x=>trip.test(x)&&/(?:team|players|squad|group|팀|선수|일행)/iu.test(x)):'';
+                entries.unshift('[Earlier named travel context; historical evidence only, check newer facts] '+named+(continuation?'\n[Adjacent scene; not necessarily witnessed] '+continuation.slice(0,350):''));
+            }
+            break;
+        }
     }
     if(latestStatus)entries.push('[Latest story status]\n'+latestStatus);
     return entries;
