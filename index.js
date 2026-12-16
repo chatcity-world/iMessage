@@ -2348,6 +2348,12 @@ function photoHasPeople(prompt, rawPic) {
         ? !/^(none|no one|nobody|no people|없음|-)$/i.test(who[1].trim())
         : /\b(selfie|portrait|man|woman|men|women|male|female|guy|girl|boy|person|people|couple)\b/i.test(String(prompt || ''));
 }
+// Photo coherence for every provider; only apply the character-specific clause to people photos.
+function photoRealismPrompt(prompt, rawPic) {
+    const common='Natural composition and perspective, physically coherent spatial relationships, surface contact and occlusion.';
+    const person='Natural poses, actions, expressions and gaze suited to the scene, realistic anatomy, and seamless integration of face, body, lighting and surroundings as a single photo, never a pasted-on face. Respect the requested framing.';
+    return photoHasPeople(prompt,rawPic)?common+' '+person:common;
+}
 function naturalPhysiquePrompt(prompt, rawPic) {
     if (!photoHasPeople(prompt, rawPic)) return '';
     return 'Preserve the established body type, height, skeletal frame, shoulder width and silhouette of each person. Broad shoulders must remain broad; do not slim, narrow or average out any established physical traits. For ordinary muscular or athletic descriptions, render natural, attractive muscle mass and definition without inflated muscles or extreme bodybuilding bulk unless explicitly established. Moderate unintended muscle exaggeration only, while preserving realistic anatomy and distinct character proportions. Keep clothes, pose, framing and facial identity unchanged; do not add people.';
@@ -2364,6 +2370,7 @@ function picViaPollinations(prompt, rawPic) {
         const portrait = pollinationsPortraitPrompt(description, rawPic);
         const finalPrompt = [description.slice(0, 1600),
             'candid smartphone photo sent in a text message, natural light, casual framing, natural proportions, no added text or border',
+            photoRealismPrompt(description, rawPic),
             portrait,
             naturalPhysiquePrompt(description, rawPic),
         ].filter(Boolean).join(', ');
@@ -2438,7 +2445,7 @@ async function generatePic(tid, id) {
         const m = find();
         if (!m?.pic || m.img) return;
         const prompt = String(m.pic).replace(/^\s*[^|]{1,120}\|\s*/, '').trim();
-        const balancedPrompt = [prompt, naturalPhysiquePrompt(prompt, m.pic)].filter(Boolean).join('\n\n');
+        const balancedPrompt = [prompt, photoRealismPrompt(prompt, m.pic), naturalPhysiquePrompt(prompt, m.pic)].filter(Boolean).join('\n\n');
         let p = null;
         const errors = [];
         // 초기 플러그인 검사 중이라면 먼저 결과를 기다림 (Codex 우선 유지).
