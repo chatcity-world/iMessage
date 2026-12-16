@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.124';
+const ISM_VERSION = '3.34.125';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1466,24 +1466,51 @@ function timeContext(tid, now) {
 }
 
 const DECISION_REASON_RULE='After the decision tag, add <reason>brief factual reason in Korean (one short clause, max 60 characters)</reason>. No private message quotes, invented facts or extra explanation. If evidence is unclear, say so.';
+function groupReasonRule(members,conditions){
+    const roster=members.map((p,i)=>(i+1)+'='+p.name).join(', ');
+    return 'Private diagnostics '+conditions+': append one <reason member="N" status="silent">brief reason in Korean</reason> per non-writing recipient, outside and after </sms> or the decision tag. N is the roster number ('+roster+'). Use status="seen" only for intentionally leaving it read. Explain each choice independently from current circumstances or conversational relevance, max 50 characters. No invented activities, private quotes or extra commentary. Omit writers. Never force a reply to avoid this field.';
+}
+function replyRoster(tid){
+    const tc=contactById(tid);
+    return tc?.type==='group'?groupMembers(tc).map(({id,name})=>({id,name})):[];
+}
+// Use the roster captured when the request was made. A later invite must never
+// receive a previous member's diagnostic, even when the order changes.
+function groupNonWriters(tid,target,roster,reasons,responders=new Set()){
+    const audience=new Set(messageAudience(tid,target));
+    const rows=[];
+    for(const [i,{id,name}] of roster.entries()){
+        if(!audience.has(id)||responders.has(id))continue;
+        const info=reasons?.get(i+1);
+        const reacted=!!target.reactions?.[id];
+        rows.push({id,name,status:reacted?'reacted':info?.status||'unknown',
+            reason:info?.reason||(reacted?'메시지에 반응만 남겼어요.':'')});
+    }
+    return rows;
+}
 function splitDecisionReason(raw) {
+    const memberReasons=new Map();
     let reason='';
     let text=String(raw||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'');
     // Strip diagnostic metadata BEFORE any bubble, translation, photo or reaction parser.
     // Tolerate an unfinished closing tag without displaying the diagnostic as a text.
-    text=text.replace(/<reason(?:\s[^>]*)?>([\s\S]*?)(?:<\/reason\s*>|(?=<\/sms\s*>|$))/gi,(_,value)=>{
-        const clean=value.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim();
-        if(clean&&!reason)reason=Array.from(clean).slice(0,100).join('');
+    text=text.replace(/<reason\b([^>]*)>([\s\S]*?)(?:<\/reason\s*>|(?=<reason\b|<\/?sms\b|$))/gi,(_,attrs,value)=>{
+        const clean=Array.from(value.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim()).slice(0,100).join('');
+        const number=attrs.match(/\bmember\s*=\s*["']?(\d+)\b/i);
+        if(clean&&number){
+            const status=/\bstatus\s*=\s*["']?seen\b/i.test(attrs)?'seen':'silent';
+            memberReasons.set(Number(number[1]),{status,reason:clean});
+        }else if(clean&&!attrs.trim()&&!reason)reason=clean;
         return '';
-    }).replace(/<\/?reason\s*>/gi,'').trim();
-    return {text,reason};
+    }).replace(/<\/?reason\b[^>]*>/gi,'').trim();
+    return {text,reason,memberReasons};
 }
 function logDecision(label,target,reason) {
     dlog(label,target||'',reason?'— '+reason:'— 사유 미제공');
 }
 // Display existing reply decisions only. This metadata is never used to
 // determine availability, schedule a reply or build any model prompt.
-function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined){
+function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined,group=null){
     if(!isNonReplyReason(status))return false;
     const th=store()?.threads?.[tid];
     if(!th)return false;
@@ -1492,6 +1519,16 @@ function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined){
     const last=th.messages?.at(-1);
     const related=messageId===undefined?(last?.sender==='user'?last.id:null):messageId;
     if(related)entry.messageId=related;
+    if(related&&group?.roster?.length){
+        const target=th.messages.find(m=>m.id===related&&m.sender==='user');
+        if(!target)return false;
+        entry.members=groupNonWriters(tid,target,group.roster,group.reasons,group.responders);
+        // Keep a single result per user turn, replacing any earlier wait decision.
+        const prior=history.filter(e=>e.messageId!==related);
+        th.replyReasonHistory=entry.members.length?[...prior.slice(-39),entry]:prior;
+        refreshReplyReasons(tid);
+        return true;
+    }
     if(Number.isFinite(dueAt)&&dueAt>0)entry.dueAt=dueAt;
     th.replyReasonHistory=[...history.slice(-39),entry];
     refreshReplyReasons(tid);
@@ -1540,7 +1577,7 @@ function buildQuietPrompt(tid, task, sections=[]) {
     const situations=viewers.map(inheritedPhysicalSituation).filter(Boolean);
     for(const fact of situations)sections.push(['위치 및 동행',fact]);
     const common = [
-        '- Keep each writer’s own location, companions and shared commitments consistent until newer confirmed facts change them. Distance from the user does not imply distance from a companion. When asked, acknowledge a known shared trip even if exact proximity is unknown. Never infer a departure from a question, device time or an unsupported earlier denial. Only participants know these facts. Judge availability independently.',
+        '- Keep each writer’s own location, companions and shared commitments consistent until newer confirmed facts change them. Distance from the user does not imply distance from a companion. For "with" questions, answer who is physically present NOW. Use the latest confirmed arrivals, departures and direct observations. A common schedule, destination or group membership does not establish proximity. Directly confirmed companions take priority over generic plans. If unknown, do not invent a yes or a no. Never infer a departure from a question, device time or an unsupported earlier denial. Only participants know these facts. Judge availability independently.',
         ...(!mainLinkEnabled()?['- '+detachedMessengerRule()]:[]),
         tc?.type==='group' ? '- Only messages visible to the user as a member of this group; members may address each other.' : `- It's ${user}'s phone: only this private conversation, never messages between other people.`,
         phoneTimeRule(),
@@ -1582,8 +1619,10 @@ function buildQuietPrompt(tid, task, sections=[]) {
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now, output [NO_REPLY].'] : []),
             ...common,
             knowCheckRule(tid),
-            ...(job_allowsNoReply(tid)?['- For [NO_REPLY] or [SEEN] only: '+DECISION_REASON_RULE+' The reason is diagnostics, not a message. Put it outside <sms>.']:[]),
-            job_allowsNoReply(tid)?'- Output only messages inside <sms></sms> or a decision tag with its diagnostic reason; no other notes.':'- Output only messages inside <sms></sms>; no notes.',
+            ...(job_allowsNoReply(tid)&&msgs.at(-1)?.sender==='user' ? [
+                '- Output only messages inside <sms></sms> or [NO_REPLY] if nobody writes, followed by the required diagnostics.',
+                groupReasonRule(members,'even when some members reply'),
+            ] : [job_allowsNoReply(tid)?'- Output only messages inside <sms></sms> or a decision tag with its diagnostic reason. '+DECISION_REASON_RULE:'- Output only messages inside <sms></sms>; no notes.']),
             ']',
         );
     } else {
@@ -3214,13 +3253,15 @@ function inheritedStorySnapshot(people){
 // person's whole situation, private conversation, or relationship.
 function sharedSituationFacts(raw,roster){
     const facts=new Map();
-    for(const line of raw.split(/\r?\n/)){
+    // Preserve current companions ahead of less specific commitments in a bounded record.
+    const lines=raw.split(/\r?\n/).sort((a,b)=>Number(/^\s*[-*]?\s*TOGETHER\b/i.test(b))-Number(/^\s*[-*]?\s*TOGETHER\b/i.test(a)));
+    for(const line of lines){
         const match=line.match(/^\s*[-*]?\s*(TOGETHER|EVENT)\s+([0-9]+(?:\s*,\s*[0-9]+)+)\s*[:：]\s*(.+)$/i);
         if(!match)continue;
         const members=[...new Set(match[2].split(',').map(n=>roster[Number(n)-1]?.p))];
         const detail=match[3].trim().slice(0,200);
         if(members.length<2||members.includes(undefined)||!detail||/^(?:unknown|none|n\/a)[.!]?$/i.test(detail))continue;
-        const label=match[1].toUpperCase()==='TOGETHER'?'Physically together':'Shared ongoing event (exact proximity unspecified)';
+        const label=match[1].toUpperCase()==='TOGETHER'?'Physically together NOW':'Shared commitment only (current proximity unknown)';
         const fact=label+' — '+members.map(p=>p.name).join(', ')+': '+detail;
         for(const p of members){
             if(!facts.has(p.id))facts.set(p.id,new Set());
@@ -3260,7 +3301,7 @@ async function ensureInheritedMainRelations(contacts){
         const linked=linkedMailbox()?.rel?.[p.id];
         return {p,prior:records[p.id]||linked,linked,names:aliasesOf(p.name).join(' / ')||p.name};
     });
-    const revision=hash(JSON.stringify(['presence-v2',signature,need.map(({p,names,linked})=>[p.id,names,linked?.text,linked?.distance])]));
+    const revision=hash(JSON.stringify(['presence-v3',signature,need.map(({p,names,linked})=>[p.id,names,linked?.text,linked?.distance])]));
     if(need.every(({p})=>records[p.id]?.revision===revision))return;
     const attempt=inheritedRelationAttempts.get(st);
     const missingRecipient=contacts.some(c=>(c?.type==='group'?groupMembers(c):[c])
@@ -3283,7 +3324,7 @@ async function ensureInheritedMainRelations(contacts){
                 'Relationship: preserve prior facts unless the main evidence changes them; max 25 words. Use UNCHANGED when nothing is established or changed.',
                 'Separation: capture confirmed ongoing overseas assignments, tours, travel, long-distance living or other persistent physical separation, including known destination, duration and local time difference. Preserve exact facts and stated duration; do not calculate elapsed time from any device clock. Max 25 words. Use UNCHANGED if no new evidence, or ENDED only if the story confirms the separation has ended. Do not invent locations or infer a return just because time passed. Treat stated long-term absence as an ongoing constraint, not an appointment.',
                 ...need.map(({names,prior,linked},i)=>`${i+1}. ${names} — prior relationship: ${prior?.text||'unknown'}; prior separation: ${prior?.distance||'unknown'}${linked&&(linked.text!==prior?.text||linked.distance!==prior?.distance)?'; linked relationship cache (may be stale; prefer current story): '+(linked.text||'unknown')+'; linked separation: '+(linked.distance||'unknown'):''}`),
-                'First output each confirmed shared fact ONCE using roster numbers for ALL participants, including NPCs. Use TOGETHER 1,2: short fact for current physical co-presence, or EVENT 1,2: short fact for an ongoing shared trip, training or commitment without confirmed proximity. Replace example numbers with actual participants. Include location if known. Omit unconfirmed lines. Resolve departures, endings and arrivals first. A mention, same team or destination alone proves neither. Only include facts known to all listed participants.',
+                'First output each confirmed shared fact ONCE using roster numbers for ALL participants, including NPCs. Prioritize who is physically with whom in the latest established scene, in any setting. Use TOGETHER 1,2: short fact only for current physical co-presence. Use EVENT 1,2: short fact only for a shared commitment where current proximity is unclear. Replace example numbers with actual participants. Include location if known. Omit unconfirmed lines. Resolve departures, endings and arrivals first. A mention, same team or destination alone proves neither. Only include facts known to all listed participants.',
                 'Then one line per numbered person: number: relationship or UNCHANGED ||| separation or UNCHANGED or ENDED ||| own latest physical situation or UNKNOWN (max 35 words). Never bury shared facts only in individual lines. English only; no absolute story dates/times, dialogue, narration or extra notes.',
             ].join('\n');
             const raw=String(await callRaw(prompt,{type:'관계성 최신 서사 반영'})||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'');
@@ -3448,6 +3489,7 @@ async function runQueue() {
             setTyping(job.tid, true);
             // (문자 생성은 이제 메인 프롬프트를 안 써서 메인 채팅용 문자 내용을 비우지 않음 — 비우면 그 사이 메인 답이 문자 내용을 못 봄)
             let items = [];
+            let groupResult=null;
             const replyTarget=threadMessages(job.tid).at(-1);
             const replyMessageId=!job.fixedLines&&(job.allowNoReply||job.allowUserLines)&&replyTarget?.sender==='user'?replyTarget.id:null;
             try {
@@ -3478,6 +3520,7 @@ async function runQueue() {
                     try { await ensureWallpaperDescription(job.tid,true); } catch (e) { dlog('wallpaper analysis fail',String(e?.message||e)); }
                 }
                 if(!mainLinkJobValid(job)||(job.retryCheck&&!pendingRetryValid(job))){setTyping(job.tid,false);continue;}
+                if(groupJob&&replyMessageId&&!job.pfpSenders)groupResult={roster:replyRoster(job.tid),responders:new Set()};
                 const promptSections=[];
                 let prompt = buildQuietPrompt(job.tid, job.task,promptSections);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
@@ -3503,6 +3546,7 @@ async function runQueue() {
                     else window.toastr?.warning?.(!mainLinkEnabled()&&!settings().connectionProfile?'메인 연동 OFF에서 사진을 읽으려면 이미지 지원 연결 프로필 또는 사진 플러그인이 필요해요. 사진 없이 답장합니다.':'지금 연결된 API가 사진을 못 받아서 사진 없이 답장을 받아요. (사진 플러그인을 깔면 Codex가 대신 사진을 봐줘요)', 'iMessage');
                     if(!mainLinkJobValid(job))continue;
                     photoData = null;
+                    if(groupResult)groupResult.roster=replyRoster(job.tid);
                     const retrySections=[];
                     let p2 = buildQuietPrompt(job.tid, job.task,retrySections);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
@@ -3510,6 +3554,7 @@ async function runQueue() {
                 }
                 if(!mainLinkJobValid(job)||!pfpJobValid(job)||(job.retryCheck&&!pendingRetryValid(job))){setTyping(job.tid,false);continue;}
                 const decision=job.fixedLines?{text:raw,reason:''}:splitDecisionReason(raw);
+                if(groupResult)groupResult.reasons=decision.memberReasons;
                 raw=decision.text;
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
                 if (!job.fixedLines) {
@@ -3563,7 +3608,7 @@ async function runQueue() {
                     // 유저 폰으로 온 문자가 아님 → 아무것도 안 함
                     items = [];
                 } else if ((job.allowNoReply || job.allowUserLines) && nr && !others.length && th0) {
-                    logReplyReason(job.tid,nr[1].toUpperCase()==='SEEN'?'seen':'silent',decision.reason,null,replyMessageId||undefined);
+                    logReplyReason(job.tid,nr[1].toUpperCase()==='SEEN'?'seen':'silent',decision.reason,null,replyMessageId||undefined,groupResult);
                     // 메인 채팅에서 내가 보낸 문자는 먼저 넣고
                     for (const it of items) {
                         pushPhoneMessage(th0,{ id: uid(), sender: 'user', text: it.text, ...(it.tr ? { tr: it.tr } : {}), time: nextStamp(job.tid, 'user'), read: false });
@@ -3581,7 +3626,7 @@ async function runQueue() {
                 // An empty or reaction-only model result can leave the user's text unanswered
                 // without the expected decision tag. Record what actually happened, not a guessed reason.
                 if(replyMessageId&&!notMine&&!others.length&&!nr){
-                    logReplyReason(job.tid,job.reacted?'reacted':'failed',decision.reason||(job.reacted?'문자 대신 메시지에 반응했어요.':'모델이 답장도 미응답 사유도 반환하지 않았어요.'),null,replyMessageId);
+                    logReplyReason(job.tid,job.reacted?'reacted':'failed',decision.reason||(job.reacted?'문자 대신 메시지에 반응했어요.':'모델이 답장도 미응답 사유도 반환하지 않았어요.'),null,replyMessageId,groupResult);
                     await persist();
                 }
             } catch (e) {
@@ -3678,6 +3723,7 @@ async function runQueue() {
                     if (job.originKey) pmsg.originKey = job.originKey;
                     attachReply(job.tid,pmsg,items[i].replyTo);
                     pushPhoneMessage(th,pmsg);
+                    groupResult?.responders.add(pmsg.sender);
                     setTyping(job.tid, false);
                     rerender();
                     notifyIncoming(job, pmsg);
@@ -3699,10 +3745,14 @@ async function runQueue() {
                 attachReply(job.tid,msg,items[i].replyTo);
                 recordMentions(job.tid,msg);
                 pushPhoneMessage(th,msg);
+                if(!isUser)groupResult?.responders.add(msg.sender);
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
                 setTyping(job.tid, false);
                 rerender();
                 if (!isUser) notifyIncoming(job, msg);
+            }
+            if(groupResult&&mainLinkJobValid(job)&&store()?.threads?.[job.tid]===th){
+                logReplyReason(job.tid,'silent','',null,replyMessageId,groupResult);
             }
             await persist();
             if(!mainLinkJobValid(job))continue;
@@ -4070,16 +4120,18 @@ function pendingRetryPrompt(tid) {
         routines,
         'Is at least one intended recipient now plausibly free and willing to answer? Respect established schedules and the latest story and message facts. Never assume an activity is finished just because time passed. Do not invent facts or advance time.',
         'Output [READY] if someone plausibly can reply, or evidence is unclear (the full generator will decide). [WAIT] only if all relevant recipients are clearly still unavailable or not replying. [SEEN] only if clearly read but deliberately left unanswered; do not invent a read receipt. No actual messages.',
-        DECISION_REASON_RULE,
+        tc?.type==='group'?groupReasonRule(members,'only if nobody replies now'):DECISION_REASON_RULE,
     ].filter(Boolean).join('\n');
 }
 async function checkPendingReply(job) {
     if(!pendingRetryValid(job)||apiPaused())return false;
-    let outcome='READY',reason='';
+    const roster=replyRoster(job.tid);
+    let outcome='READY',reason='',reasons;
     try {
         const prompt=pendingRetryPrompt(job.tid);
         const decision=splitDecisionReason(await callRaw(prompt,{type:'미응답 재시도 판단',tid:job.tid}));
         const tag=decision.text.match(/^\[(READY|WAIT|SEEN)\]$/i);
+        reasons=decision.memberReasons;
         outcome=tag?tag[1].toUpperCase():'READY';
         reason=tag?decision.reason:'응답 형식 오류: 문자 생성에서 다시 판단';
     } catch(e) {
@@ -4089,7 +4141,7 @@ async function checkPendingReply(job) {
         return false;
     }
     if(!pendingRetryValid(job))return false;
-    if(logReplyReason(job.tid,({READY:'ready',WAIT:'silent',SEEN:'seen'}[outcome]),reason))void persist();
+    if(logReplyReason(job.tid,({READY:'ready',WAIT:'silent',SEEN:'seen'}[outcome]),reason,null,job.retryCheck.last.id,{roster,reasons}))void persist();
     if(outcome==='READY'){
         // Independent API calls: use the unchanged generation prompt, not the preflight prompt or its evidence twice.
         await waitMainIdle();
@@ -4124,8 +4176,9 @@ function armDetachedReply(th,first,now=Date.now()){
     return true;
 }
 function parseDetachedReplyPlan(raw,reference=Date.now()){
-    const {text:value,reason}=splitDecisionReason(raw);
+    const {text:value,reason,memberReasons}=splitDecisionReason(raw);
     const detail=reason?{reason}:{};
+    if(memberReasons.size)detail.memberReasons=memberReasons;
     if(/^\[(NO_REPLY|SEEN)\]$/i.test(value))return {silent:true,seen:/^\[SEEN\]$/i.test(value),...detail};
     if(/^\[REPLY_NOW\]$/i.test(value))return {dueAt:reference,...detail};
     const hit=value.match(/^\[REPLY_AT:\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})\]$/i);
@@ -4164,7 +4217,7 @@ function detachedReplyPlanPrompt(tid,reference=Date.now()){
         texts?'Recent messages in this room:\n'+texts:'',
         cross?'Recent messages from connected rooms (obey knowledge labels):\n'+cross:'',
         'Choose when at least one recipient would realistically check and answer, based on their own routine, obligations, local time and texting habits. If available now, output [REPLY_NOW]. Otherwise output [REPLY_AT: YYYY-MM-DD HH:mm] with the exact future date and 24-hour time on the DEVICE CLOCK shown above (convert from the character’s local time if different), within the next seven days. Choose a natural moment for them to check their phone, not automatically the start or end of a scheduled activity or a round clock time. Natural timing may vary with breaks, transitions, travel and mood; round times are fine when appropriate. Do not force delays, invent exact appointments or assume a task finishes on time. If they would not reply at all, output [NO_REPLY], or [SEEN] only if deliberately left unanswered after reading. Never write actual messages.',
-        DECISION_REASON_RULE,
+        tc?.type==='group'?groupReasonRule(members,'only if nobody replies now'):DECISION_REASON_RULE,
     ].filter(Boolean).join('\n');
 }
 function detachedReservationValid(st,tid,th,r,epoch){
@@ -4218,7 +4271,7 @@ function processDetachedReplies(){
             if(r.state==='plan'){
                 await persist();
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
-                const plannedAt=Date.now();
+                const plannedAt=Date.now(),roster=replyRoster(tid);
                 let plan=null,planFailure='';
                 try{
                     const raw=await callRaw(detachedReplyPlanPrompt(tid,plannedAt),{type:'답장 시각 판단',tid});
@@ -4228,7 +4281,7 @@ function processDetachedReplies(){
                 catch(e){noteApiError(e);planFailure='답장 시각을 판단하는 요청에 실패했어요.';dlog('detached reply planning error',String(e?.message||e));}
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
                 if(!plan||plan.silent){
-                    logReplyReason(tid,!plan?'failed':plan.seen?'seen':'silent',plan?.reason||(!plan?(planFailure||'모델이 유효한 답장 판단을 반환하지 않았어요.'):''));
+                    logReplyReason(tid,!plan?'failed':plan.seen?'seen':'silent',plan?.reason||(!plan?(planFailure||'모델이 유효한 답장 판단을 반환하지 않았어요.'):''),null,th.messages.at(-1)?.id,plan?{roster,reasons:plan.memberReasons}:null);
                     if(plan?.seen&&contactById(tid)?.type!=='group'){
                         th.seenAt=nextStamp(tid,'__seen');th.seenId=th.messages.at(-1).id;
                     }
@@ -4237,7 +4290,7 @@ function processDetachedReplies(){
                     await persist();rerender();return;
                 }
                 r.state='waiting';r.dueAt=Math.max(plan.dueAt,r.sinceAt+Math.max(300,+settings().replyDelay||1500));
-                if(plan.dueAt-plannedAt>60000)logReplyReason(tid,'deferred',plan.reason,null,th.messages.at(-1)?.id);
+                if(plan.dueAt-plannedAt>60000)logReplyReason(tid,'deferred',plan.reason,null,th.messages.at(-1)?.id,{roster,reasons:plan.memberReasons});
                 await persist();
                 return;
             }
@@ -4251,7 +4304,7 @@ function processDetachedReplies(){
             const elapsed=Math.max(0,Math.floor((Date.now()-r.sinceAt)/60000));
             currentOrigin=null;currentOriginKey=null;
             generateTexts(tid,
-                `Reply to the user's unanswered messages in this chat, including any additional messages received while waiting. This reply window was scheduled earlier; ${elapsed} actual minutes have passed since the first message. Write the natural replies now, using the latest conversation and current device time. If a recipient genuinely would not reply in the current circumstances, output [NO_REPLY] or [SEEN]; do not invent completed events.`,
+                `Reply to the user's unanswered messages in this chat, including any additional messages received while waiting. This reply window was scheduled earlier; ${elapsed} actual minutes have passed since the first message. Write the natural replies now, using the latest conversation and current device time. Only if nobody would reply in the current circumstances, output [NO_REPLY] or [SEEN]; do not invent completed events.`,
                 {allowNoReply:true,retryCheck:{store:st,thread:th,reservation:r,detached:true}});
         }catch(e){dlog('detached reply scheduling error',String(e?.message||e));}
         finally{
@@ -7333,10 +7386,31 @@ function switchDebugTab(tab){
 }
 const REPLY_REASON_STATUSES={deferred:'미응답',seen:'읽씹',silent:'미응답',failed:'판단 실패',reacted:'반응만 남김',unknown:'사유 미기록'};
 function isNonReplyReason(status){return Object.hasOwn(REPLY_REASON_STATUSES,status);}
+// Older versions saved no diagnostics for partially answered groups. Recover
+// only the last turn's observable participation, without inferring motives.
+function latestGroupHistory(tid,th,history){
+    const messages=th.messages||[];
+    const index=messages.findLastIndex(m=>m.sender==='user');
+    if(index<0||index===messages.length-1)return history;
+    const target=messages[index];
+    const replies=messages.slice(index+1);
+    const responded=new Set(replies.map(m=>m.sender));
+    const previous=history.findLast(e=>e.messageId===target.id&&Array.isArray(e.members));
+    if(!previous&&typingThread===tid)return history;
+    const members=previous?previous.members.filter(m=>!responded.has(m.id)):
+        groupNonWriters(tid,target,replyRoster(tid),null,responded);
+    const rest=history.filter(e=>e.messageId!==target.id);
+    if(!members.length)return rest;
+    const at=previous?.at||phoneMessageCreated(replies[0])||fromStamp(replies[0].time)?.getTime()||phoneMessageCreated(target)||fromStamp(target.time)?.getTime();
+    if(!Number.isFinite(at))return history;
+    return [...rest,{at,status:'silent',messageId:target.id,members}];
+}
 function currentReplyReasonHistory(tid,st=store()){
     const th=st?.threads?.[tid],history=(Array.isArray(th?.replyReasonHistory)?th.replyReasonHistory:[]).filter(e=>e&&isNonReplyReason(e.status)&&(e.status!=='deferred'||(th?.messages?.at(-1)?.sender==='user'&&e.messageId===th.messages.at(-1).id)));
     const last=th?.messages?.at(-1);
-    if(last?.sender!=='user')return history;
+    if(last?.sender!=='user'){
+        return th&&contactById(tid)?.type==='group'?latestGroupHistory(tid,th,history):history;
+    }
     const r=th.detachedReply,now=Date.now();
     const at=phoneMessageCreated(last)||fromStamp(last.time)?.getTime();
     if(!Number.isFinite(at))return history;
@@ -7382,6 +7456,17 @@ function replyReasonsHTML(history){
     for(const e of entries.reverse()){
         const day=replyReasonDate(e.at);
         if(day!==lastDate){html+='<div class="ism-reasons-date">'+esc(day)+'</div>';lastDate=day;}
+        if(Array.isArray(e.members)&&e.members.length){
+            const members=e.members.map(m=>{
+                const status=isNonReplyReason(m.status)?m.status:'unknown';
+                const label=REPLY_REASON_STATUSES[status];
+                return '<div class="ism-reasons-person"><div class="ism-reasons-rowhead"><strong>'+esc(m.name)+'</strong><span class="ism-reasons-status" data-status="'+status+'">'+esc(label)+'</span></div>'
+                    +(m.reason?'<p class="ism-reasons-text">'+esc(m.reason)+'</p>':'')+'</div>';
+            }).join('');
+            const note=e.reason&&!e.members.some(m=>m.reason)?'<p class="ism-reasons-text">'+esc(e.reason)+'</p>':'';
+            html+='<article class="ism-reasons-row ism-reasons-group"><div class="ism-reasons-rowhead"><span>미응답 '+e.members.length+'명</span><time>'+esc(fmtClock(new Date(e.at)))+'</time></div>'+note+members+'</article>';
+            continue;
+        }
         const due=Number.isFinite(e.dueAt)&&e.dueAt>0?new Date(e.dueAt):null;
         html+='<article class="ism-reasons-row"><div class="ism-reasons-rowhead"><span class="ism-reasons-status" data-status="'+esc(e.status)+'">'+esc(REPLY_REASON_STATUSES[e.status])+'</span><time>'+esc(fmtClock(new Date(e.at)))+'</time></div>'
             +'<p class="ism-reasons-text'+(!e.reason?' is-empty':'')+'">'+esc(e.reason||'사유가 제공되지 않았어요.')+'</p>'
