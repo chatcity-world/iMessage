@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.121';
+const ISM_VERSION = '3.34.122';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -3206,7 +3206,7 @@ async function ensureInheritedMainRelations(contacts){
     const st=store(),epoch=mainLinkEpoch;
     if(!st)return;
     const valid=()=>inheritanceEnabled()&&mainLinkEpoch===epoch&&store()===st;
-    const people=[...new Map(contacts.flatMap(p=>p?.type==='group'?groupMembers(p):p?[p]:[])
+    const people=[...new Map([...contacts,...peopleContacts()].flatMap(p=>p?.type==='group'?groupMembers(p):p?[p]:[])
         .filter(p=>p.type==='char'||p.type==='npc').map(p=>[p.id,p])).values()];
     if(!people.length)return;
     if(inheritedRelationWork.has(st))await inheritedRelationWork.get(st);
@@ -3219,7 +3219,7 @@ async function ensureInheritedMainRelations(contacts){
     const need=people.map(p=>{
         const prior=records[p.id]||linkedMailbox()?.rel?.[p.id];
         const linked=linkedMailbox()?.rel?.[p.id];
-        const revision=hash(JSON.stringify([signature,linked?.text||'',linked?.distance||'']));
+        const revision=hash(JSON.stringify(['presence-v1',signature,linked?.text||'',linked?.distance||'']));
         return {p,prior,linked,revision};
     }).filter(({p,revision})=>records[p.id]?.revision!==revision&&
         !(attempts.get(p.id)?.revision===revision&&Date.now()-attempts.get(p.id).at<10*60000));
@@ -3228,13 +3228,14 @@ async function ensureInheritedMainRelations(contacts){
     const work=(async()=>{
         try{
             const prompt=[
-                'Extract only persistent relationship facts and ongoing separation for an independent messenger. This is not a roleplay or message-generation request.',
+                'Extract persistent relationship facts, ongoing separation, and each person's latest established physical situation for an independent messenger. This is not a roleplay or message-generation request.',
                 'Latest main story evidence (chronological; excerpts may be incomplete):\n'+story,
-                'For each listed person, use only their own established relationship to '+userName()+' and separation that both would know. Do not assume a mention proves presence or knowledge. Ignore unrelated scenes, private facts, momentary activity, main story dates/times, and speculation.',
+                'For each listed person, use only their own established relationship to '+userName()+' and separation that both would know. Do not assume a mention proves presence or knowledge. Ignore unrelated private facts, momentary availability, main story dates/times, and speculation. For physical situation, reconcile all listed people together using chronological evidence.',
                 'Relationship: preserve prior facts unless the main evidence changes them; max 25 words. Use UNCHANGED when nothing is established or changed.',
                 'Separation: capture confirmed ongoing overseas assignments, tours, travel, long-distance living or other persistent physical separation, including known destination, duration and local time difference. Preserve exact facts and stated duration; do not calculate elapsed time from any device clock. Max 25 words. Use UNCHANGED if no new evidence, or ENDED only if the story confirms the separation has ended. Do not invent locations or infer a return just because time passed. Treat stated long-term absence as an ongoing constraint, not an appointment.',
                 ...need.map(({p,prior,linked},i)=>`${i+1}. ${p.name}${p.origName&&p.origName!==p.name?' ('+p.origName+')':''} — prior relationship: ${prior?.text||'unknown'}; prior separation: ${prior?.distance||'unknown'}${linked&&(linked.text!==prior?.text||linked.distance!==prior?.distance)?'; linked relationship cache (may be stale; prefer current story): '+(linked.text||'unknown')+'; linked separation: '+(linked.distance||'unknown'):''}`),
-                'Output ONLY one line per numbered person: number: relationship or UNCHANGED ||| separation or UNCHANGED or ENDED. English; no absolute story dates/times, dialogue, narration or extra notes.'
+                'Physical situation: latest established location, named companions physically together, and ongoing shared event or commitment, including NPCs. Distinguish same destination from same room; reflect arrivals and departures. Do not invent presence, absence or private knowledge. Use UNKNOWN if not established. Max 35 words.',
+                'Output ONLY one line per numbered person: number: relationship or UNCHANGED ||| separation or UNCHANGED or ENDED ||| physical situation or UNKNOWN. English; no absolute story dates/times, dialogue, narration or extra notes.'
             ].join('\n');
             const raw=String(await callRaw(prompt,{type:'관계성 최신 서사 반영'})||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'');
             if(!valid()||inheritedStorySnapshot().signature!==signature)return;
@@ -3244,11 +3245,13 @@ async function ensureInheritedMainRelations(contacts){
                 if(!line||!line.includes('|||'))continue;
                 const [textRaw,...fields]=line.split('|||');
                 const rel=textRaw.trim();
-                const field=fields.join('|||').trim();
+                const field=(fields[0]||'').trim();
+                const situation=(fields[1]||'').trim();
+                if(!situation)continue;
                 if(!rel||!field)continue;
                 const text=/^(?:unchanged|unknown|none|n\/a)[.!]?$/i.test(rel)?(prior?.text||''):rel.slice(0,220);
                 const distance=/^ended[.!]?$/i.test(field)?'':/^(?:unchanged|unknown|none|n\/a)[.!]?$/i.test(field)?(prior?.distance||''):field.slice(0,250);
-                records[p.id]={text,distance,revision};
+                records[p.id]={text,distance,situation:/^(?:unknown|unchanged|none|n\/a)[.!]?$/i.test(situation)?'':situation.slice(0,300),revision};
                 changed=true;
                 dlog('current inherited relation',p.name,distance||'(no ongoing separation)');
             }
@@ -3261,7 +3264,7 @@ async function ensureInheritedMainRelations(contacts){
 
 function relationshipPlanningHint(id){
     const r=relationshipRecord(store(),id);
-    return [fitEstimatedTokens(r?.text,35),r?.distance?'Ongoing separation: '+r.distance:''].filter(Boolean).join('; ');
+    return [fitEstimatedTokens(r?.text,35),r?.distance?'Ongoing separation: '+r.distance:'',inheritedPhysicalSituation(id)].filter(Boolean).join('; ');
 }
 function candidateRelationshipHints(c){
     if(c.type!=='group')return relationshipPlanningHint(c.id);
@@ -3283,9 +3286,13 @@ function relationshipRecord(st,id,key=relationshipStoreKey()) {
     // If the main relationship changed since the last detached session, use the new baseline.
     return own && (own.baseText||'')===(base?.text||'') && (own.baseDistance||'')===(base?.distance||'') ? own : base;
 }
+function inheritedPhysicalSituation(id){
+    const situation=inheritanceEnabled()?mainRelationRecord(id)?.situation:'';
+    return situation?'Inherited physical situation (baseline; newer confirmed phone facts override): '+situation:'';
+}
 function relOf(id) {
     const r=relationshipRecord(store(),id);
-    return [r?.text,!mainLinkEnabled()&&r?.distance?'Ongoing separation: '+r.distance:''].filter(Boolean).join('; ');
+    return [r?.text,!mainLinkEnabled()&&r?.distance?'Ongoing separation: '+r.distance:'',inheritedPhysicalSituation(id)].filter(Boolean).join('; ');
 }
 function parseRelationshipLine(raw, prior) {
     const [rawText,...rest]=String(raw||'').split('|||');
