@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.93';
+const ISM_VERSION = '3.34.94';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1234,10 +1234,12 @@ let ourGenerating = false;
 const replyTimers = {};
 const queue = [];
 
+const KOREAN_LAUGH_RULE = 'Korean laughter: match the speaker’s habitual style, relationship, emotion and source intensity. A soft/shy laugh may be ㅎ or ㅎㅎ, playful/dry amusement ㅋ or ㅋㅋ; longer laughter when warranted. Neither default to ㅋㅋ nor force variation, and do not add laughter absent in the source tone.';
+
 function langRules(group) {
     if (settings().outputLang === 'en') {
         return [
-            `- Casual English; understand Korean naturally, never mention translation. SAME-line: ${group ? '<Name>: ' : ''}<English> ||| <faithful natural Korean>. Preserve meaning, length, emoji positions; Korean tone fits personality, relationship and emotion (반말/존댓말). Never use 년 (이년, 미친년, 년아); use 야, 미친, 얘, 이 자식, 이 미친 것 instead.`,
+            `- Casual English; understand Korean naturally, never mention translation. SAME-line: ${group ? '<Name>: ' : ''}<English> ||| <faithful natural Korean>. Preserve meaning, length, emoji positions; Korean tone fits personality, relationship and emotion (반말/존댓말). ${KOREAN_LAUGH_RULE} Never use 년 (이년, 미친년, 년아); use 야, 미친, 얘, 이 자식, 이 미친 것 instead.`,
         ];
     }
     return ['- Language: 한국어로, 실제 한국 사람이 문자하듯 (반말/존댓말은 관계대로, 번역투·AI 말투 금지).'];
@@ -1380,6 +1382,7 @@ function buildQuietPrompt(tid, task, sections=[]) {
             'Rules:',
             en ? '- Keep each message exactly as written (don\'t polish), then on the SAME line " ||| " + a FAITHFUL Korean translation (same meaning and length, nothing added, emoji kept exactly in place, natural Korean texting). When translating into Korean, use vocabulary, speech patterns, and tone consistent with each character\'s personality, relationship with the recipient, and current emotions. Preserve the original meaning. NEVER use the word 년 (이년, 미친년, 년아 etc.) in Korean — always replace it with something else like 야, 미친, 얘, 이 자식, 이 미친 것. Format: <number>: <English> ||| <한국어>'
                 : '- Write each message in KOREAN (한국어). Format: <number>: <message>',
+            ...(en ? [KOREAN_LAUGH_RULE] : []),
             '- Keep every number, in order. No names, no narration, no extra lines.',
             '- ' + timeContext(tid, storyNow()),
             TIME_RULE,
@@ -3496,6 +3499,7 @@ async function fillMissingTr(tid) {
         const prompt = [
             'Translate each text message into natural Korean texting (same meaning and length, nothing added, emoji kept in place). Preserve any @mention name exactly.',
             'When translating into Korean, use vocabulary, speech patterns, and tone consistent with each character\'s personality, relationship with the recipient, and current emotions. Preserve the original meaning.',
+            KOREAN_LAUGH_RULE,
             'Conversation: ' + (threadLabel(tid) || threadName(tid)),
             ...(tc?.type === 'group' && relOf(tid) ? ['Group relationship: ' + relOf(tid)] : []),
             ...profiles,
