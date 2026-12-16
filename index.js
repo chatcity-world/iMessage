@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.113';
+const ISM_VERSION = '3.34.114';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1467,14 +1467,17 @@ function timeContext(tid, now) {
 }
 
 const DECISION_REASON_RULE='After the decision tag, add <reason>brief factual reason in Korean (one short clause, max 60 characters)</reason>. No private message quotes, invented facts or extra explanation. If evidence is unclear, say so.';
+function conciseDecisionReason(value){
+    return typeof value==='string'?Array.from(value.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim()).slice(0,100).join(''):'';
+}
 function splitDecisionReason(raw) {
     let reason='',availability=[];
     let text=String(raw||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'');
     // Strip diagnostic metadata BEFORE any bubble, translation, photo or reaction parser.
     // Tolerate an unfinished closing tag without displaying the diagnostic as a text.
     text=text.replace(/<reason(?:\s[^>]*)?>([\s\S]*?)(?:<\/reason\s*>|(?=<\/sms\s*>|$))/gi,(_,value)=>{
-        const clean=value.replace(/<[^>]*>/g,'').replace(/\s+/g,' ').trim();
-        if(clean&&!reason)reason=Array.from(clean).slice(0,100).join('');
+        const clean=conciseDecisionReason(value);
+        if(clean&&!reason)reason=clean;
         return '';
     }).replace(/<\/?reason\s*>/gi,'').trim();
     // Strip state metadata before any message, reaction or photo parser.
@@ -1486,6 +1489,29 @@ function splitDecisionReason(raw) {
 }
 function logDecision(label,target,reason) {
     dlog(label,target||'',reason?'— '+reason:'— 사유 미제공');
+}
+// Reply diagnostics belong to the current mailbox and thread, not the general
+// detection log or chat prompt. Retain only the latest 40 decisions per room.
+const REPLY_HISTORY_LIMIT=40;
+const REPLY_STATUS_LABELS={seen:'읽씹',unread:'미확인',silent:'미응답',later:'답장 대기',ready:'답장 가능',failed:'판단 실패'};
+function logReplyDecision(tid,status,reason,{personId=null,stage='',dueAt=null,minutes=null}={}){
+    const th=store()?.threads?.[tid];
+    if(!th||!Object.hasOwn(REPLY_STATUS_LABELS,status))return false;
+    const record={at:Date.now(),status,reason:conciseDecisionReason(reason),personId,actor:threadName(personId||tid),stage};
+    if(Number.isFinite(dueAt)&&dueAt>0)record.dueAt=dueAt;
+    if(Number.isInteger(minutes)&&minutes>=5&&minutes<=720)record.minutes=minutes;
+    const history=Array.isArray(th.replyDecisionHistory)?th.replyDecisionHistory:[];
+    th.replyDecisionHistory=[...history.slice(-(REPLY_HISTORY_LIMIT-1)),record];
+    refreshReplyHistory(tid);
+    return true;
+}
+function logGroupReplyDecisions(tid,rows,items=[],stage='답장 판단'){
+    if(contactById(tid)?.type!=='group')return;
+    const replied=new Set(items.map(it=>it.sender));
+    for(const row of rows||[]){
+        if(replied.has(row.id)||!['seen','unread','later'].includes(row.choice))continue;
+        logReplyDecision(tid,row.choice,row.reason,{personId:row.id,stage,minutes:row.choice==='later'?row.minutes:null});
+    }
 }
 // Temporary activity is shared by person, never by room. Linked and detached
 // mailboxes have separate timelines and never copy each other's temporary states.
@@ -1518,7 +1544,7 @@ function availabilityPrompt(candidates,{group=false,limit=120}={}){
         hints?'Recent temporary activities (only each person knows their own; tentative, newer facts override): '+hints:'',
         'Judge each person independently from their local time, routine, latest story/texts and mood. Elapsed time can change activities; never assume old activity lasts forever or invent completed events. Reading, ability and willingness to answer are separate. Silence need not be explained in texts.',
         'After normal output, optionally append <availability>[["Exact person name","work",30,"later"]]</availability> outside all other tags. Rows: exact person name, activity (sleep/work/class/training/travel/driving/meal/shower/rest/social/free/other/unknown), estimated REMAINING minutes (0–720), this room decision (reply/seen/unread/later). No private details or quotes. Use unknown/0 if unsure; do not renew without evidence. Omit unrelated people.',
-        group?'Use later only if that member intends to answer this conversation after a temporary interruption; minutes is the likely wait (5–720). Others may reply now, read without replying, or not read. No per-person decision tags inside messages.':'Being active in another room does not imply reading or answering this one.'
+        group?'Use later only if that member intends to answer this conversation after a temporary interruption; minutes is the likely wait (5–720). Others may reply now, read without replying, or not read. For each seen/unread/later row, append a fifth field: concise factual reason in Korean (max 60 characters; empty if unclear). No per-person decision tags inside messages.':'Being active in another room does not imply reading or answering this one.'
     ].filter(Boolean).join('\n');
 }
 function rememberAvailability(candidates,rows){
@@ -1527,7 +1553,7 @@ function rememberAvailability(candidates,rows){
     if(!st||!Array.isArray(rows))return result;
     const seen=new Set();
     for(const row of rows.slice(0,40)){
-        if(!Array.isArray(row)||row.length!==4||typeof row[0]!=='string'||!ACTIVITY_TYPES.has(row[1])||
+        if(!Array.isArray(row)||![4,5].includes(row.length)||typeof row[0]!=='string'||!ACTIVITY_TYPES.has(row[1])||
             !Number.isInteger(row[2])||row[2]<0||row[2]>720||!['reply','seen','unread','later'].includes(row[3]))continue;
         const matches=people.filter(p=>p.name.toLowerCase()===row[0].trim().toLowerCase());
         if(matches.length!==1||seen.has(matches[0].id))continue;
@@ -1539,7 +1565,7 @@ function rememberAvailability(candidates,rows){
             st.personActivity||={};
             st.personActivity[id]={activity,at,until:old?.basis===basis&&old.activity===activity&&old.until>at&&old.at<=at?Math.min(old.until,until):until,basis};
         }
-        result.push({id,choice,minutes});
+        result.push({id,choice,minutes,reason:conciseDecisionReason(row[4])});
     }
     return result;
 }
@@ -3557,6 +3583,7 @@ async function runQueue() {
                     const decisionAnchor=job.lateGroup?.anchor||job.groupAnchor;
                     if(decisionAnchor&&latestUserId(th0)===decisionAnchor){
                         recordGroupChoices(th0,decisionAnchor,stateRows,items);
+                        if(!notMine)logGroupReplyDecisions(job.tid,stateRows,items,job.lateGroup?'지연 답장 재판단':'답장 판단');
                     }
                 }
                 const others = items.filter(x => x.sender !== 'user');
@@ -3564,7 +3591,7 @@ async function runQueue() {
                     // 유저 폰으로 온 문자가 아님 → 아무것도 안 함
                     items = [];
                 } else if ((job.allowNoReply || job.allowUserLines) && nr && !others.length && th0) {
-                    logDecision(nr[1].toUpperCase()==='SEEN'?'읽씹':'미응답',threadName(job.tid),decision.reason);
+                    logReplyDecision(job.tid,nr[1].toUpperCase()==='SEEN'?'seen':'silent',decision.reason,{stage:job.lateGroup?'지연 답장 재판단':'답장 판단'});
                     // 메인 채팅에서 내가 보낸 문자는 먼저 넣고
                     for (const it of items) {
                         pushPhoneMessage(th0,{ id: uid(), sender: 'user', text: it.text, ...(it.tr ? { tr: it.tr } : {}), time: nextStamp(job.tid, 'user'), read: false });
@@ -4079,7 +4106,10 @@ async function checkPendingReply(job) {
         const decision=splitDecisionReason(await callRaw(prompt,{type:'미응답 재시도 판단',tid:job.tid}));
         const tag=decision.text.match(/^\[(READY|WAIT|SEEN)\]$/i);
         outcome=tag?tag[1].toUpperCase():'READY';
-        if(pendingRetryValid(job)&&rememberAvailability([contactById(job.tid)],decision.availability).length)await persist();
+        if(pendingRetryValid(job)){
+            const rows=rememberAvailability([contactById(job.tid)],decision.availability);
+            logGroupReplyDecisions(job.tid,rows,[],'미응답 재판단');
+        }
         reason=tag?decision.reason:'응답 형식 오류: 문자 생성에서 다시 판단';
     } catch(e) {
         noteApiError(e);
@@ -4087,7 +4117,9 @@ async function checkPendingReply(job) {
         return false;
     }
     if(!pendingRetryValid(job))return false;
-    logDecision('미응답 재판단 · '+({READY:'답장 가능',WAIT:'대기',SEEN:'읽씹'}[outcome]),threadName(job.tid),reason);
+    logReplyDecision(job.tid,({READY:'ready',WAIT:'later',SEEN:'seen'}[outcome]),reason,{stage:'미응답 재판단'});
+    await persist();
+    if(!pendingRetryValid(job))return false;
     if(outcome==='READY'){
         // Independent API calls: use the unchanged generation prompt, not the preflight prompt or its evidence twice.
         await waitMainIdle();
@@ -4119,7 +4151,7 @@ function recordGroupChoices(th,anchor,rows,items){
     if(th.groupChoices?.anchor!==anchor)th.groupChoices={anchor,choices:{}};
     for(const {id,choice} of rows)th.groupChoices.choices[id]=choice;
     for(const it of items)if(it.sender!=='user')th.groupChoices.choices[it.sender]='reply';
-    if(rows.length)dlog('단톡 개별 판단',rows.map(({id,choice})=>threadName(id)+': '+({reply:'답장',seen:'읽씹',unread:'미확인',later:'나중에 답장'}[th.groupChoices.choices[id]])).join(' / '));
+
 }
 function reserveGroupFollowups(job,th,items){
     if(!mainLinkJobValid(job)||latestUserId(th)!==job.groupAnchor||!settings().autoReply)return false;
@@ -4296,10 +4328,13 @@ function processDetachedReplies(){
                 try{plan=parseDetachedReplyPlan(await callRaw(detachedReplyPlanPrompt(tid,plannedAt),{type:'답장 시각 판단',tid}),plannedAt);}
                 catch(e){noteApiError(e);dlog('detached reply planning error',String(e?.message||e));}
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
-                if(plan&&rememberAvailability([contactById(tid)],plan.availability).length)await persist();
+                if(plan){
+                    const rows=rememberAvailability([contactById(tid)],plan.availability);
+                    logGroupReplyDecisions(tid,rows,[],'답장 시각 판단');
+                }
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
                 if(!plan||plan.silent){
-                    logDecision(!plan?'답장 시각 판단 실패':plan.seen?'읽씹':'미응답',threadName(tid),plan?.reason||(!plan?'유효한 답장 판단 태그 없음':''));
+                    logReplyDecision(tid,!plan?'failed':plan.seen?'seen':'silent',plan?.reason||(!plan?'유효한 답장 판단 태그 없음':''),{stage:'답장 시각 판단'});
                     if(plan?.seen&&contactById(tid)?.type!=='group'){
                         th.seenAt=nextStamp(tid,'__seen');th.seenId=th.messages.at(-1).id;
                     }
@@ -4308,7 +4343,7 @@ function processDetachedReplies(){
                     await persist();rerender();return;
                 }
                 r.state='waiting';r.dueAt=Math.max(plan.dueAt,r.sinceAt+Math.max(300,+settings().replyDelay||1500));
-                logDecision('답장 예약 · '+toStamp(new Date(r.dueAt)),threadName(tid),plan.reason);
+                logReplyDecision(tid,plan.dueAt<=plannedAt?'ready':'later',plan.reason,{stage:'답장 시각 판단',dueAt:r.dueAt});
                 await persist();
                 return;
             }
@@ -5766,7 +5801,7 @@ function buildUI() {
           <div class="ism-field">
             <div class="ism-draft-mirror" aria-hidden="true" hidden></div>
             <textarea rows="1" placeholder="iMessage"></textarea>
-            <span class="ism-fmic">${SVG_MIC}</span>
+            <button type="button" class="ism-fmic" aria-label="마이크">${SVG_MIC}</button>
             <button class="ism-send" title="보내기">${SVG_SEND}</button>
           </div>
         </div>
@@ -5807,6 +5842,8 @@ function buildUI() {
 const drafts = {};
 const replyDrafts = new Map();
 function setView(v) {
+    closeReplyHistory();
+    resetReplyHistoryTaps();
     if(v!=='thread')closeCapture();
     if(v!=='thread')closeReplyFocus();
     $root?.find('.ism-mention-picker').hide().removeData('mentionSnapshot');
@@ -6319,6 +6356,13 @@ function bindUI() {
         taps = now - tapT < 600 ? taps + 1 : 1; tapT = now;
         if (taps >= 5) { taps = 0; showDebug(); }
     });
+    $root.on('click','.ism-fmic',e=>{
+        e.stopPropagation();
+        handleReplyHistoryTap();
+    });
+    $root.on('click','.ism-reply-history-close',()=>closeReplyHistory(true));
+    $root.on('keydown','.ism-reply-history-panel',function(e){if(e.key==='Tab'){e.preventDefault();$(this).find('.ism-reply-history-close')[0]?.focus({preventScroll:true});}});
+    $root.on('click','.ism-reply-history-overlay',function(e){if(e.target===this)closeReplyHistory(true);});
     $root.on('click', '.ism-dbg-close', () => $root.find('.ism-dbg').remove());
     $root.on('click', '.ism-dbg-tab', function(){switchDebugTab(this.dataset.tab);});
     $root.on('change', '.ism-token-select', function(){debugTokenId=Number(this.value);refreshTokenDebug();});
@@ -7400,6 +7444,79 @@ function switchDebugTab(tab){
     if(tab==='log')panel.find('.ism-dbg-log').text(dbg.join('\n')||'(기록 없음)');
     else refreshTokenDebug();
 }
+// Three consecutive taps on the existing input microphone, scoped to the room.
+let replyHistoryTaps=0,replyHistoryTapAt=0,replyHistoryTapTid=null,replyHistoryTapStore=null;
+let replyHistoryContext=null;
+function resetReplyHistoryTaps(){
+    replyHistoryTaps=0;replyHistoryTapAt=0;replyHistoryTapTid=null;replyHistoryTapStore=null;
+}
+function handleReplyHistoryTap(){
+    if(!phoneOpen||view!=='thread'||!currentThread)return;
+    const now=Date.now(),st=store();
+    if(replyHistoryTapTid!==currentThread||replyHistoryTapStore!==st||now-replyHistoryTapAt>650)replyHistoryTaps=0;
+    replyHistoryTapAt=now;replyHistoryTapTid=currentThread;replyHistoryTapStore=st;
+    if(++replyHistoryTaps>=3){resetReplyHistoryTaps();showReplyHistory(currentThread);}
+}
+function closeReplyHistory(restoreFocus=false){
+    if(!replyHistoryContext)return;
+    replyHistoryContext=null;
+    $root?.find('.ism-reply-history-overlay').remove();
+    if(restoreFocus&&phoneOpen&&view==='thread')$root?.find('.ism-fmic')[0]?.focus({preventScroll:true});
+}
+function replyHistoryDate(at){
+    const d=new Date(at);
+    if(!Number.isFinite(d.getTime()))return '';
+    return d.getFullYear()+'. '+(d.getMonth()+1)+'. '+d.getDate()+'.';
+}
+function replyHistoryRowsHTML(records){
+    if(!records.length)return '<div class="ism-reply-history-empty"><span class="ism-reply-history-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a8 8 0 0 1-8 8 8.6 8.6 0 0 1-2.7-.45L5 20l.95-4.3A8 8 0 1 1 20 11.5Z"/><path d="M12 8v4l2.5 1.5"/></svg></span><strong>아직 답장 기록이 없어요</strong><span>캐릭터의 답장 여부를 판단하면 여기에 사유가 표시돼요.</span></div>';
+    let html='',lastDate='';
+    for(const entry of [...records].reverse()){
+        if(!entry||!Object.hasOwn(REPLY_STATUS_LABELS,entry.status)||!Number.isFinite(entry.at))continue;
+        const day=replyHistoryDate(entry.at);
+        if(day!==lastDate){html+='<div class="ism-reply-history-date">'+esc(day)+'</div>';lastDate=day;}
+        const when=fmtClock(new Date(entry.at));
+        const due=Number.isFinite(entry.dueAt)?new Date(entry.dueAt):null;
+        const detail=due&&Number.isFinite(due.getTime())
+            ?'예정 답장 · '+replyHistoryDate(entry.dueAt)+' '+fmtClock(due)
+            :Number.isInteger(entry.minutes)?'예상 대기 · '+entry.minutes+'분':'';
+        html+='<article class="ism-reply-history-card"><div class="ism-reply-history-card-head"><span class="ism-reply-history-actor">'+esc(entry.actor||'알 수 없음')+'</span><time>'+esc(when)+'</time></div>'
+            +'<div class="ism-reply-history-meta"><span class="ism-reply-history-status" data-status="'+esc(entry.status)+'">'+esc(REPLY_STATUS_LABELS[entry.status])+'</span>'+(entry.stage?'<span class="ism-reply-history-stage">'+esc(entry.stage)+'</span>':'')+'</div>'
+            +'<p class="ism-reply-history-reason'+(!entry.reason?' is-empty':'')+'">'+esc(entry.reason||'사유가 제공되지 않았어요.')+'</p>'
+            +(detail?'<div class="ism-reply-history-due">'+esc(detail)+'</div>':'')+'</article>';
+    }
+    return html||'<div class="ism-reply-history-empty">표시할 기록이 없어요.</div>';
+}
+function refreshReplyHistory(tid){
+    if(!replyHistoryContext)return;
+    if(!phoneOpen||view!=='thread'||currentThread!==replyHistoryContext.tid||store()!==replyHistoryContext.st){closeReplyHistory();return;}
+    if(tid!==replyHistoryContext.tid)return;
+    const records=store()?.threads?.[tid]?.replyDecisionHistory;
+    const history=Array.isArray(records)?records.slice(-REPLY_HISTORY_LIMIT):[];
+    const $list=$root?.find('.ism-reply-history-list');
+    if(!$list?.length||replyHistoryContext.records===records)return;
+    replyHistoryContext.records=records;
+    const top=$list.scrollTop();
+    $list.html(replyHistoryRowsHTML(history)).scrollTop(top);
+}
+function showReplyHistory(tid){
+    if(!phoneOpen||view!=='thread'||tid!==currentThread||!contactById(tid))return;
+    closeReplyHistory();
+    document.activeElement?.blur?.();
+    replyHistoryContext={tid,st:store(),records:Symbol('initial')};
+    $root.find('.ism-screen').append(`
+        <div class="ism-reply-history-overlay">
+          <section class="ism-reply-history-panel" role="dialog" aria-modal="true" aria-labelledby="ism-reply-history-heading">
+              <div class="ism-reply-history-head">
+                  <div class="ism-reply-history-heading"><h2 id="ism-reply-history-heading">답장 기록</h2><span>${esc(threadName(tid))}</span></div>
+                  <button type="button" class="ism-reply-history-close" aria-label="닫기"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m7 7 10 10M17 7 7 17"/></svg></button>
+              </div>
+              <div class="ism-reply-history-list" aria-label="최근 답장 판단 기록"></div>
+          </section>
+        </div>`);
+    refreshReplyHistory(tid);
+    $root.find('.ism-reply-history-close')[0]?.focus({preventScroll:true});
+}
 function showDebug() {
     $root.find('.ism-dbg').remove();
     $root.find('.ism-screen').append(`
@@ -7623,6 +7740,8 @@ function hideForeignBars(hide) {
 let drag = null; // 떠 있는 버튼 드래그 상태
 let openedAt = 0;
 function closePhone(e) {
+    closeReplyHistory();
+    resetReplyHistoryTaps();
     // 여는 탭이 그대로 배경을 눌러 바로 닫히는 것 방지
     if (e?.type === 'click' && Date.now() - openedAt < 600) { dlog('close ignored (just opened)'); return; }
     dlog('close phone', e?.type || 'code', e?.target?.className?.toString?.().slice(0, 40) || '');
@@ -7675,6 +7794,7 @@ function rerender() {
     else if (view === 'thread') renderThread();
     else if (view === 'compose') renderCompose();
     renderBadge();
+    if(replyHistoryContext)refreshReplyHistory(currentThread);
 }
 
 function previewTime(d, now) {
@@ -8567,7 +8687,7 @@ jQuery(async () => {
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
         if (document.visibilityState === 'visible') initIdleClock();
     });
-    $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) { if(captureState){closeCapture();return;}closePhone(); } });
+    $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) { if(replyHistoryContext){closeReplyHistory(true);return;}if(captureState){closeCapture();return;}closePhone(); } });
     $(window).on('resize', () => { applyLauncher(); applyLook(); updateViewport(); });
     // 메인 입력창 크기가 바뀌면(여러 줄 입력 등) 아이콘도 따라 움직임
     try {
