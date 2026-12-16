@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.116';
+const ISM_VERSION = '3.34.117';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1484,6 +1484,7 @@ function logDecision(label,target,reason) {
 // Display existing reply decisions only. This metadata is never used to
 // determine availability, schedule a reply or build any model prompt.
 function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined){
+    if(!isNonReplyReason(status))return false;
     const th=store()?.threads?.[tid];
     if(!th)return false;
     const history=Array.isArray(th.replyReasonHistory)?th.replyReasonHistory:[];
@@ -7260,36 +7261,21 @@ function switchDebugTab(tab){
     if(tab==='log')panel.find('.ism-dbg-log').text(dbg.join('\n')||'(기록 없음)');
     else refreshTokenDebug();
 }
-const REPLY_REASON_STATUSES={seen:'읽씹',silent:'미응답',waiting:'대기 중',ready:'답장 가능',scheduled:'답장 예약',failed:'판단 실패',reacted:'반응만 남김',unknown:'사유 미기록'};
-// Also show the real current state for messages sent before history was introduced,
-// or while a decision has not returned yet. Never manufacture a character's reason.
+const REPLY_REASON_STATUSES={seen:'읽씹',silent:'미응답',failed:'판단 실패',reacted:'반응만 남김',unknown:'사유 미기록'};
+function isNonReplyReason(status){return Object.hasOwn(REPLY_REASON_STATUSES,status);}
 function currentReplyReasonHistory(tid,st=store()){
-    const th=st?.threads?.[tid],history=Array.isArray(th?.replyReasonHistory)?th.replyReasonHistory:[];
+    const th=st?.threads?.[tid],history=(Array.isArray(th?.replyReasonHistory)?th.replyReasonHistory:[]).filter(e=>e&&isNonReplyReason(e.status));
     const last=th?.messages?.at(-1);
     if(last?.sender!=='user')return history;
-    const created=phoneMessageCreated(last),stamp=fromStamp(last.time)?.getTime();
-    const at=created||stamp;
-    if(!Number.isFinite(at))return history;
     const r=th.detachedReply;
-    if(history.some(e=>e&&(e.messageId===last.id||(!e.messageId&&created&&e.at>=created)||(!e.messageId&&r?.id&&e.at>=r.sinceAt)||(r?.state==='waiting'&&e.status==='scheduled'&&e.dueAt===r.dueAt))))return history;
-    let status='unknown',reason='이 문자에 대한 판단 사유가 저장되지 않았어요.';
-    let dueAt=null;
-    if(r?.state==='waiting'&&Number.isFinite(r.dueAt)){
-        status='scheduled';dueAt=r.dueAt;reason='답장 예약은 남아 있지만 당시 판단 사유는 저장되지 않았어요.';
-    }else if(!settings().enabled||!settings().autoReply){
-        reason='자동 답장이 꺼져 있어요.';
-    }else if(apiPaused()&&(th.pending||r)){
-        status='waiting';reason='API 오류로 백그라운드 답장 판단이 일시 중지됐어요.';
-    }else if(r?.state==='plan'||r?.state==='sending'||replyTimers[tid]||typingThread===tid||queue.some(j=>j.tid===tid&&mainLinkJobValid(j))){
-        status='waiting';reason='답장 여부를 판단 중이에요. 판단이 끝나면 사유가 표시돼요.';
-    }else if(!mainLinkEnabled()&&th.pending){
-        status='waiting';reason='답장 판단을 기다리고 있어요.';
-    }else if(th.seenId===last.id){
-        status='seen';reason='읽음은 기록됐지만 당시 미응답 사유는 저장되지 않았어요.';
-    }else if(th.pending){
-        status='waiting';reason='미응답 상태로 다음 판단을 기다리고 있어요. 이전 사유는 저장되지 않았어요.';
-    }
-    return [...history,{at:Math.max(at,history.at(-1)?.at||0),status,reason,...(dueAt?{dueAt}:{})}];
+    if(r?.state==='waiting'||r?.state==='plan'||r?.state==='sending'||replyTimers[tid]||typingThread===tid||queue.some(j=>j.tid===tid&&mainLinkJobValid(j)))return history;
+    if(history.some(e=>e.messageId===last.id))return history;
+    const at=phoneMessageCreated(last)||fromStamp(last.time)?.getTime();
+    if(!Number.isFinite(at))return history;
+    if(th.seenId===last.id)return [...history,{at,status:'seen',reason:'읽음은 기록됐지만 당시 미응답 사유는 저장되지 않았어요.'}];
+    if(!settings().enabled||!settings().autoReply)return [...history,{at,status:'unknown',reason:'자동 답장이 꺼져 있어요.'}];
+    if(apiPaused()&&(th.pending||r))return [...history,{at,status:'failed',reason:'API 오류로 답장 판단이 일시 중지됐어요.'}];
+    return history;
 }
 let replyReasonPanel=null,replyReasonTapCount=0,replyReasonTapTime=0,replyReasonTapTid=null,replyReasonTapStore=null;
 function resetReplyReasonTaps(){
@@ -7314,7 +7300,7 @@ function replyReasonDate(at){
 }
 function replyReasonsHTML(history){
     const entries=(Array.isArray(history)?history:[]).slice(-40).filter(e=>e&&Object.hasOwn(REPLY_REASON_STATUSES,e.status)&&Number.isFinite(e.at));
-    if(!entries.length)return '<div class="ism-reasons-empty"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a8 8 0 0 1-8 8 8.6 8.6 0 0 1-2.7-.45L5 20l.95-4.3A8 8 0 1 1 20 11.5Z"/><path d="M12 8v4l2.5 1.5"/></svg><strong>아직 답장 기록이 없어요</strong><span>답장 여부를 판단하면 사유가 표시돼요.</span></div>';
+    if(!entries.length)return '<div class="ism-reasons-empty"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a8 8 0 0 1-8 8 8.6 8.6 0 0 1-2.7-.45L5 20l.95-4.3A8 8 0 1 1 20 11.5Z"/><path d="M12 8v4l2.5 1.5"/></svg><strong>미응답 기록이 없어요</strong><span>답장이 오지 않은 경우에만 사유가 표시돼요.</span></div>';
     let html='',lastDate='';
     for(const e of entries.reverse()){
         const day=replyReasonDate(e.at);
@@ -7347,7 +7333,7 @@ function openReplyReasons(tid){
     $root.find('.ism-screen').append(`
       <div class="ism-reasons-overlay">
         <section class="ism-reasons-panel" role="dialog" aria-modal="true" aria-labelledby="ism-reasons-title">
-          <header class="ism-reasons-head"><div><h2 id="ism-reasons-title">답장 기록</h2><span>${esc(threadName(tid))}</span></div>
+          <header class="ism-reasons-head"><div><h2 id="ism-reasons-title">미응답 기록</h2><span>${esc(threadName(tid))}</span></div>
             <button type="button" class="ism-reasons-close" aria-label="닫기"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m7 7 10 10M17 7 7 17"/></svg></button>
           </header>
           <div class="ism-reasons-list" aria-label="이 채팅방 답장 기록"></div>
