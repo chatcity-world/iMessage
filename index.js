@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.83';
+const ISM_VERSION = '3.34.84';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1597,7 +1597,34 @@ async function storyContext(tid, sections=[]) {
 }
 
 /** 문자 생성 호출: 프리셋 없이 (generateRaw). 사진을 직접 보여줘야 할 때만 기존 방식 */
-async function callTexts(tid, prompt, image, promptSections=[]) {
+// Fixed transfer has explicit sender IDs and exact source text. Keep voice/relationship, omit unrelated story.
+function fixedTransferContext(tid, fixedLines, sections=[]) {
+    const c=ctx();
+    const sub=t=>{try{return typeof c.substituteParams==='function'?c.substituteParams(String(t||'')):String(t||'');}catch{return String(t||'');}};
+    const parts=[];
+    const add=(label,value)=>{if(value){parts.push(value);sections.push([label,value]);}};
+    const tc=contactById(tid);
+    const ids=[...new Set(fixedLines.map(x=>x.sender))];
+    add('발신자 및 수신자', 'Conversation: '+(threadLabel(tid)||threadName(tid))+'\nSpeakers by numbered message: '+fixedLines.map((x,i)=>(i+1)+'='+ (x.sender==='user'?userName():threadName(x.sender))).join('; ')+'. These are the established source messages, not a request to create new ones.');
+    for(const id of ids){
+        if(id==='user')continue;
+        const speaker=contactById(id);
+        if(!speaker)continue;
+        const ch=speaker.type==='char'?c.characters?.[speaker.chId]:null;
+        const profile=[sub(ch?.description),sub(ch?.personality),speaker.desc||'',speaker.voice?'Voice: '+speaker.voice:'',relOf(id)?'Relationship with '+userName()+': '+relOf(id):''].filter(Boolean).join('\n');
+        if(profile)add('캐릭터 카드 및 말투','[Speaker: '+speaker.name+']\n'+profile);
+        // An NPC without a profile may be part of the main character card.
+        if(speaker.type==='npc'&&!speaker.desc&&!speaker.voice){
+            const main=mainContact(),card=c.characters?.[main?.chId];
+            const background=[sub(card?.description),sub(card?.personality)].filter(Boolean).join('\n');
+            if(background)add('캐릭터 카드 및 말투','[Background card: use only information explicitly about '+speaker.name+']\n'+background);
+        }
+    }
+    if(tc?.type==='group'&&relOf(tid))add('캐릭터 관계','Group relationships: '+relOf(tid));
+    return parts.join('\n\n');
+}
+
+async function callTexts(tid, prompt, image, promptSections=[], fixedLines=null) {
     const sections=[...promptSections];
     const meta={type:currentJobFixed?'스토리 문자 옮기기':'문자 생성',tid,sections};
     if (image && settings().connectionProfile) {const full=`${await storyContext(tid,sections)}\n\n${prompt}`;return trackTokenRequest(full,meta,image,rec=>callConnectionProfile(full,image,rec),'profile');}
@@ -1606,7 +1633,8 @@ async function callTexts(tid, prompt, image, promptSections=[]) {
         updateInjection(true);
         try { return await callQuiet(prompt, forceChIdFor(tid), image,meta); } finally { updateInjection(); }
     }
-    const raw = String(await callRaw(`${await storyContext(tid,sections)}\n\n${prompt}`,meta) || '');
+    const context = fixedLines?.length ? fixedTransferContext(tid,fixedLines,sections) : await storyContext(tid,sections);
+    const raw = String(await callRaw(`${context}\n\n${prompt}`,meta) || '');
     return raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
 }
 
@@ -2371,7 +2399,7 @@ async function runQueue() {
                     // 그래도 번역 안 된 내 한국어 문자가 남아 있으면 여기서 한 번 더 번역 (실패했거나 건너뛴 경우)
                     if (settings().outputLang === 'en') {
                         const left = threadMessages(job.tid).slice(-10).filter(m => m.sender === 'user' && !m.tr && HANGUL.test(m.text || ''));
-                        for (const m of left.slice(-4)) { try { await translateUserMessage(job.tid, m); } catch { /* ignore */ } }
+                        try { await translateUserMessages(job.tid,left.filter(m=>!userTranslationActive.has(m)).slice(-4)); } catch { /* ignore */ }
                     }
                     try { await ensureVoices(job.tid); } catch { /* ignore */ }
                     try { await ensureRelations(job.tid); } catch { /* ignore */ }
@@ -2386,7 +2414,7 @@ async function runQueue() {
                     // 사진: 프리셋 없는 생성은 이미지를 못 붙이니 Codex 플러그인이 있으면 Codex가 보고 설명 → 글로 넘김
                     // (플러그인이 없을 때만 기존 방식으로 사진을 직접 보냄. 그 API가 거부한 적 있으면 바로 대신 보기로)
                     if (photoData && (picPlugin || apiNoVisionGet())) throw new Error('describe photo instead');
-                    raw = String(await callTexts(job.tid, prompt, photoData,promptSections) || '');
+                    raw = String(await callTexts(job.tid, prompt, photoData,promptSections,job.fixedLines) || '');
                 } catch (e) {
                     if (!photoData) throw e;
                     if (!picPlugin) apiNoVisionSet();
@@ -2404,7 +2432,7 @@ async function runQueue() {
                     const retrySections=[];
                     let p2 = buildQuietPrompt(job.tid, job.task,retrySections);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
-                    raw = String(await callTexts(job.tid, p2, null,retrySections) || '');
+                    raw = String(await callTexts(job.tid, p2, null,retrySections,job.fixedLines) || '');
                 }
                 if(!pfpJobValid(job)){setTyping(job.tid,false);continue;}
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
@@ -2705,9 +2733,12 @@ function scheduleReply(tid) {
     const s = settings();
     if (!s.autoReply) return;
     clearTimeout(replyTimers[tid]);
-    replyTimers[tid] = setTimeout(async () => {
+    const expectedStore=store(), expectedThread=expectedStore?.threads?.[tid];
+    const timer=replyTimers[tid] = setTimeout(async () => {
         let w = 0;
         while (pendingTranslations > 0 && w++ < 120) await sleep(500);
+        if(replyTimers[tid]!==timer||store()!==expectedStore||expectedStore?.threads?.[tid]!==expectedThread)return;
+        delete replyTimers[tid];
         const msgs = threadMessages(tid);
         if (!msgs.length || msgs[msgs.length - 1].sender !== 'user') return;
         const tc = contactById(tid);
@@ -2728,59 +2759,110 @@ async function sendUserText(tid, text, replyTo = null) {
     attachReply(tid,msg,replyTo);
     recordMentions(tid,msg);
     th.messages.push(msg);
+    clearTimeout(replyTimers[tid]);delete replyTimers[tid];
     delete th.seenAt; delete th.seenId;
     lastUserTextAt = Date.now();
     forceBottom = true;
     rerender();
     renderBadge();
+    const st=store();
+    // Same-thread sends within the debounce window share a translation request.
+    if(settings().outputLang==='en'&&HANGUL.test(text))queueUserTranslation(tid,st,th,msg);
     await persist();
-    // 영출: 내가 한국어로 쓴 문자는 영어로 바꾸고 원문은 아래에 작게
-    // 내가 직접 보낸 문자 번역은 배경 작업 일시정지(API 에러 후 쉬는 중)와 상관없이 항상 함
-    if (settings().outputLang === 'en' && HANGUL.test(text)) {
-        pendingTranslations++;
-        msg.translating = true;
-        rerender();
-        try { await translateUserMessage(tid, msg); } finally {
-            pendingTranslations--;
-            const m = threadMessages(tid).find(x => x.id === msg.id);
-            if (m) delete m.translating;
-            delete msg.translating;
-            rerender();
-            persist();
-        }
-    }
-    scheduleReply(tid);
+    // Only the newest send schedules a reply; translation must finish before generation.
+    if(store()===st&&st?.threads?.[tid]===th&&th.messages.at(-1)===msg)scheduleReply(tid);
 }
 
 let pendingTranslations = 0;
-
-async function translateUserMessage(tid, msg) {
-    // 메시지 앱 자체 생성(답장 넣는 중 등)은 안 기다림 — 번역이 늦어지면 답장이 번역 전 한국어를 보고 엉뚱하게 반응함
-    let n = 0;
-    while (mainBusy() && n++ < 120) await sleep(500);
-    const tc = contactById(tid);
-    const to = tc?.type === 'group' ? `the group chat "${tc.name}"` : (tc?.name || 'a friend');
-    const prompt = [
-        `Translate this text message that ${userName()} is sending to ${to} into natural, casual English — exactly how a native speaker would text it (lowercase, little punctuation, no polishing — keep the same vibe and length).`,
-        'Keep the tone, slang, emoji, punctuation style and length. Preserve any @mention name exactly, including Korean names. Do not add or explain anything.',
-        `Message: ${msg.text}`,
-        'Output ONLY the English text wrapped in <en> and </en>.',
-    ].join('\n');
-    try {
-        let r = String(await callRaw(prompt,{type:"유저 문자 번역",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
-        const tg = [...r.matchAll(/<en>([\s\S]*?)<\/en>/gi)].pop();
-        r = (tg ? tg[1] : r.split(/<en>/i).pop()).replace(/<\/?en>/gi, '').trim().replace(/^["“]|["”]$/g, '');
-        if (!r || HANGUL.test(mentionMatches(tid,r).reverse().reduce((v,h)=>v.slice(0,h.start)+v.slice(h.end),r))) return;
-        const m = threadMessages(tid).find(x => x.id === msg.id);
-        if (!m) return;
-        m.tr = m.text;
-        m.text = r;
-        if (contactById(tid)?.type==='group') m.mentions = [...new Set([...mentionIds(tid,m),...mentionMatches(tid,r).map(h=>h.id)])];
-        rerender();
-        await persist();
-    } catch (e) {
-        dlog('translate fail', String(e?.message || e).slice(0, 120));
+const USER_TRANSLATION_BATCH_MS=1500;
+const userTranslationActive=new WeakSet();
+const userTranslationBatches=new Map(); // keyed by actual thread object, not a possibly reused contact ID
+function queueUserTranslation(tid,st,th,msg){
+    if(!st||!th||userTranslationActive.has(msg))return;
+    let batch=userTranslationBatches.get(th);
+    if(!batch){batch={tid,st,th,waiting:[],running:false,timer:null,due:0};userTranslationBatches.set(th,batch);}
+    batch.waiting.push(msg);
+    batch.due=Date.now()+USER_TRANSLATION_BATCH_MS;
+    userTranslationActive.add(msg);
+    pendingTranslations++;
+    armUserTranslation(batch);
+    rerender();
+}
+function armUserTranslation(batch){
+    clearTimeout(batch.timer);
+    if(batch.running)return;
+    batch.timer=setTimeout(()=>flushUserTranslation(batch),Math.max(0,batch.due-Date.now()));
+}
+async function flushUserTranslation(batch){
+    if(batch.running)return;
+    batch.running=true;
+    const messages=batch.waiting.splice(0);
+    try{
+        await translateUserMessages(batch.tid,messages,batch.st,batch.th);
+    }catch(e){dlog('translate batch fail',String(e?.message||e).slice(0,120));}
+    finally{
+        for(const msg of messages){userTranslationActive.delete(msg);pendingTranslations=Math.max(0,pendingTranslations-1);}
+        batch.running=false;
+        if(batch.waiting.length)armUserTranslation(batch);
+        else userTranslationBatches.delete(batch.th);
+        if(store()===batch.st&&batch.st.threads?.[batch.tid]===batch.th)rerender();
     }
+}
+function parseUserTranslations(raw,count){
+    const clean=String(raw||'').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi,'');
+    const body=[...clean.matchAll(/<en>([\s\S]*?)<\/en>/gi)].pop()?.[1]??clean;
+    const got=new Map();
+    const add=(number,value)=>{
+        if(!Number.isInteger(number)||number<1||number>count||typeof value!=='string'||!value.trim()||got.has(number))return;
+        got.set(number,value.trim());
+    };
+    try{
+        const data=JSON.parse(body.trim().replace(/^\x60{3}(?:json)?\s*|\s*\x60{3}$/gi,''));
+        if(Array.isArray(data))for(const item of data)add(item?.number,item?.text);
+        return got;
+    }catch{/* tolerate numbered-line output without guessing which bubble it belongs to */}
+    for(const line of body.split(/\n/)){
+        const m=line.match(/^\s*(\d+)[.):]\s*(.+)$/);
+        if(m)add(Number(m[1]),m[2]);
+    }
+    return got;
+}
+async function translateUserMessages(tid,messages,expectedStore=store(),expectedThread=expectedStore?.threads?.[tid]){
+    if(!messages.length||!expectedStore||!expectedThread)return;
+    const valid=()=>store()===expectedStore&&expectedStore.threads?.[tid]===expectedThread&&settings().outputLang==='en';
+    if(!valid())return;
+    let n=0;
+    while(mainBusy()&&n++<120)await sleep(500);
+    if(!valid())return;
+    const rows=messages.filter(m=>expectedThread.messages.includes(m)&&m.sender==='user'&&!m.tr&&HANGUL.test(m.text||'')).map((m,i)=>({m,number:i+1,source:m.text}));
+    if(!rows.length)return;
+    const tc=contactById(tid);
+    const to=tc?.type==='group'?'the group chat "'+tc.name+'"':(tc?.name||'a friend');
+    const prompt=[
+        'Translate these consecutive texts from '+userName()+' to '+to+' into natural casual English texting (lowercase, little punctuation, no polishing).',
+        'Use their shared context but keep each message separate, in order, with the same meaning, vibe, length, slang, emoji and punctuation style. Preserve all @mention names exactly, including Korean names. Do not add anything, merge or split messages.',
+        JSON.stringify(rows.map(r=>({number:r.number,text:r.source}))),
+        'Output only <en> a JSON array of objects with the original integer number and translated text, e.g. [{"number":1,"text":"hey"}] </en>.'
+    ].join('\n');
+    try{
+        dlog('user translation batch',threadName(tid),rows.length);
+        const raw=await callRaw(prompt,{type:'유저 문자 번역',tid});
+        if(!valid())return;
+        const got=parseUserTranslations(raw,rows.length);
+        let changed=0;
+        for(const row of rows){
+            const translated=got.get(row.number);
+            const live=row.m;
+            if(!translated||!expectedThread.messages.includes(live)||live.tr||live.text!==row.source)continue;
+            const matches=mentionMatches(tid,translated);
+            if(HANGUL.test([...matches].reverse().reduce((v,h)=>v.slice(0,h.start)+v.slice(h.end),translated)))continue;
+            if(mentionMatches(tid,row.source).some(h=>!translated.includes(row.source.slice(h.start,h.end))))continue;
+            live.tr=row.source;live.text=translated;
+            if(tc?.type==='group')live.mentions=[...new Set([...mentionIds(tid,live),...matches.map(h=>h.id)])];
+            changed++;
+        }
+        if(changed){rerender();await persist();}
+    }catch(e){dlog('translate fail',String(e?.message||e).slice(0,120));}
 }
 
 /** 영어 출력인데 한국어 번역이 빠진 캐릭터 말풍선 → 한 번에 모아서 번역 */
@@ -6091,7 +6173,7 @@ function threadContentHtml(tid,msgs,capture=false) {
 
         if (isGroup && side === 'them' && (startsRun || m.replyTo)) html += `<div class="ism-sender"><img src="${esc(sender?.avatar || '')}"><span>${esc(sender?.name || '?')}</span></div>`;
         const tb = reactionsHtml(m);
-        html += `<div class="ism-row ${side}${breaksAfter ? ' gap' : ''}${isGroup ? ' grp' : ''}${m.translating ? ' translating' : ''}${tb ? ' has-tb' : ''}" data-id="${esc(m.id)}" title="${esc(fmtClock(d))}">`;
+        html += `<div class="ism-row ${side}${breaksAfter ? ' gap' : ''}${isGroup ? ' grp' : ''}${userTranslationActive.has(m) ? ' translating' : ''}${tb ? ' has-tb' : ''}" data-id="${esc(m.id)}" title="${esc(fmtClock(d))}">`;
         if (isGroup && side === 'them') html += '<span class="ism-mini"></span>';
         if (m.img) {
             const ar = m.iw && m.ih ? ` style="aspect-ratio:${m.iw}/${m.ih}"` : '';
@@ -6107,7 +6189,7 @@ function threadContentHtml(tid,msgs,capture=false) {
         let metaHtml='';
         // 시간 표시: 같은 사람이 같은 분에 보낸 묶음의 마지막 말풍선 아래 한 번
         const sameMinuteNext = next && next.sender === m.sender && next.time === m.time;
-        if (m.translating && !capture) {
+        if (userTranslationActive.has(m) && !capture) {
             metaHtml += '<div class="ism-msgtime me ism-translating"><i class="ism-spin"></i>번역 중…</div>';
         } else if (i+startOffset === lastUserIdx) {
             const nextOther = allMsgs.slice(lastUserIdx + 1).find(x => x.sender !== 'user');
