@@ -56,7 +56,7 @@ export function createBackground({router,auth,dataDir,generate,sendPush,hasSubsc
   function save(j){const f=path(j.key),tmp=f+'.'+randomUUID()+'.tmp';writeFileSync(tmp,seal(j),{mode:0o600,flag:'wx'});renameSync(tmp,f);jobs.set(j.key,j);}
   const jobKey=(user,mailbox,reservation)=>hash(user+':'+mailbox+':'+reservation);
   function finish(j,state,result={}){const next={...j,...result,state,finishedAt:now()};delete next.payload;delete next.handle;save(next);return next;}
-  function publicJob(j){return {reservation:j.reservation,tid:j.tid,lastId:j.lastId,state:j.state,dueAt:j.dueAt,messages:j.messages||[],seen:!!j.seen};}
+  function publicJob(j){return {kind:j.kind||"reply",reservation:j.reservation,tid:j.tid,lastId:j.lastId,state:j.state,dueAt:j.dueAt,messages:j.messages||[],seen:!!j.seen};}
   for(const f of readdirSync(dir)){
     if(!/^[a-f0-9]{64}\.job$/.test(f))continue;
     try{
@@ -71,13 +71,22 @@ export function createBackground({router,auth,dataDir,generate,sendPush,hasSubsc
     if(!hasSubscription(user,b.endpoint))return res.status(403).json({error:'Subscribe this device first'});
     if(!b.chatRef||!id(b.chatRef.chat)||typeof b.chatRef.group!=='boolean'||(!b.chatRef.group&&!id(b.chatRef.avatar))||!id(b.mailbox)||!id(b.reservation)||!id(b.tid)||!id(b.lastId)||!Number.isFinite(b.dueAt)||b.dueAt>now()+7*DAY||b.dueAt<now()-7*DAY||!['en','ko'].includes(b.lang)||!Array.isArray(b.members)||!b.members.length||b.members.length>50||b.members.some(m=>!id(m.id)||!str(m.name,100))||!p||p.stream!==false||!str(p.chat_completion_source,80)||!str(p.model,200)||!Array.isArray(p.messages)||p.messages.length!==1||p.messages[0]?.role!=='user'||!str(p.messages[0]?.content,350000)||!p.messages[0].content.includes('[[ISM_SERVER_DEVICE_TIME]]')||JSON.stringify(p).length>500000)return res.status(400).json({error:'Invalid background reservation'});
     try{stamp(now(),b.tz);}catch{return res.status(400).json({error:'Invalid time zone'});}
+    const kind=b.kind==='first'?'first':'reply';
+    if(kind==='first'&&(!Number.isFinite(b.basis)||b.dueAt>now()+DAY||b.dueAt<now()-30000))return res.status(400).json({error:'Invalid proactive reservation'});
     const k=jobKey(user,b.mailbox,b.reservation),prior=jobs.get(k);
+    if(prior&&(prior.kind||'reply')!==kind)return res.status(409).json({error:'Reservation kind mismatch'});
     if(prior&&prior.state!=='waiting')return res.json(publicJob(prior));
     const active=[...jobs.values()].filter(j=>j.user===user&&['waiting','running'].includes(j.state));
     if(!prior&&active.length>=25)return res.status(429).json({error:'Too many reservations'});
     // Do not accept an older refresh of the same reservation.
     if(prior&&Number(b.revision)<prior.revision)return res.json(publicJob(prior));
-    const j={key:k,user,handle:req.user.profile.handle,mailbox:b.mailbox,chatRef:b.chatRef,reservation:b.reservation,tid:b.tid,lastId:b.lastId,dueAt:Math.max(now(),b.dueAt),revision:Number(b.revision)||0,lang:b.lang,group:!!b.group,title:str(b.title,80)||'iMessage',members:b.members.map(m=>({id:m.id,name:m.name})),tz:b.tz,clockRevision:Number(b.clockRevision)||0,replyIds:Array.isArray(b.replyIds)?b.replyIds.filter(id).slice(-100):[],payload:p,state:'waiting'};
+    if(kind==='first'){
+      if(active.some(j=>j.kind==='first'&&j.key!==k&&j.state==='running'))return res.status(409).json({error:'Proactive generation already running'});
+      for(const j of active)if(j.kind==='first'&&j.key!==k)finish(j,'cancelled');
+    }else{
+      for(const j of active)if(j.kind==='first'&&j.mailbox===b.mailbox)finish(j,'cancelled');
+    }
+    const j={key:k,user,kind,...(kind==='first'?{basis:b.basis,endpoint:b.endpoint}:{}),handle:req.user.profile.handle,mailbox:b.mailbox,chatRef:b.chatRef,reservation:b.reservation,tid:b.tid,lastId:b.lastId,dueAt:Math.max(now(),b.dueAt),revision:Number(b.revision)||0,lang:b.lang,group:!!b.group,title:str(b.title,80)||'iMessage',members:b.members.map(m=>({id:m.id,name:m.name})),tz:b.tz,clockRevision:Number(b.clockRevision)||0,replyIds:Array.isArray(b.replyIds)?b.replyIds.filter(id).slice(-100):[],payload:p,state:'waiting'};
     save(j);res.json(publicJob(j)); 
   }));
   router.post('/background/status',auth((req,res,user)=>{
@@ -96,6 +105,7 @@ export function createBackground({router,auth,dataDir,generate,sendPush,hasSubsc
     await Promise.all(due.filter(j=>{if(busy.size>=3||busy.has(j.user))return false;busy.add(j.user);return true;}).map(async j=>{
       try{
         j={...j,state:'running'};save(j);
+        if(j.kind==='first'&&(!hasSubscription(j.user,j.endpoint)||t-j.dueAt>30*60000)){finish(j,'cancelled');return;}
         const payload=structuredClone(j.payload);
         const extra=await validate(j);
         if(extra?.cancel){finish(j,'cancelled');return;}
@@ -106,7 +116,13 @@ export function createBackground({router,auth,dataDir,generate,sendPush,hasSubsc
         if(jobs.get(j.key)?.state!=='running')return;
         const raw=await generate(j.handle,payload);
         if(jobs.get(j.key)?.state!=='running')return;
+        if(j.kind==='first'){
+          const check=await validate(j);
+          if(jobs.get(j.key)?.state!=='running')return;
+          if(check?.cancel||!hasSubscription(j.user,j.endpoint)){finish(j,'cancelled');return;}
+        }
         const result=parseBackgroundText(raw,j,now());
+        if(j.kind==='first')result.seen=false;
         const done=finish(j,'done',result);
         const latest=done.messages.at(-1);
         if(latest){const member=done.members.find(m=>m.id===latest.sender);await sendPush(done.user,{title:done.group?done.title+' · '+member.name:member.name,body:latest.tr||latest.text,route:{tid:done.tid,id:latest.id,linked:false},tag:'imessage-'+hash(done.tid+':false').slice(0,24)});}

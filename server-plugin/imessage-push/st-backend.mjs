@@ -3,6 +3,19 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { createServer } from 'node:http';
+// Check the stored independent inbox, not the active browser or main RP.
+export function validateFirstSnapshot(job,setting,box,thread){
+  if(setting?.enabled===false||setting?.autoFirst===false||setting?.injectToMain!==false)return {cancel:true};
+  const r=box?.backgroundFirst;
+  const activity=Math.max(box?.idleSince||0,box?.lastRealAt||0);
+  const settingsKey=JSON.stringify([setting.connectionProfile??'',setting.outputLang??'ko',setting.detachedKeepRelation??true,setting.detachedLorebook??true]);
+  if(box?.backgroundMailbox!==job.mailbox||r?.id!==job.reservation||r.state!=='waiting'||r.tid!==job.tid||r.basis!==job.basis||activity!==job.basis||r.settingsKey!==settingsKey||Object.values(box.threads||{}).some(t=>t.pending)||!thread||thread.pending||(thread.messages?.at(-1)?.id||'__empty__')!==job.lastId)return {cancel:true};
+  if(job.group){
+    const g=box.groups?.find(g=>'grp:'+g.id===job.tid);
+    if(!g||g.members.length!==job.members.length||g.members.some(id=>!job.members.some(m=>m.id===id)))return {cancel:true};
+  }
+  return null;
+}
 export async function createSTBackend(){
   const [{default:express},{router},{getUserDirectories,getAllEnabledUsers},{getConfigValue},{DEFAULT_USER}]=await Promise.all([
     import('express'),import('../../src/endpoints/backends/chat-completions.js'),import('../../src/users.js'),import('../../src/util.js'),import('../../src/constants.js')
@@ -28,7 +41,7 @@ export async function createSTBackend(){
       if(!profile)return {cancel:true};
       const dirs=getUserDirectories(job.handle);
       const setting=JSON.parse(readFileSync(join(dirs.root,'settings.json'),'utf8')).extension_settings?.iphone_messages;
-      if(setting?.enabled===false||setting?.autoReply===false)return {cancel:true};
+      if(setting?.enabled===false||(job.kind==='first'?setting?.autoFirst===false:setting?.autoReply===false))return {cancel:true};
       const ref=job.chatRef;
       const filename=ref.chat.endsWith('.jsonl')?ref.chat:ref.chat+'.jsonl';
       // Scope the read to this authenticated user's exact stored chat. Never follow supplied paths.
@@ -37,6 +50,7 @@ export async function createSTBackend(){
       let header;
       try{header=JSON.parse(readFileSync(file,'utf8').split('\n',1)[0]);}catch(e){if(e.code==='ENOENT')return {cancel:true};throw e;}
       const box=header.chat_metadata?.iphone_messages_detached,thread=box?.threads?.[job.tid];
+      if(job.kind==='first')return validateFirstSnapshot(job,setting,box,thread);
       if(box?.backgroundMailbox!==job.mailbox||thread?.detachedReply?.id!==job.reservation||!thread.pending)return {cancel:true};
       const idx=thread.messages.findIndex(m=>m.id===job.lastId);
       if(idx<0)return {cancel:true};

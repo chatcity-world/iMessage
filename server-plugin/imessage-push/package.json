@@ -1,6 +1,6 @@
 {
   "name": "imessage-push",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Optional iMessage-only Web Push notifications for SillyTavern",
   "type": "module",
   "main": "index.js",

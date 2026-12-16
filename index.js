@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.108';
+const ISM_VERSION = '3.34.109';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4239,6 +4239,8 @@ async function maybeInitiate(reason) {
     if (!st) return;
     if (document.visibilityState !== 'visible') return;
     if(reason==='pfp')return initiatePfp(st);
+    if(!mainLinkEnabled()&&st.backgroundFirst?.state==='waiting')return;
+    if(backgroundFirstReady()&&!(st.backgroundFirst?.localFallback&&st.backgroundFirst.basis===idleActivityAt(st)&&st.backgroundFirst.settingsKey===backgroundFirstSettingsKey()))return; // server owns ordinary proactive timing
     const idle = reason === 'idle' || reason === 'return';
     if (idle && (!idleAutoReady(st) || summarizing || trFilling || pendingTranslations || npcScanning || pfpBusy)) return;
     const gap = (reason === 'texting' ? 5 : 10) * 60 * 1000;
@@ -5199,6 +5201,8 @@ function resetPhoneWork() {
     pfpEpoch++;hideBanner();
 }
 function onMainLinkChanged() {
+    const detached=ctx().chatMetadata?.[DETACHED_META_KEY];
+    if(mainLinkEnabled()&&detached?.backgroundFirst?.state==='waiting')void cancelBackgroundMailbox(detached,detached.backgroundFirst.id);
     resetPhoneWork();
     closePhone();resumeThread=null;currentThread=null;renderedTid=null;
     replyDrafts.clear();inlineDrafts.clear();
@@ -7787,10 +7791,123 @@ async function reserveBackgroundReply(st,tid,th,r,epoch){
     if(j.state==='done'||j.state==='failed'||j.state==='cancelled')await mergeBackgroundJobs(st,[j]);
     return true;
 }
+// Detached proactive texts: one calendar reservation per idle episode. No background AI polling.
+let backgroundFirstPlanning=false;
+function backgroundFirstReady(){
+    return !mainLinkEnabled()&&settings().enabled&&settings().autoFirst&&backgroundReady()&&!!pushConfig?.proactive;
+}
+function backgroundFirstSettingsKey(){
+    const s=settings();return JSON.stringify([s.connectionProfile,s.outputLang,s.detachedKeepRelation,s.detachedLorebook]);
+}
+async function serviceBackgroundFirst(){
+    if(!available()||mainLinkEnabled()||document.visibilityState!=='visible')return;
+    const st=store();if(!st)return;
+    const r=st.backgroundFirst;
+    // Retain the receipt until sync, even if the user has started another conversation.
+    if(r?.state==='waiting'&&(!backgroundFirstReady()||r.basis!==idleActivityAt(st)||r.settingsKey!==backgroundFirstSettingsKey())){
+        if(Date.now()-(r.cancelRequestedAt||0)>30000){r.cancelRequestedAt=Date.now();await persist();await cancelBackgroundMailbox(st,r.id);}
+        return;
+    }
+    if(!backgroundFirstReady()||backgroundFirstPlanning||backgroundSyncBusy||detachedReplyPreparing||autoBusy||apiPaused()||mainBusy()||queue.length||ourGenerating||summarizing||pendingTranslations||pfpBusy)return;
+    if(r?.state==='waiting')return;
+    if(ensureIdleClock(st))await persist();
+    if(store()!==st||!backgroundFirstReady())return;
+    const now=Date.now(),basis=idleActivityAt(st),settingsKey=backgroundFirstSettingsKey(),epoch=mainLinkEpoch;
+    if(!basis||now-basis<15000||r?.basis===basis&&r.settingsKey===settingsKey)return;
+    // The same idle episode is not replanned every few seconds, even if the model picks NONE.
+    if(Object.values(st.threads||{}).some(t=>t.pending))return;
+    const candidates=[...visibleContacts(),...groupThreads().filter(g=>groupMembers(g).length)].filter(c=>!st.threads?.[c.id]?.pending);
+    if(!candidates.length)return;
+    backgroundFirstPlanning=true;autoBusy=true;
+    const job={id:'first:'+uid()+uid(),basis,settingsKey,state:'planning',createdAt:now};
+    st.backgroundFirst=job;
+    const valid=()=>backgroundFirstReady()&&store()===st&&mainLinkEpoch===epoch&&st.backgroundFirst===job&&idleActivityAt(st)===basis&&backgroundFirstSettingsKey()===settingsKey&&!Object.values(st.threads||{}).some(t=>t.pending);
+    try{
+        await persist();if(!valid())return;
+        const earliest=Math.ceil(Math.max(now+60000,basis+5*60000)/60000)*60000;
+        const people=candidates.map((c,i)=>`${i+1}. ${c.name}${c.type==='group'?' (group: '+groupMembers(c).map(x=>x.name).join(', ')+')':''}${relOf(c.id)?' — '+fitEstimatedTokens(relOf(c.id),45):''}`).join('\n');
+        const recent=Object.keys(st.threads||{}).filter(id=>contactById(id)).flatMap(id=>threadMessages(id).slice(-3).map(m=>({m,id}))).sort((a,b)=>comparePhoneMessages(a.m,b.m)).slice(-8).map(({m,id})=>'['+threadName(id)+'; only room participants know] '+fitEstimatedTokens(lineForPrompt(m,id),45)).join('\n');
+        const prompt=[
+            'Schedule one possible spontaneous phone message, not a reply, in this independent messenger. Choose a room and a realistic future opportunity, or NONE. Do not write any messages.',
+            LIFE_RULE,detachedMessengerRule(),timeContext('',new Date(now)),
+            'Earliest eligible device time: '+fmtForPrompt(new Date(earliest))+'. Latest: '+fmtForPrompt(new Date(now+86400000))+'. Choose a natural time based on the sender’s own local schedule, occupation, habits, relationship and a genuine reason to text, not a fixed cadence or a forced check-in. Convert to the device clock. Respect privacy of each room; never use facts the sender does not know.',
+            'Candidates:\n'+people,routineHintsForCandidates(candidates),recent?'Recent phone activity:\n'+recent:'',
+            'Output ONLY [FIRST_AT: candidate number | YYYY-MM-DD HH:mm] or [NONE].'
+        ].filter(Boolean).join('\n');
+        // Verify the connection supports server generation before spending a planning call.
+        try{const test=await backgroundPayload('[[ISM_SERVER_DEVICE_TIME]]');if(!test?.model||!test?.chat_completion_source)throw Error('Unsupported profile');}
+        catch{job.localFallback=true;return;}
+        if(!valid())return;
+        const raw=String(await callRaw(prompt,{type:'선톡 시간 예약'})||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'').trim();
+        if(!valid())return;
+        const hit=raw.match(/^\[FIRST_AT:\s*(\d+)\s*\|\s*(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\]$/i);
+        if(!hit)return;
+        const tc=candidates[Number(hit[1])-1],plan=parseDetachedReplyPlan('[REPLY_AT: '+hit[2]+']',Date.now());
+        if(!tc||!plan?.dueAt||plan.dueAt<earliest||plan.dueAt>now+86400000||!contactById(tc.id))return;
+        const tid=tc.id,th=thread(tid),lastId=th.messages.at(-1)?.id||'__empty__';
+        const task=initiateTask(tid)+' This is a possible spontaneous text at the actual device time shown, not an obligation. Text only if independently available with something genuinely new to say. Otherwise output ONLY [NO_REPLY]. Do not invent completed events. Text bubbles only; no photos, reactions, wallpaper or group changes. Use exact speaker names for groups.';
+        const sections=[],previousNoReply=currentJobNoReply,previousFixed=currentJobFixed;let output;
+        try{currentJobNoReply=true;currentJobFixed=false;output=buildQuietPrompt(tid,task,sections);}
+        finally{currentJobNoReply=previousNoReply;currentJobFixed=previousFixed;}
+        output=output.replace(/(Time: actual device clock(?: \([^\n)]*\))?: )[^.\n]+\./g,'$1[[ISM_SERVER_DEVICE_TIME]].');
+        if(!output.includes('[[ISM_SERVER_DEVICE_TIME]]'))return;
+        const context=await storyContext(tid,sections,task);
+        if(!valid()||!contactById(tid)||(th.messages.at(-1)?.id||'__empty__')!==lastId)return;
+        const payload=await backgroundPayload(context+'\n\n'+output);
+        if(!valid()||!payload?.model||!payload?.chat_completion_source)return;
+        const members=(tc.type==='group'?groupMembers(tc):[tc]).map(m=>({id:m.id,name:m.name}));
+        if(!members.length||plan.dueAt<=Date.now())return;
+        Object.assign(job,{state:'waiting',tid,lastId,dueAt:plan.dueAt,revision:Date.now()});
+        const mailbox=backgroundMailbox(st);
+        await persist();
+        if(!valid()){job.state='settled';job.settledAt=Date.now();return;}
+        const result=await pushRequest('background/reserve',{kind:'first',basis,mailbox,reservation:job.id,tid,lastId,dueAt:job.dueAt,revision:job.revision,endpoint:pushSub.endpoint,tz:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',lang:settings().outputLang,
+          chatRef:{chat:String(ctx().getCurrentChatId?.()??ctx().chatId??''),avatar:ctx().groupId?'':String(ctx().characters?.[ctx().characterId]?.avatar||''),group:!!ctx().groupId},
+          clockRevision:st.clockRevision||0,group:tc.type==='group',title:tc.name,members,replyIds:th.messages.slice(-100).map(m=>m.id),payload});
+        if(store()===st&&!mainLinkEnabled())await mergeBackgroundJobs(st,[result]);
+    }catch(e){dlog('background first',String(e?.message||e).slice(0,120));}
+    finally{
+        if(job.state==='planning'){job.state='settled';job.settledAt=Date.now();}
+        if(store()===st&&!mainLinkEnabled())await persist();
+        autoBusy=false;backgroundFirstPlanning=false;
+    }
+}
+async function backgroundMaintenance(force=false){
+    await syncBackgroundReplies(force);
+    if(force&&backgroundFirstReady()&&available()&&document.visibilityState==='visible'&&!backgroundFirstPlanning){
+        const st=store(),r=st?.backgroundFirst;
+        if(r&&r.state!=='waiting'&&Date.now()-(r.settledAt||r.createdAt||Date.now())>=30*60000){delete st.backgroundFirst;await persist();}
+    }
+    if(processDetachedReplies())return;
+    await serviceBackgroundFirst();
+}
 async function mergeBackgroundJobs(st,jobs){
     if(mainLinkEnabled()||store()!==st)return;
     let changed=false;
     for(const j of jobs){
+        if(j.kind==='first'){
+            const first=st.backgroundFirst,th=st.threads?.[j.tid];
+            if(!first||first.id!==j.reservation||first.state!=='waiting')continue;
+            if(j.state==='waiting'||j.state==='running')continue;
+            if(j.state==='done'&&th&&contactById(j.tid)){
+                const visible=isThreadVisible(j.tid);let latest=null;
+                for(const item of j.messages||[]){
+                    if(th.messages.some(m=>m.id===item.id)||!threadPeople(j.tid).includes(item.sender))continue;
+                    const msg={...item,read:visible};delete msg.replyTo;
+                    attachReply(j.tid,msg,item.replyTo);
+                    if(membershipTracked(j.tid))msg.audience=[...threadPeople(j.tid)];
+                    recordMentions(j.tid,msg);pushPhoneMessage(th,msg);latest=msg;
+                }
+                if(latest){
+                    th.messages.sort((a,b)=>comparePhoneMessages(a,b));
+                    st.lastRealAt=Math.max(st.lastRealAt||0,phoneMessageCreated(latest)||j.dueAt||0);
+                    first.basis=idleActivityAt(st);
+                    if(!visible&&!devicePushEnabled())showBanner(j.tid,latest);
+                    summaryPending.add(j.tid);
+                }
+            }
+            first.state='settled';first.settledAt=Date.now();changed=true;continue;
+        }
         const th=st.threads?.[j.tid],r=th?.detachedReply;
         if(!th||!r||r.id!==j.reservation)continue;
         if(j.state==='waiting'||j.state==='running'){
@@ -7806,7 +7923,7 @@ async function mergeBackgroundJobs(st,jobs){
                 const msg={...item,read:visible};delete msg.replyTo;
                 attachReply(j.tid,msg,item.replyTo);if(membershipTracked(j.tid))msg.audience=[...threadPeople(j.tid)];recordMentions(j.tid,msg);pushPhoneMessage(th,msg);latest=msg;
             }
-            if(latest&&!visible&&!devicePushEnabled())showBanner(j.tid,latest);
+            if(latest){st.lastRealAt=Math.max(st.lastRealAt||0,phoneMessageCreated(latest)||j.dueAt||0);if(!visible&&!devicePushEnabled())showBanner(j.tid,latest);}
             clearPendingReply(th);changed=true;summaryPending.add(j.tid);
         }else if(j.state==='cancelled'){
             if(th.messages.at(-1)?.sender==='user'&&settings().enabled&&settings().autoReply){delete r.serverOwned;delete r.serverAttempted;r.backgroundUnavailable=true;r.state='waiting';}
@@ -7821,7 +7938,7 @@ async function mergeBackgroundJobs(st,jobs){
 async function syncBackgroundReplies(force=false){
     if(backgroundSyncBusy||mainLinkEnabled()||!available()||document.visibilityState!=='visible')return;
     const st=store();
-    if(!st?.backgroundMailbox||!Object.values(st.threads||{}).some(t=>t.detachedReply?.serverAttempted||t.detachedReply?.serverOwned))return;
+    if(!st?.backgroundMailbox||(st.backgroundFirst?.state!=='waiting'&&!Object.values(st.threads||{}).some(t=>t.detachedReply?.serverAttempted||t.detachedReply?.serverOwned)))return;
     if(!force&&Date.now()-backgroundSyncAt<3500)return;
     backgroundSyncBusy=true;backgroundSyncAt=Date.now();
     try{
@@ -7835,6 +7952,8 @@ async function syncBackgroundReplies(force=false){
             const r=th.detachedReply;
             if(r?.serverAttempted&&!existing.has(r.id)&&!r.serverOwned&&Date.now()-(r.serverRevision||0)>20000){delete r.serverAttempted;changed=true;}
         }
+        const first=st.backgroundFirst;
+        if(first?.state==='waiting'&&!existing.has(first.id)&&Date.now()-(first.revision||0)>20000&&!backgroundFirstPlanning){first.state='settled';first.settledAt=Date.now();changed=true;}
         if(changed)await persist();
     }catch(e){dlog('background sync',String(e?.message||e));}
     finally{backgroundSyncBusy=false;}
@@ -8010,11 +8129,11 @@ async function openDevicePushRoute(route) {
     if (route) window.toastr?.info?.('알림을 받은 캐릭터 채팅과 메시지함에서 확인해 주세요.', 'iMessage');
 }
 function initDevicePush() {
-    void refreshDevicePushSettings().then(()=>{void syncBackgroundReplies(true);processDetachedReplies();});
-    setInterval(()=>{void syncBackgroundReplies().then(()=>processDetachedReplies());},5000);
-    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void syncBackgroundReplies(true).then(()=>processDetachedReplies());});
+    void refreshDevicePushSettings().then(()=>backgroundMaintenance(true));
+    setInterval(()=>{void backgroundMaintenance();},5000);
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void backgroundMaintenance(true);});
 
-    window.addEventListener('focus', () => void refreshDevicePushSettings(true).then(()=>syncBackgroundReplies(true)).then(()=>processDetachedReplies()));
+    window.addEventListener('focus', () => void refreshDevicePushSettings(true).then(()=>backgroundMaintenance(true)));
     navigator.serviceWorker?.addEventListener('message', e => {
         if (e.data?.type !== 'ISM_PUSH_OPEN' || !e.source?.scriptURL?.startsWith(location.origin + ISM_PUSH_API)) return;
         openDevicePushRoute(e.data.route);
@@ -8041,9 +8160,9 @@ function buildSettings() {
    <div class="ism-set-body">
     <div class="ism-set-group">
       <label class="ism-set-toggle"><span>iMessage 사용</span><span class="ism-setting-switch"><input type="checkbox" role="switch" data-k="enabled"><span class="ism-setting-switch-track" aria-hidden="true"></span></span></label>
-      <label class="ism-set-toggle"><span>선톡 받기 <small>캐릭터가 먼저 문자</small></span><span class="ism-setting-switch"><input type="checkbox" role="switch" data-k="autoFirst"><span class="ism-setting-switch-track" aria-hidden="true"></span></span></label>
-      <label class="ism-set-toggle"><span>메인채팅 서사 반영 <small id="ism_timePreview">메인 채팅 날짜 및 시간 반영</small></span><span class="ism-setting-switch"><input type="checkbox" role="switch" data-k="injectToMain"><span class="ism-setting-switch-track" aria-hidden="true"></span></span></label>
-      <div id="ism_main_off_options" role="group" aria-label="메인채팅 서사 미반영 설정">
+      <label class="ism-set-toggle"><span>선톡 받기</span><span class="ism-setting-switch"><input type="checkbox" role="switch" data-k="autoFirst"><span class="ism-setting-switch-track" aria-hidden="true"></span></span></label>
+      <label class="ism-set-toggle"><span>메인 채팅 연동 <small id="ism_timePreview">메인 채팅 날짜 및 시간이 반영됩니다</small></span><span class="ism-setting-switch"><input type="checkbox" role="switch" data-k="injectToMain"><span class="ism-setting-switch-track" aria-hidden="true"></span></span></label>
+      <div id="ism_main_off_options" role="group" aria-label="메인 채팅 연동 해제 설정">
         <label class="ism-set-toggle"><span>관계성 유지</span><input type="checkbox" data-k="detachedKeepRelation"></label>
         <label class="ism-set-toggle"><span>로어북 반영</span><input type="checkbox" data-k="detachedLorebook"></label>
       </div>
@@ -8110,6 +8229,7 @@ function buildSettings() {
             void persist();resumePics();
         }
         if(k==='connectionProfile') { const profile=connectionProfiles().find(p=>p.id===s[k]); dlog('connection profile selected', profile?.name || (s[k]?'unavailable':'main chat'), profile?.model || ''); }
+        if(k==='autoFirst'&&before!==s[k]){const box=ctx().chatMetadata?.[DETACHED_META_KEY];if(!s[k]&&box?.backgroundFirst?.state==='waiting')void cancelBackgroundMailbox(box,box.backgroundFirst.id);else if(s[k]&&box?.backgroundFirst?.state==='settled'){delete box.backgroundFirst;void persist();}}
         if((k==='autoFirst'||k==='enabled')&&!s[k]){pfpEpoch++;const st=store();if(st?.pfpPending){delete st.pfpPending;void persist();}}
         if (k === 'enabled' && !s[k]) { closePhone(); void cancelBackgroundMailbox(ctx().chatMetadata?.[DETACHED_META_KEY]); }
         rerender();
@@ -8374,8 +8494,8 @@ function readImage(file, S = 256, square = true) {
 
 function updateTimePreview() {
     $('#ism_timePreview').text(mainLinkEnabled()
-        ? '메인 채팅 날짜 및 시간 반영'
-        : '현재 기기 날짜 및 시간 반영');
+        ? '메인 채팅 날짜 및 시간이 반영됩니다'
+        : '현재 기기 날짜 및 시간이 반영됩니다');
 }
 
 /* ------------------------------------------------------- wand menu item */
