@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.133';
+const ISM_VERSION = '3.34.134';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -586,6 +586,50 @@ function thread(id) {
 
 function threadMessages(id) {
     return store()?.threads?.[id]?.messages || [];
+}
+
+// System notices are inserted between messages, not at a permanent array index.
+// A legacy anchor may have been deleted; its real creation order survives in the
+// existing event/message IDs even if the story clock was changed.
+function memberEventPosition(ev, msgs) {
+    const fallback = Math.min(msgs.length, Math.max(0, Number(ev.index) || 0));
+    if (!ev.after && fallback === 0) return 0;
+    const anchor = ev.after ? msgs.findIndex(m => m.id === ev.after) : -1;
+    if (anchor >= 0) return anchor + 1;
+    const created = phoneMessageCreated({id:ev.wallpaperEventId || ev.photoEventId}) || phoneMessageCreated({id:ev.after});
+    const when = fromStamp(ev.time)?.getTime();
+    if (created || Number.isFinite(when)) {
+        let lastBefore = -1;
+        for (let i = 0; i < msgs.length; i++) {
+            const message = msgs[i], mCreated = phoneMessageCreated(message);
+            const mWhen = fromStamp(message.time)?.getTime();
+            const order = created && mCreated && mCreated !== created
+                ? mCreated - created
+                : Number.isFinite(when) && Number.isFinite(mWhen) ? mWhen - when : 0;
+            if (order > 0) return i;
+            if (order < 0) lastBefore = i;
+        }
+        // Keep the original index only for ambiguous equal-time or undated rows.
+        return Math.max(lastBefore + 1, fallback);
+    }
+    return fallback;
+}
+
+// Preserve the boundary when deleting any subset of messages. Re-anchor to the
+// closest surviving predecessor (or the start) before new messages can arrive.
+function filterThreadMessages(th, keep) {
+    const original = th.messages, survivors = [], prefix = [0];
+    for (const m of original) {
+        if (keep(m)) survivors.push(m);
+        prefix.push(survivors.length);
+    }
+    if (survivors.length === original.length) return;
+    for (const ev of th.memberEvents || []) {
+        const pos = prefix[memberEventPosition(ev, original)];
+        ev.after = survivors[pos - 1]?.id || null;
+        ev.index = pos;
+    }
+    th.messages = survivors;
 }
 
 function allMessages() {
@@ -5141,7 +5185,7 @@ function removeOrigin(idx) {
     let n = 0;
     for (const t of Object.values(st.threads)) {
         const before = t.messages.length;
-        t.messages = t.messages.filter(m => m.origin !== idx);
+        filterThreadMessages(t, m => m.origin !== idx);
         n += before - t.messages.length;
     }
     if (n) dlog(`#${idx}`, 'replaced', n, 'old bubbles');
@@ -7808,7 +7852,7 @@ function deleteMessage(id, confirmed = false) {
     const tid = currentThread;
     const th = thread(tid);
     const gone = th.messages.find(m => m.id === id);
-    th.messages = th.messages.filter(m => m.id !== id);
+    filterThreadMessages(th, m => m.id !== id);
     // 이미 요약에 들어간 문자를 지웠으면 요약을 처음부터 다시 만듦
     if (gone?.s && th.summary) {
         th.summary = '';
@@ -7836,7 +7880,7 @@ async function regenerateLast() {
     if (ourGenerating || !currentThread) return;
     const th = thread(currentThread);
     let removed = 0;
-    const boundary = Math.max(0, ...(th.memberEvents || []).map(ev => { const i = th.messages.findIndex(m => m.id === ev.after); return i >= 0 ? i + 1 : Math.min(th.messages.length, ev.index || 0); }));
+    const boundary = Math.max(0, ...(th.memberEvents || []).map(ev => memberEventPosition(ev, th.messages)));
     while (th.messages.length > boundary && th.messages[th.messages.length - 1].sender !== 'user') { th.messages.pop(); removed++; }
     if (!removed) return;
     rerender();
@@ -8226,8 +8270,7 @@ function threadContentHtml(tid,msgs,capture=false) {
     const memberEvents = (store()?.threads?.[tid]?.memberEvents || []).filter(ev=>isGroup||ev.kind==='wallpaper');
     const memberNotices = new Map();
     for (const ev of memberEvents) {
-        const anchor = ev.after ? allMsgs.findIndex(m => m.id === ev.after) : -1;
-        const pos = (anchor >= 0 ? anchor + 1 : Math.min(allMsgs.length, Math.max(0, ev.index || 0)))-startOffset;
+        const pos = memberEventPosition(ev, allMsgs) - startOffset;
         if(capture&&(pos<=0||pos>=msgs.length))continue;
         const notice = groupEventText(ev,true);
         if (notice) memberNotices.set(pos, (memberNotices.get(pos) || '') + `<div class="ism-member-notice">${esc(notice)}</div>`);
