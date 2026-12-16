@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.104';
+const ISM_VERSION = '3.34.105';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -4003,7 +4003,7 @@ function explicitStoryBubbles(text) {
         if(!line)continue;
         const m=line.match(/^(\x60{1,2})([^\x60]+)\1\s*(?:\(([^()\n]+)\))?$/)
             ||line.match(/^(<code(?:\s[^>]*)?>)([\s\S]+?)<\/code>\s*(?:\(([^()\n]+)\))?$/i);
-        const rawPhoto=/^\[(?:photo\s+attached|picture\s+attached|image\s+attached|pic|사진\s*첨부|이미지\s*첨부)\s*[:：][\s\S]+\]$/i.test(line);
+        const rawPhoto=/^\[(?:photo\s+attached|picture\s+attached|image\s+attached|pic|사진\s*첨부|이미지\s*첨부|첨부\s*(?:사진|이미지))\s*[:：][\s\S]+\]$/i.test(line);
         const multi=[...line.matchAll(/(\x60{1,2})([^\x60]+)\1/g)];
         const allCode=multi.length>1&&!line.replace(/(\x60{1,2})([^\x60]+)\1/g,'').trim();
         const chunks=m?[{body:m[2],tr:m[3]}]:rawPhoto?[{body:line}]:allCode?multi.map(x=>({body:x[2]})):[];
@@ -4013,16 +4013,17 @@ function explicitStoryBubbles(text) {
         for(const chunk of chunks){
             const body=chunk.body.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'").replace(/&amp;/g,'&').trim();
             if(!body)continue;
-            const photo=body.match(/^\[(?:photo\s+attached|picture\s+attached|image\s+attached|pic|사진\s*첨부|이미지\s*첨부)\s*[:：]\s*([\s\S]+?)\]$/i);
+            const photo=body.match(/^\[(?:photo\s+attached|picture\s+attached|image\s+attached|pic|사진\s*첨부|이미지\s*첨부|첨부\s*(?:사진|이미지))\s*[:：]\s*([\s\S]+?)\]$/i);
             current.rows.push(photo?{pic:photo[1].trim()}:{text:body,tr:chunk.tr&&HANGUL.test(chunk.tr)?chunk.tr.trim():''});
         }
     }
     return bursts;
 }
 function mainReplyAuthor(msg) {
-    const name=String(msg?.name||'').trim().toLowerCase();
+    const normalized=n=>String(n||'').normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
+    const name=normalized(msg?.name);
     const chars=charContacts().filter(p=>!isMultiCard(p));
-    const exact=chars.filter(p=>[p.name,p.origName].some(n=>String(n||'').trim().toLowerCase()===name));
+    const exact=chars.filter(p=>[p.name,p.origName].some(n=>normalized(n)===name));
     return exact.length===1?exact[0]:(!name&&chars.length===1?chars[0]:null);
 }
 /** Trust the already-saved outgoing story message as destination evidence, never a name
@@ -4046,6 +4047,13 @@ function storyOtherTextRecipient(prose,people,author) {
         }
     }
     return false;
+}
+// A standalone notification sound directly followed by actual bubbles is an
+// incoming-phone cue even when the user never sent a preceding text.
+function storyNotificationCue(head) {
+    const last=String(head||'').trim().split('\n').at(-1)?.trim()
+        .replace(/^[*_~]+|[*_~]+$/g,'').trim()||'';
+    return /^(?:(?:딩|띵|띠링|띠롱|ding|ping|bzz+t+)[!！.。…]+\s*){1,8}$/i.test(last);
 }
 function resolveExplicitPrivateReply(text,msg,idx,st,chat) {
     if(msg.is_user)return null;
@@ -4087,10 +4095,24 @@ function resolveExplicitPrivateReply(text,msg,idx,st,chat) {
     const previousUser=chat[idx-1]?.is_user&&backtickLines(previousText).length>0&&
         !previousProse.split('\n').some(l=>storyRoutingLine(l,groupThreads(),peopleContacts(),userName()).kind==='group')&&
         !storyOtherTextRecipient(previousProse,peopleContacts(),author);
-    const phoneCue=/\b(?:ding(?:ed)?|ping(?:ed)?|buzz(?:ed)?|phone|imessage|notification|text(?: message)?|reply|message)\b|딩[!！]|진동|휴대폰|핸드폰|스마트폰|문자|메시지|메세지|답장|알림/i.test(near+'\n'+tail.slice(0,230));
-    // Only a proven previous DM, or a preceding main-user text with a phone cue in a single-character RP,
-    // or a named incoming message qualifies. Otherwise let the existing conservative router decide.
-    if(previous[0]!==author.id&&namedSender?.id!==author.id&&!(previousUser&&charContacts().length===1&&phoneCue))return null;
+    const notification=storyNotificationCue(head)&&rows.length>=2;
+    const phoneCue=notification||/\b(?:ding(?:ed)?|ping(?:ed)?|buzz(?:ed)?|phone|imessage|notification|text(?: message)?|reply|message)\b|딩[!！]|진동|휴대폰|핸드폰|스마트폰|문자|메시지|메세지|답장|알림/i.test(near+'\n'+tail.slice(0,230));
+    // A clearly marked incoming burst in a single-character RP can be a spontaneous
+    // text, not just a reply. Check the sending scene before a meanwhile-end header too.
+    // Do not override an explicit third-party sender/recipient or group destination.
+    const sendingProse=storyRoutingText(head,groupThreads(),peopleContacts(),userName()).slice(-1200);
+    const otherInSendingScene=notification&&(
+        storyOtherTextRecipient(sendingProse,peopleContacts(),author)||
+        [...peopleContacts().filter(p=>p.id!==author.id),{id:'user',name:userName()}].some(p=>aliasesOf(p.name).some(a=>{
+            if(!a)return false;
+            const n=reEsc(a);
+            return new RegExp('(?:^|[^\\p{L}\\p{N}])'+n+'\\s+(?:texted|messaged|sent\\s+(?:a\\s+)?(?:text|message|photo|picture)|replied\\s+via\\s+text)\\b','iu').test(sendingProse)||
+                HANGUL.test(a)&&new RegExp(n+'(?:이|가|은|는)\\s*[^.!?\\n]{0,90}(?:문자|메시지|메세지|답장|사진|셀카)[^.!?\\n]{0,35}(?:보냈|보내|전송했|전송하|첨부했)','u').test(sendingProse);
+        }))
+    );
+    const incomingBurst=notification&&charContacts().length===1&&!otherInSendingScene;
+    if(otherInSendingScene)return null;
+    if(previous[0]!==author.id&&namedSender?.id!==author.id&&!(previousUser&&charContacts().length===1&&phoneCue)&&!incomingBurst)return null;
     if(!phoneCue&&!rows.some(r=>r.pic)&&rows.length<2)return null;
     return {tid:author.id,rows};
 }
@@ -4390,7 +4412,7 @@ function isGroupTitleBacktick(value,group,people,user){
 }
 
 function storySentPhoto(text) {
-    if(/\[(?:photo\s+attached|picture\s+attached|image\s+attached|사진\s*첨부|이미지\s*첨부)\s*[:：]/i.test(text))return true;
+    if(/\[(?:photo\s+attached|picture\s+attached|image\s+attached|사진\s*첨부|이미지\s*첨부|첨부\s*(?:사진|이미지))\s*[:：]/i.test(text))return true;
     return /\b(?:sent|sends|sending|posted|posts|posting|shared|shares|sharing|uploaded|uploads|uploading|dropped|drops|fired|fired off|fired back)\b[^.!?\n]{0,240}\b(?:photo(?:graph)?|pic(?:ture)?|snapshot|selfie|image)\b|\b(?:photo(?:graph)?|pic(?:ture)?|snapshot|selfie|image)\b[^.!?\n]{0,160}\b(?:sent|posted|shared|uploaded|dropped)\b|(?:사진|셀카|이미지)[^.!?\n]{0,80}(?:보냈|보낸|올렸|올린|공유했|첨부했)/iu.test(text);
 }
 /** 키워드 앞(가까운 곳)에 나온 이름 → 그 사람, 없으면 메시지 작성자, 없으면 메인 캐릭터 */
@@ -4456,6 +4478,10 @@ function textingCue(text, isUser = false) {
                     hit = '(phone message cue)'; pos = m.index; break;
                 }
             }
+        }
+        if(!hit){
+            const burst=explicitStoryBubbles(text).find(b=>b.rows.length>=2&&storyNotificationCue(text.slice(0,b.start)));
+            if(burst){hit='(incoming notification bubbles)';pos=burst.start;}
         }
         if (!hit && extractNamedLines(text, peopleContacts()).length >= 2) { hit = '(group lines)'; pos = 0; }
         if (!hit && bt.length >= 2) { hit = '(backtick lines)'; pos = bt[0].index; }
