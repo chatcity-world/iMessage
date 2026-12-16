@@ -126,7 +126,7 @@ export async function createPushRoutes(router, { webpush, dataDir = join(root, '
   });
   router.get('/ping', auth((req, res, user) => {
     res.set('Cache-Control', 'no-store');
-    res.json({ ok: true, version: '1.1.0', background: !!backgroundGenerate, publicKey: keys.publicKey, count: Object.keys(load(user)).length });
+    res.json({ ok: true, version: '1.2.0', background: !!backgroundGenerate, proactive: !!backgroundGenerate, publicKey: keys.publicKey, count: Object.keys(load(user)).length });
   }));
   router.post('/subscribe', auth((req, res, user) => {
     const sub = cleanSubscription(req.body?.subscription);
