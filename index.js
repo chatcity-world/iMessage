@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.128';
+const ISM_VERSION = '3.34.129';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -107,13 +107,17 @@ function save() { ctx().saveSettingsDebounced(); }
 
 // Main RP linkage is independent of the phone's own chat history and cross-room memory.
 let mainLinkEpoch = 0;
+// Per-mailbox, per-room invalidation: clearing one conversation must not cancel other rooms.
+const threadClearEpochs = new WeakMap();
+function threadClearEpoch(st,tid){return threadClearEpochs.get(st)?.get(tid)||0;}
 let storyTransferActive = false;
 function mainLinkEnabled() { return !!settings().injectToMain; }
 function phoneLorebookEnabled() { const s=settings(); return !!(s.injectToMain || s.detachedLorebook); }
 function linkedMainChat() { return mainLinkEnabled() ? (ctx().chat || []) : []; }
 function mainLinkJobValid(job) {
     return (job.phoneStore===undefined || (job.phoneStore===store() && job.phoneEpoch===mainLinkEpoch))
-        && (job.mainLinkEpoch == null || (mainLinkEnabled() && job.mainLinkEpoch === mainLinkEpoch));
+        && (job.mainLinkEpoch == null || (mainLinkEnabled() && job.mainLinkEpoch === mainLinkEpoch))
+        && (job.phoneClearEpoch===undefined || job.phoneClearEpoch===threadClearEpoch(store(),job.tid));
 }
 function effectiveTimeMode() { return mainLinkEnabled() ? settings().timeMode : 'real'; }
 
@@ -1550,12 +1554,16 @@ function logDecision(label,target,reason) {
 function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined,group=null){
     if(!isNonReplyReason(status))return false;
     const th=store()?.threads?.[tid];
-    if(!th)return false;
+    if(!th?.messages?.length)return false;
     const history=Array.isArray(th.replyReasonHistory)?th.replyReasonHistory:[];
     const entry={at:Date.now(),status,reason:typeof reason==='string'?reason.slice(0,100):''};
     const last=th.messages?.at(-1);
     const related=messageId===undefined?(last?.sender==='user'?last.id:null):messageId;
-    if(related)entry.messageId=related;
+    if(related){
+        // A late result for a cleared/deleted user message is no longer a valid room diagnostic.
+        if(!th.messages.some(m=>m.id===related&&m.sender==='user'))return false;
+        entry.messageId=related;
+    }
     if(related&&group?.roster?.length){
         const target=th.messages.find(m=>m.id===related&&m.sender==='user');
         if(!target)return false;
@@ -2750,7 +2758,7 @@ function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSk
     const linked = !retryCheck?.detached && (fromMainLink || storyTransferActive || currentOrigin != null || Number.isInteger(fromUserIdx));
     if (linked && !mainLinkEnabled()) return;
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, phoneClearEpoch:threadClearEpoch(store(),tid), origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -6268,13 +6276,7 @@ function bindUI() {
         }
         if (h === 'clearok') {
             closeSheet();
-            const th = thread(currentThread);
-            if (th) {
-                th.messages = [];
-                th.summary = '';
-                delete th.summaryAudience;
-                delete th.memberEvents;
-                clearPendingReply(th); delete th.seenAt; delete th.seenId;
+            if (clearThreadContents(currentThread)) {
                 delete drafts?.[currentThread];
                 closeReplyFocus({restore:false});
                 replyDrafts.delete(currentThread);
@@ -7481,7 +7483,10 @@ function latestGroupHistory(tid,th,history){
     return [...rest,{at,status:'silent',messageId:target.id,members}];
 }
 function currentReplyReasonHistory(tid,st=store()){
-    const th=st?.threads?.[tid],history=(Array.isArray(th?.replyReasonHistory)?th.replyReasonHistory:[]).filter(e=>e&&isNonReplyReason(e.status)&&(e.status!=='deferred'||(th?.messages?.at(-1)?.sender==='user'&&e.messageId===th.messages.at(-1).id)));
+    const th=st?.threads?.[tid];
+    if(!th?.messages?.length)return [];
+    const userIds=new Set(th.messages.filter(m=>m.sender==='user').map(m=>m.id));
+    const history=(Array.isArray(th.replyReasonHistory)?th.replyReasonHistory:[]).filter(e=>e&&isNonReplyReason(e.status)&&(!e.messageId||userIds.has(e.messageId))&&(e.status!=='deferred'||(th.messages.at(-1)?.sender==='user'&&e.messageId===th.messages.at(-1).id)));
     const last=th?.messages?.at(-1);
     if(last?.sender!=='user'){
         return th&&contactById(tid)?.type==='group'?latestGroupHistory(tid,th,history):history;
@@ -7603,6 +7608,28 @@ function closeSheet() {
     if (!$s?.length) return;
     $s.removeClass('show');
     setTimeout(() => $s.remove(), 220);
+}
+
+function clearThreadContents(tid){
+    const st=store(),th=st?.threads?.[tid];
+    if(!st||!tid)return false;
+    let epochs=threadClearEpochs.get(st);
+    if(!epochs){epochs=new Map();threadClearEpochs.set(st,epochs);}
+    epochs.set(tid,threadClearEpoch(st,tid)+1);
+    clearTimeout(replyTimers[tid]);delete replyTimers[tid];
+    summaryPending.delete(tid);
+    // Replace the thread reference so pending translations, summaries and reservations
+    // written for the old messages cannot restore deleted content.
+    const cleared={...th,messages:[],summary:''};
+    delete cleared.summaryAudience;
+    delete cleared.memberEvents;
+    delete cleared.replyReasonHistory;
+    clearPendingReply(cleared);delete cleared.seenAt;delete cleared.seenId;
+    st.threads[tid]=cleared;
+    if(typingThread===tid)setTyping(tid,false);
+    if(replyReasonTapTid===tid)resetReplyReasonTaps();
+    refreshReplyReasons(tid);
+    return true;
 }
 
 function deleteMessage(id, confirmed = false) {
