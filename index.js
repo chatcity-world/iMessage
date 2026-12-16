@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.85';
+const ISM_VERSION = '3.34.86';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -3389,6 +3389,164 @@ function backtickLines(text) {
     return [...String(text || '').matchAll(/`([^`\n]{1,400})`/g)].map(m => m[1].trim()).filter(Boolean);
 }
 
+/** An already-written phone bubble is data, not a request to generate another reply.
+ * Read standalone inline-code bubbles (including long messages), not code fences or spoken dialogue.
+ */
+function explicitStoryBubbles(text) {
+    const bursts=[];
+    let current=null,offset=0,fenced=false;
+    for(const raw of String(text||'').split('\n')){
+        const start=offset;offset+=raw.length+1;
+        let line=raw.trim().replace(/^>\s*/,'').replace(/^\*\*([\s\S]+)\*\*$/,'$1').trim();
+        if(/^\x60{3,}|^~{3,}/.test(line)){fenced=!fenced;current=null;continue;}
+        if(fenced)continue;
+        if(!line)continue;
+        const m=line.match(/^(\x60{1,2})([^\x60]+)\1\s*(?:\(([^()\n]+)\))?$/)
+            ||line.match(/^(<code(?:\s[^>]*)?>)([\s\S]+?)<\/code>\s*(?:\(([^()\n]+)\))?$/i);
+        const rawPhoto=/^\[(?:photo\s+attached|picture\s+attached|image\s+attached|pic|사진\s*첨부|이미지\s*첨부)\s*[:：][\s\S]+\]$/i.test(line);
+        const multi=[...line.matchAll(/(\x60{1,2})([^\x60]+)\1/g)];
+        const allCode=multi.length>1&&!line.replace(/(\x60{1,2})([^\x60]+)\1/g,'').trim();
+        const chunks=m?[{body:m[2],tr:m[3]}]:rawPhoto?[{body:line}]:allCode?multi.map(x=>({body:x[2]})):[];
+        if(!chunks.length){current=null;continue;}
+        if(!current){current={start,end:offset,rows:[]};bursts.push(current);}
+        current.end=offset;
+        for(const chunk of chunks){
+            const body=chunk.body.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'").replace(/&amp;/g,'&').trim();
+            if(!body)continue;
+            const photo=body.match(/^\[(?:photo\s+attached|picture\s+attached|image\s+attached|pic|사진\s*첨부|이미지\s*첨부)\s*[:：]\s*([\s\S]+?)\]$/i);
+            current.rows.push(photo?{pic:photo[1].trim()}:{text:body,tr:chunk.tr&&HANGUL.test(chunk.tr)?chunk.tr.trim():''});
+        }
+    }
+    return bursts;
+}
+function mainReplyAuthor(msg) {
+    const name=String(msg?.name||'').trim().toLowerCase();
+    const chars=charContacts().filter(p=>!isMultiCard(p));
+    const exact=chars.filter(p=>[p.name,p.origName].some(n=>String(n||'').trim().toLowerCase()===name));
+    return exact.length===1?exact[0]:(!name&&chars.length===1?chars[0]:null);
+}
+/** Trust the already-saved outgoing story message as destination evidence, never a name
+ * mentioned in the contents of a reply/photo or a nearby spoken conversation. */
+function previousStoryTextDestination(st,chat,idx) {
+    const prev=chat[idx-1];
+    if(!prev?.is_user)return [];
+    const key=String(prev.send_date||prev.gen_started||hash(String(prev.mes||'')));
+    return Object.entries(st.threads||{}).filter(([id,th])=>contactById(id)&&(th.messages||[]).some(m=>
+        m.sender==='user'&&(m.origin===idx-1||String(m.originKey||'')===key))).map(([id])=>id);
+}
+function storyOtherTextRecipient(prose,people,author) {
+    for(const person of people){
+        if(person.id===author.id)continue;
+        const names=[person.name,...aliasesOf(person.name)].filter(n=>n&&n.length>=2);
+        for(const name of names){
+            const word=reEsc(name);
+            const english=new RegExp('\\b(?:texted|messaged|replied\\s+to|sent\\s+(?:a\\s+)?(?:text|message|photo|picture)\\s+to)\\s+'+word+'(?=$|[^\\p{L}\\p{N}])','iu');
+            if(english.test(prose)||new RegExp('\\bsent\\s+'+word+'\\s+(?:a\\s+)?(?:text|message|photo|picture)\\b','iu').test(prose))return true;
+            if(HANGUL.test(name)&&new RegExp(word+'(?:에게|한테|께)[^.!?\n]{0,30}(?:문자|메시지|메세지|답장|사진)','u').test(prose))return true;
+        }
+    }
+    return false;
+}
+function resolveExplicitPrivateReply(text,msg,idx,st,chat) {
+    if(msg.is_user)return null;
+    const author=mainReplyAuthor(msg);
+    if(!author)return null;
+    const bursts=explicitStoryBubbles(text);
+    // A mixed explicit scene stays on the scene-routing path; never copy other speakers to the main DM.
+    if(bursts.length!==1||!bursts[0].rows.length)return null;
+    const burst=bursts[0],rows=burst.rows;
+    if(rows.some(r=>r.text&&(/^(?:\[?OOC\b|[<>]|\x60)/i.test(r.text)||groupThreads().some(g=>groupDestNorm(r.text)===groupDestNorm(g.name)))))return null;
+    // Explicitly named speakers in the payload are stronger evidence than the main chat author.
+    for(const r of rows){
+        if(!r.text)continue;
+        const prefix=r.text.match(/^([^:：\n]{1,35})[:：]\s*(.+)$/);
+        if(!prefix)continue;
+        const speaker=peopleContacts().find(p=>aliasesOf(p.name).some(a=>a.toLowerCase()===prefix[1].trim().toLowerCase()));
+        if(speaker&&speaker.id!==author.id)return null;
+        if(speaker?.id===author.id)r.text=prefix[2].trim();
+        if(aliasesOf(userName()).some(a=>a.toLowerCase()===prefix[1].trim().toLowerCase()))return null;
+    }
+    // The payload may mention Claude/Ajax or describe their appearance; it cannot determine the destination.
+    const head=String(text).slice(0,burst.start);
+    const tail=String(text).slice(burst.end);
+    const narration=head+'\n'+tail;
+    const prose=storyRoutingText(narration,groupThreads(),peopleContacts(),userName());
+    if(prose.split('\n').some(l=>storyRoutingLine(l,groupThreads(),peopleContacts(),userName()).kind==='group'))return null;
+    const near=head.split(/(?:^|\n)\s*[△▲◆◇][^\n]*\n/).at(-1).slice(-600);
+    const incoming=textingCue(near,false);
+    const namedSender=incomingSender(near,incoming.senderPos);
+    if(Number.isInteger(incoming.senderPos)&&namedSender?.id!==author.id)return null;
+    if(storyOtherTextRecipient(near,peopleContacts(),author))return null;
+    // An explicit other sender ("Claude texted ...") must not be overwritten by main-author fallback.
+    const otherSender=[...peopleContacts().filter(p=>p.id!==author.id),{id:'user',name:userName()}].some(p=>aliasesOf(p.name).some(a=>a&&new RegExp('(?:^|[^\\p{L}\\p{N}])'+reEsc(a)+'\\s+(?:texted|messaged|sent\\s+(?:a\\s+)?(?:text|message|photo)|replied\\s+via\\s+text)\\b','iu').test(near)));
+    if(otherSender)return null;
+    const previous=previousStoryTextDestination(st,chat,idx);
+    if(previous.length&&(previous.length!==1||previous[0]!==author.id))return null;
+    const previousText=String(chat[idx-1]?.mes||'');
+    const previousProse=storyRoutingText(previousText,groupThreads(),peopleContacts(),userName());
+    const previousUser=chat[idx-1]?.is_user&&backtickLines(previousText).length>0&&
+        !previousProse.split('\n').some(l=>storyRoutingLine(l,groupThreads(),peopleContacts(),userName()).kind==='group')&&
+        !storyOtherTextRecipient(previousProse,peopleContacts(),author);
+    const phoneCue=/\b(?:ding(?:ed)?|ping(?:ed)?|buzz(?:ed)?|phone|imessage|notification|text(?: message)?|reply|message)\b|딩[!！]|진동|휴대폰|핸드폰|스마트폰|문자|메시지|메세지|답장|알림/i.test(near+'\n'+tail.slice(0,230));
+    // Only a proven previous DM, or a preceding main-user text with a phone cue in a single-character RP,
+    // or a named incoming message qualifies. Otherwise let the existing conservative router decide.
+    if(previous[0]!==author.id&&namedSender?.id!==author.id&&!(previousUser&&charContacts().length===1&&phoneCue))return null;
+    if(!phoneCue&&!rows.some(r=>r.pic)&&rows.length<2)return null;
+    return {tid:author.id,rows};
+}
+function explicitPhotoPrompt(description,sender) {
+    if(/^\s*[^|]{1,120}\|/.test(description))return description;
+    const pool=[contactById(sender),...peopleContacts(),{id:'user',name:userName()}].filter(Boolean);
+    const names=[...new Set(pool.filter(p=>npcEvidencePattern(p)?.test(description)).map(p=>p.name))].slice(0,3);
+    return names.length?names.join(', ')+' | '+description:description;
+}
+async function storeExplicitPrivateReply(st,chat,msg,idx,key,route) {
+    if(store()!==st||(ctx().chat||[])[idx]!==msg)return false;
+    st.directStoryDone ||= {};
+    if(st.directStoryDone[key])return true;
+    const tid=route.tid,th=thread(tid);
+    if(!th)return false;
+    const oldKey=String(st.seenMsg[idx]||'').replace(/^\d+\|/,'');
+    // Keep the existing swipe replacement behavior; same-scene recovery only fills missing items.
+    if(oldKey&&oldKey!==key)removeOrigin(idx);
+    const existing=th.messages.filter(m=>m.sender===tid&&(m.origin===idx||String(m.originKey||'')===key));
+    const recent=th.messages.slice(-25).filter(m=>m.sender===tid&&m.origin==null&&!m.originKey);
+    const consumed=new Set(),added=[];
+    for(const [i,row] of route.rows.entries()){
+        const same=m=>row.pic?!!m.pic&&(
+            normText(String(m.pic).replace(/^\s*[^|]{1,120}\|\s*/,''))===normText(row.pic.replace(/^\s*[^|]{1,120}\|\s*/,''))
+            ||existing.includes(m)) : (normText(row.text)?(m.src===hash(normText(row.text))||normText(m.text)===normText(row.text)||normText(m.tr)===normText(row.text)):String(m.text||'').trim()===row.text);
+        const match=[...existing,...recent].find(m=>!consumed.has(m)&&same(m));
+        if(match){consumed.add(match);continue;}
+        const bubble={id:uid(),sender:tid,text:row.pic?'':row.text,time:nextStamp(tid,tid),read:isThreadVisible(tid),origin:idx,originKey:key,storyBubble:i};
+        if(row.pic)bubble.pic=explicitPhotoPrompt(row.pic,tid);
+        else{bubble.src=hash(normText(row.text));if(row.tr)bubble.tr=row.tr;}
+        recordMentions(tid,bubble);
+        th.messages.push(bubble);added.push(bubble);
+    }
+    delete th.pending;
+    st.seenMsg[idx]=key;st.byIdx[idx]=idx+':'+(msg.swipe_id??0)+':'+hash(String(msg.mes||''));
+    if(!st.seenKeys.includes(key))st.seenKeys.push(key);
+    if(st.seenKeys.length>400)st.seenKeys.splice(0,st.seenKeys.length-400);
+    st.directStoryDone[key]=true;
+    // Bound the migration marker; the regular seen ledger remains authoritative beyond this window.
+    for(const k of Object.keys(st.directStoryDone).slice(0,Math.max(0,Object.keys(st.directStoryDone).length-400)))delete st.directStoryDone[k];
+    await persist();
+    dlog('#'+idx,'exact incoming story transfer',threadName(tid),{added:added.length,matched:route.rows.length-added.length});
+    if(store()!==st)return true;
+    if(added.length){
+        rerender();renderBadge();
+        for(const bubble of added){
+            if(bubble.pic)void generatePic(tid,bubble.id);
+        }
+        notifyIncoming({tid,notify:true},added[added.length-1]);
+        summaryPending.add(tid);
+        void fillMissingTr(tid);
+        if(!ourGenerating&&!queue.length)void runSummaries();
+    }
+    return true;
+}
+
 let currentOrigin = null;
 let currentOriginKey = null;
 
@@ -3632,6 +3790,7 @@ function isGroupTitleBacktick(value,group,people,user){
 }
 
 function storySentPhoto(text) {
+    if(/\[(?:photo\s+attached|picture\s+attached|image\s+attached|사진\s*첨부|이미지\s*첨부)\s*[:：]/i.test(text))return true;
     return /\b(?:sent|sends|sending|posted|posts|posting|shared|shares|sharing|uploaded|uploads|uploading|dropped|drops|fired|fired off|fired back)\b[^.!?\n]{0,240}\b(?:photo(?:graph)?|pic(?:ture)?|snapshot|selfie|image)\b|\b(?:photo(?:graph)?|pic(?:ture)?|snapshot|selfie|image)\b[^.!?\n]{0,160}\b(?:sent|posted|shared|uploaded|dropped)\b|(?:사진|셀카|이미지)[^.!?\n]{0,80}(?:보냈|보낸|올렸|올린|공유했|첨부했)/iu.test(text);
 }
 /** 키워드 앞(가까운 곳)에 나온 이름 → 그 사람, 없으면 메시지 작성자, 없으면 메인 캐릭터 */
@@ -3745,9 +3904,6 @@ async function checkMainChat(atIndex) {
     const groupHint=groupDestinationEvidence(text,groupThreads(),peopleContacts(),userName());
     let { hit, pos, senderPos } = textingCue(text, msg.is_user);
     if(!hit&&(groupHint.explicit||GROUP_DEST_RE.test(text))&&!msg.is_user&&(storySentPhoto(text)||/\b(?:notification|texted|messaged|sent a message|posted a message)\b|알림|문자를\s*보냈|메시지를\s*보냈/i.test(text))){hit='(named group activity)';pos=0;}
-    if (!hit) { dlog(`#${idx}`, 'no texting cue'); return; }
-    dlog(`#${idx}`, msg.is_user ? 'user' : (msg.name || 'char'), 'hit:', hit);
-
     const st = store();
     if (!st) return;
     // 메시지 정체 = 그 답이 생성된 시각(send_date). 번역·요약·인라인 확장이 본문이나 스와이프 번호를
@@ -3757,6 +3913,14 @@ async function checkMainChat(atIndex) {
     st.byIdx ||= {};
     st.seenKeys ||= [];
     const norm = k => String(k || '').replace(/^\d+\|/, ''); // v3.8.8 기록(스와이프|시각) 호환
+    const alreadySeen=norm(st.seenMsg[idx])===key||st.seenKeys.some(k=>norm(k)===key);
+    // Recover only the newest scene(s) with a strong destination, not every old deliberately deleted bubble.
+    if(!msg.is_user&&(!alreadySeen||idx>=chat.length-3)){
+        const exact=resolveExplicitPrivateReply(text,msg,idx,st,chat);
+        if(exact&&await storeExplicitPrivateReply(st,chat,msg,idx,key,exact))return;
+    }
+    if (!hit) { dlog(`#${idx}`, 'no texting cue'); return; }
+    dlog(`#${idx}`, msg.is_user ? 'user' : (msg.name || 'char'), 'hit:', hit);
     // 예전 기록(본문 해시 방식)만 있으면 이미 처리한 걸로 이어받음
     if (!st.seenMsg[idx] && (st.byIdx[idx] || (msg.is_user && st.byIdx[`u${idx}`]))) st.seenMsg[idx] = key;
     if (norm(st.seenMsg[idx]) === key || st.seenKeys.some(k => norm(k) === key)) { st.seenMsg[idx] = key; dlog(`#${idx}`, 'already processed'); return; }
@@ -6914,6 +7078,7 @@ jQuery(async () => {
         setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); $('#ism_sumbox').empty(); }, 50);
         setTimeout(() => scanNpcs(), 3000); // 처음 여는 채팅이면 바로 인물 수집
         setTimeout(resumePics, 500);
+        setTimeout(scheduleDetect, 1200);
         setTimeout(initIdleClock, 6000);
     });
     ev.on(T.GENERATION_STARTED, (type, opts, dryRun) => {
@@ -6964,6 +7129,7 @@ jQuery(async () => {
     }, { passive: true });
 
     updateInjection();
+    setTimeout(scheduleDetect, 1200);
     setTimeout(initIdleClock, 6000);
     console.log('[iMessage] loaded');
 });
