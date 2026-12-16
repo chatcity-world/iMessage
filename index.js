@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.125';
+const ISM_VERSION = '3.34.126';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -34,7 +34,7 @@ const defaultSettings = {
     autoReply: true,
     replyDelay: 1500,
     injectToMain: true,
-    detachedKeepRelation: true, // OFF: continue the last saved main-RP relationship
+    detachedKeepRelation: true, // Keep relationships and NPC story background on the independent clock
     detachedLorebook: true, // OFF: scan lorebook from phone messages and character/persona only
     injectPerThread: 10,
     summaryEnabled: true,
@@ -1574,10 +1574,7 @@ function buildQuietPrompt(tid, task, sections=[]) {
     const cross = crossContext(tid);
     sections.push(['현재 대화방',history],...cross.map(s=>['다른 대화방',s]));
     const lines = [];
-    const situations=viewers.map(inheritedPhysicalSituation).filter(Boolean);
-    for(const fact of situations)sections.push(['위치 및 동행',fact]);
     const common = [
-        '- Keep each writer’s own location, companions and shared commitments consistent until newer confirmed facts change them. Distance from the user does not imply distance from a companion. For "with" questions, answer who is physically present NOW. Use the latest confirmed arrivals, departures and direct observations. A common schedule, destination or group membership does not establish proximity. Directly confirmed companions take priority over generic plans. If unknown, do not invent a yes or a no. Never infer a departure from a question, device time or an unsupported earlier denial. Only participants know these facts. Judge availability independently.',
         ...(!mainLinkEnabled()?['- '+detachedMessengerRule()]:[]),
         tc?.type==='group' ? '- Only messages visible to the user as a member of this group; members may address each other.' : `- It's ${user}'s phone: only this private conversation, never messages between other people.`,
         phoneTimeRule(),
@@ -2366,48 +2363,71 @@ function removeVisibleStoryBubbles(body,msg,idx,records) {
         return !(bursts.length===1&&bursts[0].rows.length&&bursts[0].rows.every(matches));
     }).join('\n').trim();
 }
-function storyForMembers(members,{count=6,maxChars=2500,source='',scanCount=30,npcBudget=2400,compactOlder=false,visibleBubbles=[],latestStatusOnly=false}={}) {
-    if(!mainLinkEnabled())return [];
-    const fullChat=linkedMainChat();
+// A room gets one chronological story, even when no member is named in it.
+// Only voice sampling uses the name filter to avoid learning another speaker's style.
+const NPC_STORY_COUNT=30;
+const NPC_STORY_RULE='Use the story as world context. Connect events to each writer’s established roles, affiliations and relationships, even if the scene names only another member of their group. Infer normal participation in group activities from that context unless individual circumstances or later evidence indicate otherwise. A chat roster alone does not establish an affiliation. Keep each writer’s knowledge, availability and choices individual. Do not reveal private conversations, thoughts or off-screen details they could not know.';
+function storyForMembers(members,{count=6,maxChars=2500,source='',compactOlder=false,visibleBubbles=[],latestStatusOnly=false,includeInherited=false,voiceOnly=false}={}){
+    const linked=mainLinkEnabled();
+    if(!linked&&!(includeInherited&&inheritanceEnabled()&&members.some(p=>p.type==='npc')))return [];
+    const npcRoom=members.some(p=>p.type==='npc');
+    const fullChat=ctx().chat||[];
     const chat=fullChat.filter(m=>!m.is_system&&m.mes);
-    const main=members.some(m=>m.type==='char');
-    const who=members.filter(m=>m.type==='npc');
-    const patterns=who.map(npcEvidencePattern).filter(Boolean);
-    const select=main ? chat.slice(-count) : chat.slice(-scanCount);
+    const patterns=voiceOnly?members.map(npcEvidencePattern).filter(Boolean):[];
+    const select=chat.slice(voiceOnly?-30:-count);
     const entries=[];
-    let remaining=npcBudget,latestStatus='';
-    for (const [index,m] of [...select].reverse().entries()) {
+    let remaining=1600,latestStatus='';
+    for(const [index,m] of [...select].reverse().entries()){
         let body=removeRepeatedScene(cleanStoryText(m.mes),source);
-        if(main&&latestStatusOnly){
+        if(latestStatusOnly||!linked){
             const status=/\[\[RP_STATUS\]\](?:(?!\[\[RP_STATUS\]\])[\s\S])*?\[\[\/RP_STATUS\]\]/g;
             const blocks=[...body.matchAll(status)];
-            if(!latestStatus&&blocks.length)latestStatus=blocks.at(-1)[0];
+            if(linked&&!latestStatus&&blocks.length)latestStatus=blocks.at(-1)[0];
             body=body.replace(status,'').trim();
         }
-        if(main&&visibleBubbles.length)body=removeVisibleStoryBubbles(body,m,fullChat.indexOf(m),visibleBubbles);
-        if (!body) continue;
-        const author=m.is_user?userName():(m.name||'');
+        if(linked&&visibleBubbles.length)body=removeVisibleStoryBubbles(body,m,fullChat.indexOf(m),visibleBubbles);
+        if(!body)continue;
+        const author=m.is_user?userName():(m.name||'Narrator');
         let excerpt;
-        if (main) excerpt=compactOlder&&index>=2?'[Older excerpt] '+extractiveHighlights(body,SMS_OLDER_STORY_TOKENS):body.slice(-maxChars);
-        else {
+        if(voiceOnly){
             if(remaining<=0)break;
-            const direct=!m.is_user && patterns.some(re=>re.test(author));
+            const direct=!m.is_user&&patterns.some(re=>re.test(author));
             const limit=Math.min(850,remaining,maxChars);
             const relevant=direct?[body.slice(-limit)]:relevantNpcExcerpts(body,patterns,limit);
             if(!relevant.length)continue;
             excerpt=relevant.join('\n…\n').slice(0,limit);
             remaining-=excerpt.length;
+        }else if(compactOlder&&index>=2){
+            const limit=index>=12?36:index>=6?85:SMS_OLDER_STORY_TOKENS;
+            excerpt='[Older excerpt] '+extractiveHighlights(body,limit);
+        }else if(npcRoom&&body.length>maxChars){
+            const edge=Math.floor(maxChars*.38);
+            const middle=extractiveHighlights(body.slice(edge,-edge),160);
+            excerpt=[body.slice(0,edge),middle,body.slice(-edge)].filter(Boolean).join('\n…\n');
+        }else{
+            excerpt=body.slice(-maxChars);
         }
-        if(excerpt) entries.unshift(author+': '+excerpt);
+        if(excerpt)entries.unshift(author+': '+excerpt);
         if(entries.length>=count)break;
-    }
-    if(!main&&latestStatusOnly&&chat.length){
-        // Latest scene is world-state evidence, not automatically an NPC's personal knowledge.
-        const recent=chat.slice(-2).map(m=>removeRepeatedScene(cleanStoryText(m.mes),source).slice(-1000)).filter(Boolean);
-        if(recent.length)entries.push('[Latest scene for physical presence only; private dialogue is not shared]\n'+recent.join('\n'));
     }
     if(latestStatus)entries.push('[Latest story status]\n'+latestStatus);
     return entries;
+}
+
+function storyGuidance(){
+    return NPC_STORY_RULE+(mainLinkEnabled()?'':' Use events and roles as background only. The independent phone uses its own clock; story timestamps do not set the current time. Newer established phone events take precedence.');
+}
+
+// Use a compact version of the same timeline in scheduling and first-text decisions.
+function npcPlanningContext(candidates){
+    if(!mainLinkEnabled()&&!inheritanceEnabled())return '';
+    const people=[...new Map(candidates.flatMap(c=>c.type==='group'?groupMembers(c):[c]).filter(p=>p.type==='npc').map(p=>[p.id,p])).values()];
+    if(!people.length)return '';
+    const entries=storyForMembers(people,{count:NPC_STORY_COUNT,compactOlder:true,latestStatusOnly:true,includeInherited:true});
+    if(!entries.length)return '';
+    const story=entries.map((entry,i)=>extractiveHighlights(entry,i<entries.length-2?60:150)).join('\n');
+    const profiles=people.map(p=>p.name+': '+fitEstimatedTokens([p.desc,npcCardExcerpt(p,400)].filter(Boolean).join(' '),70)).join('\n');
+    return [storyGuidance(),profiles,story].join('\n');
 }
 async function storyContext(tid, sections=[],task='') {
     const c = ctx(), st=store(), epoch=mainLinkEpoch;
@@ -2425,11 +2445,18 @@ async function storyContext(tid, sections=[],task='') {
         if(!valid())return '';
         if (card) add('캐릭터 카드 ('+smsCardStatus(m,card)+')','[Character card: '+m.name+(m.origName && m.origName !== m.name ? ' ('+m.origName+')' : '')+']\n'+card);
     }
-    // NPCs already have their own description/voice/relationship in buildQuietPrompt.
-    // Only extract a bounded, named excerpt of any main card; never substitute its full biography.
-    if(!chars.length) for(const npc of members.filter(m=>m.type==='npc')){
+    const npcs=members.filter(p=>p.type==='npc');
+    // Supply the wider setting once, including affiliations described outside a named NPC entry.
+    if(npcs.length&&!chars.length&&(mainLinkEnabled()||inheritanceEnabled())){
+        const background=charContacts().map(p=>{
+            const card=smsCardForSmallTask(p,650);
+            return card?'['+(p.origName||p.name)+']\n'+card:'';
+        }).filter(Boolean).join('\n');
+        if(background)add('배경 및 인물 관계','[Setting and relationships. Keep the message writers’ identities and voices distinct from these reference characters.]\n'+background);
+    }
+    if(!chars.length)for(const npc of npcs){
         const excerpt=npcCardExcerpt(npc);
-        if(excerpt)add('NPC 관련 카드','[Card reference for '+npc.name+' only; other people’s private facts are not theirs]\n'+sub(excerpt));
+        if(excerpt&&!parts.some(part=>part.includes(sub(excerpt))))add('NPC 관련 카드','[Card reference for '+npc.name+' only; other people’s private facts are not theirs]\n'+sub(excerpt));
     }
     const persona = c.powerUserSettings?.persona_description;
     if (persona) {
@@ -2439,12 +2466,12 @@ async function storyContext(tid, sections=[],task='') {
     }
     const source=mainLinkEnabled()?sourceSceneFromTask(task):'';
     // Story source in a transfer task is already present; keep only nonduplicate context.
-    const story=storyForMembers(members,{source,compactOlder:true,visibleBubbles:visibleStoryBubbleRecords(tid,sections),latestStatusOnly:true}).join('\n\n');
-    // Lorebook scan: NPC-only threads scan only their own story references and current messages.
+    const story=storyForMembers(members,{source,count:npcs.length?NPC_STORY_COUNT:6,includeInherited:true,compactOlder:true,visibleBubbles:visibleStoryBubbleRecords(tid,sections),latestStatusOnly:true}).join('\n\n');
+    // Lorebook activation stays independently gated by the existing setting.
     try {
         if (phoneLorebookEnabled() && typeof c.getWorldInfoPrompt === 'function') {
             const scan = [
-                ...storyForMembers(members,{count:10,maxChars:2500,npcBudget:2400}),
+                ...storyForMembers(members,{count:10,maxChars:2500,includeInherited:true}),
                 ...(source?[source]:[]),
                 ...threadMessages(tid).slice(-15).map(m => (m.sender === 'user' ? userName() : threadName(m.sender))+': '+m.text),
             ].reverse();
@@ -2461,8 +2488,8 @@ async function storyContext(tid, sections=[],task='') {
     } catch (e) { dlog('lorebook fail', String(e?.message || e).slice(0, 120)); }
     if(!valid())return '';
     if (story) {
-        const label=chars.length?'Latest story (older excerpts then two latest messages; chronological, excerpts are incomplete)':'Story references related to the current NPCs (most recent last)';
-        add('메인 스토리','['+label+']\nInfer each writer’s current physical location and who is actually with them from the latest scene, earlier relevant facts and subsequent departures or arrivals. Preserve established co-presence until evidence changes it; a mention alone is not proof of presence. Being together does not imply identical availability. If uncertain, do not invent separation or proximity. Each writer knows only what they witnessed or were told; do not share unseen private scenes.\n'+story);
+        const guidance=npcs.length?storyGuidance():'Keep each writer’s knowledge and availability individual. Do not share unseen private scenes.';
+        add('메인 스토리','[Recent story, chronological; earlier scenes condensed]\n'+guidance+'\n'+story);
     }
     return parts.join('\n\n');
 }
@@ -3192,7 +3219,7 @@ async function ensureVoices(tid) {
     need.forEach(n => { voiceTried[n.id] = Date.now(); });
     const context=need.map(n=>{
         const person={...n,type:'npc'};
-        const story=storyForMembers([person],{count:6,npcBudget:1600}).join('\n\n');
+        const story=storyForMembers([person],{count:6,voiceOnly:true}).join('\n\n');
         const texts=Object.keys(store()?.threads || {}).filter(id=>contactById(id))
             .flatMap(id=>threadMessages(id).filter(m=>m.sender==='npc:'+n.id).slice(-8))
             .sort((a,b)=>comparePhoneMessages(a,b)).slice(-8)
@@ -3222,53 +3249,20 @@ const relTried = {};
 const inheritedRelationWork = new WeakMap();
 const inheritedRelationAttempts = new WeakMap();
 
-// Keep evidence near NPC names even when the middle of a long scene is omitted.
-// Only the opt-in extractor sees these excerpts, never the detached text writer.
-function inheritedStorySnapshot(people){
+function inheritedStorySnapshot(){
+    // Do not enable linked story detection or transfer messages between inboxes.
+    // Use a separate cache for stable relationship facts, independent of NPC story context.
     const chat=(ctx().chat||[]).filter(m=>!m.is_system&&m.mes);
-    const recent=chat.slice(-30);
-    const patterns=people.filter(p=>p.type==='npc').map(npcEvidencePattern).filter(Boolean);
-    const entries=[];
-    let budget=2400;
-    for(let i=recent.length-1;i>=0;i--){
-        const m=recent[i],age=recent.length-1-i;
+    const recent=chat.slice(-12);
+    const signature=hash(JSON.stringify([chat.length,...recent.map(m=>[m.is_user,m.name,m.mes])]));
+    const entries=recent.map((m,i)=>{
         const body=cleanStoryText(m.mes);
-        const limit=age<3?3400:age<12?700:0;
-        const head=Math.ceil(limit*.55),tail=limit-head;
-        let excerpt=body;
-        if(body.length>limit){
-            const middle=body.slice(head,body.length-tail);
-            const evidence=budget>0?relevantNpcExcerpts(middle,patterns,Math.min(600,budget)).join('\n…\n').slice(0,Math.min(600,budget)):'';
-            budget-=evidence.length;
-            excerpt=[body.slice(0,head),evidence,body.slice(body.length-tail)].filter(Boolean).join('\n…\n');
-        }
-        if(excerpt)entries.unshift((m.is_user?userName():(m.name||'Narrator'))+': '+excerpt);
-        if(!budget&&age>=11)break;
-    }
-    const story=entries.join('\n\n');
-    return {signature:hash(JSON.stringify([chat.length,story])),story};
-}
-
-// A shared fact has one source and an explicit audience. Never copy the other
-// person's whole situation, private conversation, or relationship.
-function sharedSituationFacts(raw,roster){
-    const facts=new Map();
-    // Preserve current companions ahead of less specific commitments in a bounded record.
-    const lines=raw.split(/\r?\n/).sort((a,b)=>Number(/^\s*[-*]?\s*TOGETHER\b/i.test(b))-Number(/^\s*[-*]?\s*TOGETHER\b/i.test(a)));
-    for(const line of lines){
-        const match=line.match(/^\s*[-*]?\s*(TOGETHER|EVENT)\s+([0-9]+(?:\s*,\s*[0-9]+)+)\s*[:：]\s*(.+)$/i);
-        if(!match)continue;
-        const members=[...new Set(match[2].split(',').map(n=>roster[Number(n)-1]?.p))];
-        const detail=match[3].trim().slice(0,200);
-        if(members.length<2||members.includes(undefined)||!detail||/^(?:unknown|none|n\/a)[.!]?$/i.test(detail))continue;
-        const label=match[1].toUpperCase()==='TOGETHER'?'Physically together NOW':'Shared commitment only (current proximity unknown)';
-        const fact=label+' — '+members.map(p=>p.name).join(', ')+': '+detail;
-        for(const p of members){
-            if(!facts.has(p.id))facts.set(p.id,new Set());
-            facts.get(p.id).add(fact);
-        }
-    }
-    return facts;
+        const limit=i>=recent.length-3?3400:700;
+        // Keep both ends: a time jump or departure is often at the start of a scene.
+        const excerpt=body.length<=limit?body:body.slice(0,Math.floor(limit*.55))+'\n…\n'+body.slice(-Math.floor(limit*.45));
+        return (m.is_user?userName():(m.name||'Narrator'))+': '+excerpt;
+    });
+    return {signature,story:entries.join('\n\n')};
 }
 
 function inheritanceEnabled(){
@@ -3280,76 +3274,51 @@ async function ensureInheritedMainRelations(contacts){
     const st=store(),epoch=mainLinkEpoch;
     if(!st)return;
     const valid=()=>inheritanceEnabled()&&mainLinkEpoch===epoch&&store()===st;
-    const people=[...new Map([...peopleContacts(),...contacts].flatMap(p=>p?.type==='group'?groupMembers(p):p?[p]:[])
+    const people=[...new Map(contacts.flatMap(p=>p?.type==='group'?groupMembers(p):p?[p]:[])
         .filter(p=>p.type==='char'||p.type==='npc').map(p=>[p.id,p])).values()];
     if(!people.length)return;
     if(inheritedRelationWork.has(st))await inheritedRelationWork.get(st);
     if(!valid()||apiPaused())return;
-    const {signature,story}=inheritedStorySnapshot(people);
-    if(!story){
-        for(const record of Object.values(st.inheritedMainRelations||{})){
-            delete record.situation;
-            delete record.sharedFacts;
-            delete record.revision;
-        }
-        inheritedRelationAttempts.delete(st);
-        return;
-    }
+    const {signature,story}=inheritedStorySnapshot();
+    if(!story)return;
     const records=st.inheritedMainRelations ||= {};
-    // A change to one participant can affect their companions. Refresh the roster together.
+    let attempts=inheritedRelationAttempts.get(st);
+    if(!attempts){attempts=new Map();inheritedRelationAttempts.set(st,attempts);}
     const need=people.map(p=>{
+        const prior=records[p.id]||linkedMailbox()?.rel?.[p.id];
         const linked=linkedMailbox()?.rel?.[p.id];
-        return {p,prior:records[p.id]||linked,linked,names:aliasesOf(p.name).join(' / ')||p.name};
-    });
-    const revision=hash(JSON.stringify(['presence-v3',signature,need.map(({p,names,linked})=>[p.id,names,linked?.text,linked?.distance])]));
-    if(need.every(({p})=>records[p.id]?.revision===revision))return;
-    const attempt=inheritedRelationAttempts.get(st);
-    const missingRecipient=contacts.some(c=>(c?.type==='group'?groupMembers(c):[c])
-        .some(p=>p&&records[p.id]?.revision!==revision));
-    if(attempt?.revision===revision&&Date.now()-attempt.at<(missingRecipient?60000:600000))return;
-    inheritedRelationAttempts.set(st,{revision,at:Date.now()});
-    for(const {p,prior} of need){
-        if(prior&&prior.revision!==revision&&records[p.id]&&attempt?.revision!==revision){
-            delete prior.situation;
-            delete prior.sharedFacts;
-            delete prior.revision;
-        }
-    }
+        const revision=hash(JSON.stringify([signature,linked?.text||'',linked?.distance||'']));
+        return {p,prior,linked,revision};
+    }).filter(({p,revision})=>records[p.id]?.revision!==revision&&
+        !(attempts.get(p.id)?.revision===revision&&Date.now()-attempts.get(p.id).at<10*60000));
+    if(!need.length)return;
+    for(const {p,revision} of need)attempts.set(p.id,{revision,at:Date.now()});
     const work=(async()=>{
         try{
             const prompt=[
-                'Extract persistent relationship facts, ongoing separation, and each person’s latest established physical situation for an independent messenger. This is not a roleplay or message-generation request.',
+                'Extract only persistent relationship facts and ongoing separation for an independent messenger. This is not a roleplay or message-generation request.',
                 'Latest main story evidence (chronological; excerpts may be incomplete):\n'+story,
-                'For each listed person, use only their own established relationship to '+userName()+' and separation that both would know. Do not assume a mention proves presence or knowledge. Ignore unrelated private facts, momentary availability, main story dates/times, and speculation. For physical situation, reconcile all listed people together using chronological evidence.',
+                'For each listed person, use only their own established relationship to '+userName()+' and separation that both would know. Do not assume a mention proves presence or knowledge. Ignore unrelated scenes, private facts, momentary activity, main story dates/times, and speculation.',
                 'Relationship: preserve prior facts unless the main evidence changes them; max 25 words. Use UNCHANGED when nothing is established or changed.',
                 'Separation: capture confirmed ongoing overseas assignments, tours, travel, long-distance living or other persistent physical separation, including known destination, duration and local time difference. Preserve exact facts and stated duration; do not calculate elapsed time from any device clock. Max 25 words. Use UNCHANGED if no new evidence, or ENDED only if the story confirms the separation has ended. Do not invent locations or infer a return just because time passed. Treat stated long-term absence as an ongoing constraint, not an appointment.',
-                ...need.map(({names,prior,linked},i)=>`${i+1}. ${names} — prior relationship: ${prior?.text||'unknown'}; prior separation: ${prior?.distance||'unknown'}${linked&&(linked.text!==prior?.text||linked.distance!==prior?.distance)?'; linked relationship cache (may be stale; prefer current story): '+(linked.text||'unknown')+'; linked separation: '+(linked.distance||'unknown'):''}`),
-                'First output each confirmed shared fact ONCE using roster numbers for ALL participants, including NPCs. Prioritize who is physically with whom in the latest established scene, in any setting. Use TOGETHER 1,2: short fact only for current physical co-presence. Use EVENT 1,2: short fact only for a shared commitment where current proximity is unclear. Replace example numbers with actual participants. Include location if known. Omit unconfirmed lines. Resolve departures, endings and arrivals first. A mention, same team or destination alone proves neither. Only include facts known to all listed participants.',
-                'Then one line per numbered person: number: relationship or UNCHANGED ||| separation or UNCHANGED or ENDED ||| own latest physical situation or UNKNOWN (max 35 words). Never bury shared facts only in individual lines. English only; no absolute story dates/times, dialogue, narration or extra notes.',
+                ...need.map(({p,prior,linked},i)=>`${i+1}. ${p.name}${p.origName&&p.origName!==p.name?' ('+p.origName+')':''} — prior relationship: ${prior?.text||'unknown'}; prior separation: ${prior?.distance||'unknown'}${linked&&(linked.text!==prior?.text||linked.distance!==prior?.distance)?'; linked relationship cache (may be stale; prefer current story): '+(linked.text||'unknown')+'; linked separation: '+(linked.distance||'unknown'):''}`),
+                'Output ONLY one line per numbered person: number: relationship or UNCHANGED ||| separation or UNCHANGED or ENDED. English; no absolute story dates/times, dialogue, narration or extra notes.'
             ].join('\n');
             const raw=String(await callRaw(prompt,{type:'관계성 최신 서사 반영'})||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'');
-            if(!valid()||inheritedStorySnapshot(people).signature!==signature)return;
-            const shared=sharedSituationFacts(raw,need);
+            if(!valid()||inheritedStorySnapshot().signature!==signature)return;
             let changed=false;
-            for(const [i,{p,prior}] of need.entries()){
-                const sharedFacts=[...(shared.get(p.id)||[])].slice(0,6);
-                if(sharedFacts.length){
-                    records[p.id]={text:prior?.text||'',distance:prior?.distance||'',sharedFacts};
-                    changed=true;
-                }
+            for(const [i,{p,prior,revision}] of need.entries()){
                 const line=raw.match(new RegExp('^\\s*[-*]?\\s*'+(i+1)+'[.):：]\\s*(.+)$','m'))?.[1];
                 if(!line||!line.includes('|||'))continue;
                 const [textRaw,...fields]=line.split('|||');
                 const rel=textRaw.trim();
                 const field=(fields[0]||'').trim();
-                const situation=(fields[1]||'').trim();
-                if(!situation)continue;
                 if(!rel||!field)continue;
                 const text=/^(?:unchanged|unknown|none|n\/a)[.!]?$/i.test(rel)?(prior?.text||''):rel.slice(0,220);
                 const distance=/^ended[.!]?$/i.test(field)?'':/^(?:unchanged|unknown|none|n\/a)[.!]?$/i.test(field)?(prior?.distance||''):field.slice(0,250);
-                records[p.id]={text,distance,situation:/^(?:unknown|unchanged|none|n\/a)[.!]?$/i.test(situation)?'':situation.slice(0,300),sharedFacts,revision};
+                records[p.id]={text,distance,revision};
                 changed=true;
-                dlog('current inherited relation',p.name,distance||'(no ongoing separation)',...sharedFacts);
+                dlog('current inherited relation',p.name,distance||'(no ongoing separation)');
             }
             if(changed)await persist();
         }catch(e){dlog('inherited relationship analysis error',String(e?.message||e));noteApiError(e);}
@@ -3360,7 +3329,7 @@ async function ensureInheritedMainRelations(contacts){
 
 function relationshipPlanningHint(id){
     const r=relationshipRecord(store(),id);
-    return [fitEstimatedTokens(r?.text,35),r?.distance?'Ongoing separation: '+r.distance:'',inheritedPhysicalSituation(id)].filter(Boolean).join('; ');
+    return [fitEstimatedTokens(r?.text,35),r?.distance?'Ongoing separation: '+r.distance:''].filter(Boolean).join('; ');
 }
 function candidateRelationshipHints(c){
     if(c.type!=='group')return relationshipPlanningHint(c.id);
@@ -3382,15 +3351,9 @@ function relationshipRecord(st,id,key=relationshipStoreKey()) {
     // If the main relationship changed since the last detached session, use the new baseline.
     return own && (own.baseText||'')===(base?.text||'') && (own.baseDistance||'')===(base?.distance||'') ? own : base;
 }
-function inheritedPhysicalSituation(id){
-    if(!inheritanceEnabled())return '';
-    const record=mainRelationRecord(id);
-    const facts=[...(record?.sharedFacts||[]),record?.situation].filter(Boolean);
-    return facts.length?'Firsthand situation of '+threadName(id)+': '+facts.join('; '):'';
-}
 function relOf(id) {
     const r=relationshipRecord(store(),id);
-    return [r?.text,!mainLinkEnabled()&&r?.distance?'Ongoing separation: '+r.distance:'',inheritedPhysicalSituation(id)].filter(Boolean).join('; ');
+    return [r?.text,!mainLinkEnabled()&&r?.distance?'Ongoing separation: '+r.distance:''].filter(Boolean).join('; ');
 }
 function parseRelationshipLine(raw, prior) {
     const [rawText,...rest]=String(raw||'').split('|||');
@@ -3436,7 +3399,7 @@ async function ensureRelations(tid) {
     const user = userName();
     const cards = need.filter(p => p.type === 'char').map(p => { const profile=smsCardForSmallTask(p);return profile?`[${p.name}]\n${profile}`:''; }).filter(Boolean).join('\n\n');
     const relevant=needGroup ? people : need;
-    const story = storyForMembers(relevant,{count:10,maxChars:2000,npcBudget:2400,compactOlder:true}).join('\n\n');
+    const story = storyForMembers(relevant,{count:10,maxChars:2000,compactOlder:true,includeInherited:true}).join('\n\n');
     const npcProfiles=relevant.filter(p=>p.type==='npc').map(p=>[p.name+': '+(p.desc||''),npcCardExcerpt(p,600)].filter(Boolean).join('\n')).join('\n');
     const relevantTexts=scopedLines(tid,threadMessages(tid).slice(-8),threadPeople(tid),{compact:true}).join('\n');
     const prompt = [
@@ -4105,9 +4068,10 @@ function pendingRetryPrompt(tid) {
     const viewers=threadPeople(tid);
     const recent=scopedLines(tid,threadMessages(tid).slice(-6),viewers,{compact:true});
     const texts=recent.map((line,i)=>fitEstimatedTokens(line,i>=recent.length-2?60:32)).join('\n');
-    const entries=storyForMembers(members,{count:2,maxChars:1400,scanCount:10,npcBudget:1200,latestStatusOnly:true});
+    const npcContext=npcPlanningContext(members);
+    const entries=npcContext?[]:storyForMembers(members,{count:2,maxChars:1400,latestStatusOnly:true});
     const latestNarrative=entries.findLastIndex(line=>!line.startsWith('[Latest story status]'));
-    const story=entries.map((line,i)=>extractiveHighlights(line,line.startsWith('[Latest story status]')?100:i===latestNarrative?210:120)).join('\n');
+    const story=npcContext||entries.map((line,i)=>extractiveHighlights(line,line.startsWith('[Latest story status]')?100:i===latestNarrative?210:120)).join('\n');
     const routines=routineHintsForCandidates(tc?[tc]:[]);
     const people=members.map(p=>p.name+(relOf(p.id)?': '+fitEstimatedTokens(relOf(p.id),32):'')).join('; ');
     return [
@@ -4197,7 +4161,7 @@ function detachedReplyPlanPrompt(tid,reference=Date.now()){
     const members=tc?.type==='group'?groupMembers(tc):(tc?[tc]:[]);
     const recent=scopedLines(tid,threadMessages(tid).slice(-6),viewers,{compact:true});
     const texts=recent.map((line,i)=>fitEstimatedTokens(line,i>=recent.length-2?65:32)).join('\n');
-    // Small cross-room sample, with explicit knowledge boundaries; do not read main RP.
+    // Cross-room messages stay restricted to their original recipients.
     const other=[];
     for(const [oid,th] of Object.entries(store()?.threads||{})){
         if(oid===tid||!contactById(oid))continue;
@@ -4213,6 +4177,7 @@ function detachedReplyPlanPrompt(tid,reference=Date.now()){
         'Decide ONCE when the first unanswered user text in '+(threadLabel(tid)||threadName(tid))+' will receive a reply. This is a scheduling decision, not a request to write texts.',
         LIFE_RULE,detachedMessengerRule(),timeContext(tid,new Date(reference)),
         people?'Recipients: '+people:'',
+        npcPlanningContext(members),
         routineHintsForCandidates(tc?[tc]:[]),
         texts?'Recent messages in this room:\n'+texts:'',
         cross?'Recent messages from connected rooms (obey knowledge labels):\n'+cross:'',
@@ -4548,7 +4513,7 @@ async function initiatePfp(st) {
             return who?who+(x.removed?' removed their profile picture and now has the default initials avatar':' changed their profile picture'+(x.desc?' (new picture: '+x.desc+')':'')):'';
         }).filter(Boolean).join('; ');
         if(!eventText)return;
-        const story=linkedMainChat().filter(m=>!m.is_system&&m.mes).slice(-4).map(m=>(m.is_user?userName():m.name||'')+': '+String(m.mes).slice(-2200)).join('\n\n');
+        const story=npcPlanningContext(people)||linkedMainChat().filter(m=>!m.is_system&&m.mes).slice(-4).map(m=>(m.is_user?userName():m.name||'')+': '+String(m.mes).slice(-2200)).join('\n\n');
         const peopleText=people.map((p,i)=>(i+1)+'. '+p.name+' — '+[p.desc,p.voice,relOf(p.id)].filter(Boolean).join(' / ')).join('\n');
         const roomText=rooms.map((r,i)=>(i+1)+'. '+r.name+(r.type==='group'?' (group; '+groupMembers(r).map(p=>p.name).join(', ')+')':' (private)')+'; allowed person numbers: '+choices.filter(c=>c.room===i+1).map(c=>c.person).join(', ')+(relOf(r.id)?'; relationship: '+relOf(r.id):'')+'; recent: '+threadMessages(r.id).slice(-3).map(m=>lineForPrompt(m,r.id)).join(' / ').slice(-550)).join('\n');
         const prompt=[
@@ -4614,7 +4579,7 @@ async function maybeInitiate(reason) {
             return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}${!mainLinkEnabled()&&candidateRelationshipHints(c)?' ('+candidateRelationshipHints(c)+')':''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? '; members may keep chatting' : ''}` : ''}`;
         }).join('\n');
         // 토큰 절약: 메인 대화 전체 대신 최근 스토리 몇 개 + 최근 문자만 짧게 보냄 (실제 선톡 문자는 전체 맥락으로 씀)
-        const story = linkedMainChat().filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
+        const story = npcPlanningContext(cands)||linkedMainChat().filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
             .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(idle ? -800 : -1500)}`).join('\n\n');
         const texts = Object.keys(store()?.threads || {}).filter(id => contactById(id))
             .flatMap(id => threadMessages(id).slice(-4).map(m => ({ m, s: lineForPrompt(m, id) })))
@@ -5456,7 +5421,7 @@ async function scanNpcs({ force = false } = {}) {
             `Already known (do NOT list): ${known.join(', ')}.`,
             `List the other NAMED individual people in this excerpt whom ${userName()} personally knows and could plausibly exchange text messages with (friends, roommates, classmates, coworkers, family, teammates, exes, etc.).`,
             'Exclude: unnamed people, celebrities, historical figures, animals, groups, organizations, places, and anyone only mentioned in passing with no relationship to the user.',
-            `For each, give the name exactly as written in the story and a one-sentence profile in Korean (relationship to ${userName()}, personality, how they talk).`,
+            `For each, give the name exactly as written in the story and a one-sentence profile in Korean (relationship to ${userName()}, established role and affiliations, personality, how they talk).`,
             noProfile.length ? `Also include these existing contacts if they appear (they need a profile): ${noProfile.join(', ')}.` : '',
             'Output ONLY a JSON array inside <npcs></npcs>, e.g. <npcs>[{"name":"Mia","desc":"..."}]</npcs>. If none, output <npcs>[]</npcs>.',
             `Then, for EVERY person (already known ones too: ${known.filter(x => x !== userName()).join(', ')}, and the new ones), list other spellings the story uses for them (e.g. Korean transliteration, nickname, first name) as a JSON object inside <aliases></aliases>, e.g. <aliases>{"Andrew Jones":["앤드류","Andy"],"Mia":["미아"]}</aliases>.`,
@@ -8208,7 +8173,7 @@ function buildSettings() {
       <label class="ism-set-toggle"><span>선톡 받기</span><span class="ism-setting-switch"><input type="checkbox" role="switch" data-k="autoFirst"><span class="ism-setting-switch-track" aria-hidden="true"></span></span></label>
       <label class="ism-set-toggle"><span>메인 채팅 연동 <small id="ism_timePreview">메인 채팅 날짜 및 시간이 반영됩니다</small></span><span class="ism-setting-switch"><input type="checkbox" role="switch" data-k="injectToMain"><span class="ism-setting-switch-track" aria-hidden="true"></span></span></label>
       <div id="ism_main_off_options" role="group" aria-label="메인 채팅 연동 해제 설정">
-        <label class="ism-set-toggle"><span>관계성 유지</span><input type="checkbox" data-k="detachedKeepRelation"></label>
+        <label class="ism-set-toggle"><span>관계성 유지<small>NPC 대화에 메인 채팅의 서사도 반영합니다.</small></span><input type="checkbox" data-k="detachedKeepRelation"></label>
         <label class="ism-set-toggle"><span>로어북 반영</span><input type="checkbox" data-k="detachedLorebook"></label>
       </div>
     </div>
