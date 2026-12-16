@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.122';
+const ISM_VERSION = '3.34.123';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -3228,7 +3228,7 @@ async function ensureInheritedMainRelations(contacts){
     const work=(async()=>{
         try{
             const prompt=[
-                'Extract persistent relationship facts, ongoing separation, and each person's latest established physical situation for an independent messenger. This is not a roleplay or message-generation request.',
+                'Extract persistent relationship facts, ongoing separation, and each person’s latest established physical situation for an independent messenger. This is not a roleplay or message-generation request.',
                 'Latest main story evidence (chronological; excerpts may be incomplete):\n'+story,
                 'For each listed person, use only their own established relationship to '+userName()+' and separation that both would know. Do not assume a mention proves presence or knowledge. Ignore unrelated private facts, momentary availability, main story dates/times, and speculation. For physical situation, reconcile all listed people together using chronological evidence.',
                 'Relationship: preserve prior facts unless the main evidence changes them; max 25 words. Use UNCHANGED when nothing is established or changed.',
