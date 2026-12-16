@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.84';
+const ISM_VERSION = '3.34.85';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -442,8 +442,8 @@ async function ensureGroupPhotoDescription(tid, inQueue = false) {
 function groupProfileRule(tid) {
     const g = groupRecord(tid);
     if (!g) return '';
-    const photos = groupPhotoOptions(tid).map(m => m.id + ': ' + String(m.cap || m.pic || 'previously shared photo').replace(/^\s*[^|]{1,120}\|\s*/, '').slice(0,160) + ' (known only to ' + audienceNames(messageAudience(tid,m)) + ')').join('; ');
-    return '- Current group name: ' + g.name + '; current group photo: ' + groupPhotoLabel(g.photo) + '. Any current member may occasionally change the name or photo if it naturally fits their personality and the chat. Use an exact member name on a separate line inside <sms>: Name: [GROUP_NAME: new name] or Name: [GROUP_PHOTO: EMOJI | emoji], [GROUP_PHOTO: MONOGRAM | initials], [GROUP_PHOTO: DEFAULT]' + (photos ? ', or [GROUP_PHOTO: SHARED | exact photo ID] (only a photo that member actually received). Recent photo IDs: ' + photos : '') + '. Keep the current group name and photo by default. Change them only for a concrete, naturally motivated reason in context, not on a routine reply or schedule. The shared appearance rules below also apply to group name/photo changes.';
+    const photos = groupPhotoOptions(tid).length;
+    return '- Current group name: ' + g.name + '; current group photo: ' + groupPhotoLabel(g.photo) + '. Any current member may occasionally change the name or photo if it naturally fits their personality and the chat. Use an exact member name on a separate line inside <sms>: Name: [GROUP_NAME: new name] or Name: [GROUP_PHOTO: EMOJI | emoji], [GROUP_PHOTO: MONOGRAM | initials], [GROUP_PHOTO: DEFAULT]' + (photos ? ', or [GROUP_PHOTO: SHARED | exact photo ID] (use the shared photo IDs listed below; only photos that the member received)' : '') + '. Shared appearance rules below also govern group name/photo.';
 }
 
 function membershipNotices(tid, viewers, narrator = false) {
@@ -760,7 +760,7 @@ function quoteForPrompt(q) {
     return 'message '+q.id+' by '+name+': '+JSON.stringify(String(q.text||'')+photo)+(q.tr?' (translation: '+JSON.stringify(q.tr)+')':'');
 }
 function replyRule(tid) {
-    return '- INLINE REPLIES: [ID: ...] or [message ID: ...] identifies a real message. Read quote and reply together; reply recipients see the quote, not necessarily its original conversation. To answer a specific earlier bubble naturally, write '+(contactById(tid)?.type==='group'?'Name: ':'')+'[REPLY: exact message ID] reply text'+(settings().outputLang==='en'?' ||| Korean translation':'')+'. Use only real IDs the sender received. Do not quote every message or repeat replies. For ongoing inline threads, use the root ID and answer the latest reply.';
+    return '- INLINE REPLIES: [ID: ...] or [message ID: ...] identifies a real message. Read quote and reply together; reply recipients see the quote, not necessarily its original conversation. To answer a specific earlier bubble naturally, write '+(contactById(tid)?.type==='group'?'Name: ':'')+'[REPLY: exact message ID] reply text'+(settings().outputLang==='en'?' ||| Korean translation':'')+'. Use only IDs from this chat that the sender received. Do not quote every message or repeat replies. For ongoing inline threads, use the root ID and answer the latest reply.';
 }
 function quoteBody(q) {
     if(!q)return '삭제된 메시지';
@@ -965,7 +965,7 @@ function wallpaperRule(tid){
     const th=store()?.threads?.[tid],group=contactById(tid)?.type==='group';
     const photos=groupPhotoOptions(tid).map(m=>m.id+' '+String(m.cap||m.pic||'shared photo').slice(0,160)+' (known only to '+audienceNames(messageAudience(tid,m))+')').join('; ');
     const history=group?'':membershipNotices(tid,threadPeople(tid)).filter(x=>x.includes('conversation background')).join(' ');
-    return '- Current shared conversation background: '+wallpaperLabel(th?.wallpaper)+'. '+history+' Current participants may change it using a separate line '+(group?'Name: ':'')+'[WALLPAPER: PRESET | '+Object.keys(WALLPAPERS).join('/')+'], [WALLPAPER: DEFAULT]'+(photos?', or [WALLPAPER: SHARED | exact photo ID] (only photos the actor saw). Available: '+photos:'')+'. Shared appearance rules (wallpaper, group name/photo): keep current settings by default; change only for a concrete, natural reason, never routinely or periodically. Reuse an exact photo ID already posted here and received by the actor. Never generate, request, fabricate, upload or fetch images for these settings, even indirectly via PIC; independently natural photo messages are allowed. Do not force or repeat changes. Members may react to a new change or ignore it; past changes are background facts, not new events. Mention them again only if naturally relevant.';
+    return '- Current shared conversation background: '+wallpaperLabel(th?.wallpaper)+'. '+history+' Current participants may change it using a separate line '+(group?'Name: ':'')+'[WALLPAPER: PRESET | '+Object.keys(WALLPAPERS).join('/')+'], [WALLPAPER: DEFAULT]'+(photos?', or [WALLPAPER: SHARED | exact photo ID] (only photos the actor saw). Available: '+photos:'')+'. Shared appearance (wallpaper, group name/photo): keep current settings unless a concrete natural reason to change, never routinely. Only reuse exact photo IDs received here; no generating/requesting/fetching/uploading images for appearance, even via PIC. Normal photo messages remain allowed. Do not force/repeat changes; past changes are facts, not new events.';
 }
 function parseWallpaperAction(line,members,group,leaving){
     const m=String(line).match(/^(?:([^:：\n]{1,40})\s*[:：]\s*)?\[WALLPAPER\s*[:：]\s*([^\]\n]{1,150})\]\s*$/i);
@@ -1204,21 +1204,19 @@ const queue = [];
 function langRules(group) {
     if (settings().outputLang === 'en') {
         return [
-            `- If any of ${userName()}'s texts show up in Korean, read them as if they were normal English texts — understand them and reply naturally; never mention language or translation.`,
-            `- Language: casual English texting. After each message, on the SAME line: " ||| " + a FAITHFUL Korean translation (same meaning and length, nothing added, emoji kept exactly in place, natural Korean texting, 반말/존댓말은 관계대로). When translating into Korean, use vocabulary, speech patterns, and tone consistent with each character's personality, relationship with the recipient, and current emotions. Preserve the original meaning. NEVER use the word 년 (이년, 미친년, 년아 etc.) in Korean — always replace it with something else like 야, 미친, 얘, 이 자식, 이 미친 것. Line format: ${group ? '<Name>: ' : ''}<English> ||| <한국어>`,
+            `- Casual English texts. Understand any Korean user text naturally; never mention translation. SAME-line format: ${group ? '<Name>: ' : ''}<English> ||| <faithful natural Korean>. Keep meaning, length and emoji positions; Korean register and wording reflect personality, relationship and emotion (반말/존댓말). Never use 년 (이년, 미친년, 년아 etc.); use a natural alternative such as 야, 미친, 얘, 이 자식, 이 미친 것.`,
         ];
     }
     return ['- Language: 한국어로, 실제 한국 사람이 문자하듯 (반말/존댓말은 관계대로, 번역투·AI 말투 금지).'];
 }
 
 const HUMAN_RULES = [
-    '- VOICE: text in each character’s own personality, cultural/linguistic background, age, vocabulary, humor, attitude, relationship and mood. Match warmth, punctuation and formality; never sound like AI or another character. Use slang, contractions, abbreviations, consonant shorthand, emoji and text emoticons sparingly when natural; none is required. Do not stereotype language groups.',
-    '- VARIATION: use past texts and voice notes for continuity, not as scripts. Avoid habitual repetition of interjections, nicknames, jokes, openings, phrasing, abbreviations or emoji; reuse naturally without forcing novelty.',
-    '- TEXTING STYLE: let character and situation determine bubble count, length and sentence breaks; fragments or multiple sentences are fine. No fixed count, word limit or mechanical splitting. No narration, actions, asterisks, dialogue quotes, echoes, summaries or forced wrap-ups/goodbyes; leave the chat open.',
-    '- FACTS: preserve established places, times, numbers, names, plans and actions; user statements are final. Never invent specific facts.',
+    '- VOICE: match each character’s personality, background, age, humor, relationship, mood, register and rhythm; no AI voice or stereotypes. Slang, shorthand, punctuation, emoji and emoticons only when natural, never forced or overused.',
+    '- Vary wording naturally; past texts are context, not scripts. Do not repeat catchphrases, jokes, openings, nicknames or plans unnecessarily.',
+    '- TEXTING: natural bubble count, length and breaks; no fixed count, narration, actions, quotes, echoes, summaries or forced goodbyes. Leave room for the conversation to continue.',
+    '- Preserve established facts (places, times, numbers, names, plans, actions) and user statements; invent no specific facts.',
 ];
-
-const TIME_RULE = '- TIME: the first line inside <sms> is [TIME: HH:MM] = the in-story clock now (24h), worked out from the latest story — times people only mention or plan are not "now", and it can\'t be earlier than the last text. Everything said must fit that time. (Not shown to anyone.)';
+const TIME_RULE = '- First line inside <sms>: [TIME: HH:MM], current in-story 24h time, not a mentioned future plan and never earlier than the last text. Keep messages consistent with it.';
 
 /** 이 대화방 사람들이 같이 있는 다른 대화방(단톡↔개인톡)의 최근 문자 — 말이 서로 어긋나지 않게 */
 function threadPeople(tid) {
@@ -1227,73 +1225,85 @@ function threadPeople(tid) {
     return tc.type === 'group' ? (tc.members || []) : [tc.id];
 }
 
+// Prompt budgets only; never delete stored messages, summaries or membership history.
+const CROSS_RECENT_LIMIT = 30;
+const CROSS_ROOM_LIMIT = 20;
+const CROSS_TOKEN_LIMIT = 3000;
+const CROSS_MEMORY_LIMIT = 1400;
 function crossContext(tid) {
     const st = store();
-    if (!st) return [];
-    const mineList = threadPeople(tid);
-    const mine = new Set(mineList);
-    const lines = [];   // 지금 방 사람 모두가 아는 방 → 한 타임라인
-    const roomLabels = new Map();
-    const sums = [];
-    const privates = []; // 일부만 아는 방 → 아는 사람별로 따로 묶음
+    const viewers = threadPeople(tid);
+    if (!st || !viewers.length) return [];
+    const rooms = [];
     for (const [oid, th] of Object.entries(st.threads)) {
-        if (oid === tid || !contactById(oid)) continue;
-        if (membershipTracked(oid)) {
-            const label = `group chat "${threadName(oid)}"`;
-            const events = membershipNotices(oid, mineList);
-            const summary = scopedSummary(oid, mineList);
-            const msgs = scopedLines(oid, (th.messages || []).slice(-25), mineList,{compact:true});
-            if (summary || msgs.length || events.length) privates.push([`[${label}: only each message's named recipients know it; unmarked lines are known by all current writers.]`, summary ? `earlier: ${summary}` : '', ...events, ...msgs].filter(Boolean).join('\n'));
-            continue;
-        }
-        const theirs = threadPeople(oid);
-        const inBoth = theirs.filter(p => mine.has(p));
-        if (!inBoth.length) continue;
         const tc = contactById(oid);
-        const label = tc.type === 'group' ? `group chat "${tc.name}"` : `private chat between ${userName()} and ${tc.name}`;
-        const msgs = (th.messages || []).slice(-25);
-        if (tc.type === 'group') for (const ev of membershipNotices(oid, mineList)) privates.push(`[${label}] ${ev}`);
-        if (inBoth.length === mineList.length) {
-            // 오래된 내용은 요약으로, 최근은 원문으로 (단톡처럼 많이 쌓인 방도 앞부분 사실을 잊지 않게)
-            if (th.summary) sums.push(`(${label}) earlier: ${th.summary}`);
-            const room='R'+(roomLabels.size+1);
-            roomLabels.set(oid,{room,label});
-            for (const m of msgs) lines.push({ t: String(m.time || ''), oid, m, room });
-        } else {
-            const who = inBoth.map(id => contactById(id)?.name).filter(Boolean);
-            const knows = who.length > 1 ? 'know' : 'knows';
-            const others = mineList.filter(id => !inBoth.includes(id)).map(id => contactById(id)?.name).filter(Boolean);
-            const clock={};
-            privates.push([
-                `[Only ${who.join(', ')} ${knows} this — ${label}. ${others.join(', ')} ${others.length > 1 ? "don't" : "doesn't"} know any of it. ${who.join(', ')} may bring it up only if they'd naturally share it.]`,
-                ...(th.summary ? [`earlier: ${th.summary}`] : []),
-                ...msgs.map(m => lineForPrompt(m, oid,clock)),
-                `[end of what only ${who.join(', ')} ${knows}]`,
-            ].join('\n'));
+        if (oid === tid || !tc) continue;
+        const tracked = membershipTracked(oid);
+        const current = threadPeople(oid);
+        const shared = viewers.filter(id => current.includes(id));
+        if (!tracked && !shared.length) continue;
+        const known = m => tracked ? viewers.filter(id => messageAudience(oid,m).includes(id)) : shared;
+        // Filter by recipients BEFORE taking recent messages; former members retain only their own knowledge.
+        const eligible = [];
+        const msgs = th.messages || [];
+        for (let i=msgs.length-1;i>=0 && eligible.length<CROSS_ROOM_LIMIT*2;i--) {
+            const m=msgs[i],audience=known(m);
+            if(audience.length)eligible.push({m,known:audience});
         }
+        eligible.reverse();
+        const summaryKnown = tracked ? viewers.filter(id => (th.summaryAudience || current).includes(id)) : shared;
+        const summary = scopedSummary(oid,viewers);
+        const events = tc.type === 'group' ? membershipNotices(oid,viewers) : [];
+        if (!eligible.length && !summary && !events.length) continue;
+        const label = tc.type === 'group' ? 'group chat "' + tc.name + '"' : 'private chat between ' + userName() + ' and ' + tc.name;
+        const scope = tracked ? 'Observe each Known only label; unmarked lines are known to all current writers.'
+            : shared.length === viewers.length ? 'Known to all current writers.'
+            : 'Only ' + shared.map(threadName).join(', ') + ' know this; other writers do not.';
+        const header = '[' + label + ' — ' + scope + ']';
+        rooms.push({oid,header,eligible,summary,summaryKnown,events,tracked,summaryIncluded:false,notes:[],chosen:[],
+            last:String(eligible[eligible.length-1]?.m.time || ''),used:false});
     }
-    if (!lines.length && !sums.length && !privates.length) return [];
-    lines.sort((a, b) => a.t.localeCompare(b.t));
-    const out = [];
-    if (lines.length || sums.length) {
-        const recent=lines.slice(-60), clock={};
-        const rooms=[...new Set(recent.map(x=>x.oid))].map(id=>roomLabels.get(id));
-        out.push(
-            `Other chats on ${userName()}'s phone that everyone here is in — these already happened, so keep every detail consistent (what someone has/ordered/said, where they are, plans):`,
-            ...(sums.length ? ['Summaries of older messages:', sums.join('\n'), 'Recent messages (oldest → newest):'] : []),
-            ...(rooms.length?['Room keys: '+rooms.map(x=>x.room+' = '+x.label).join('; ')]:[]),
-            recent.map(x=>`[${x.room}] ${lineForPrompt(x.m,x.oid,clock)}`).join('\n'),
-            '',
-        );
+    rooms.sort((a,b) => b.last.localeCompare(a.last));
+    let spent = estimateTokens('Other chats: use only facts each writer knows, never disclose private facts unless naturally shared.');
+    const reserve = 750;
+    function add(room, line, cap) {
+        const cost = estimateTokens(line) + (room.used ? 0 : estimateTokens(room.header));
+        if (spent + cost > cap) return false;
+        spent += cost;
+        room.used = true;
+        return true;
     }
-    if (privates.length) {
-        out.push(
-            'Private knowledge — keep these facts consistent, but only the named people know them:',
-            privates.join('\n\n'),
-            '',
-        );
+    // Preserve recent membership/appearance notices before spending the memory budget on summaries.
+    for (const room of rooms) {
+        for (const ev of [...room.events].reverse()) if (add(room,ev,500)) room.notes.unshift(ev);
     }
-    return out;
+    // Use existing, authorized summaries. Keep them whole; never add an extra model call to compress.
+    for (const room of rooms) {
+        if (!room.summary) continue;
+        const line = 'Earlier summary: ' + room.summary;
+        const cap = (rooms.some(r=>r.summaryIncluded) ? CROSS_MEMORY_LIMIT : CROSS_TOKEN_LIMIT - reserve);
+        if (add(room,line,cap)) { room.notes.unshift(line);room.summaryIncluded=true; }
+    }
+    const candidates = rooms.flatMap(room => {
+        // Keep the latest few raw bubbles for continuity. Never treat a summary as covering readers
+        // who were excluded from its audience. Older summarized bubbles need not be sent twice.
+        const tail = room.eligible.slice(-6);
+        return room.eligible.filter(x => tail.includes(x) || !x.m.s || !room.summaryIncluded ||
+            !x.known.every(id => room.summaryKnown.includes(id)))
+            .slice(-CROSS_ROOM_LIMIT).map(x=>({...x,room}));
+    }).sort((a,b)=>String(b.m.time||'').localeCompare(String(a.m.time||'')));
+    let count = 0;
+    for (const x of candidates) {
+        if (count >= CROSS_RECENT_LIMIT) break;
+        const rendered = scopedLines(x.room.oid,[x.m],viewers,{compact:true})[0];
+        if (rendered && add(x.room,rendered,CROSS_TOKEN_LIMIT)) { x.room.chosen.push(x.m);count++; }
+    }
+    const blocks = rooms.filter(r=>r.used).map(r=>{
+        const selected = new Set(r.chosen);
+        const msgs = r.eligible.filter(x=>selected.has(x.m)).map(x=>x.m);
+        return [r.header,...r.notes,...scopedLines(r.oid,msgs,viewers,{compact:true})].join('\n');
+    });
+    return blocks.length ? ['Other chats: use only facts each writer knows, never disclose private facts unless naturally shared.',...blocks] : [];
 }
 
 
@@ -1335,22 +1345,27 @@ function buildQuietPrompt(tid, task, sections=[]) {
     const tracked = membershipTracked(tid);
     const msgs = threadMessages(tid);
     const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 40)).filter(m => m.img || m.pic).slice(-3), viewers,{compact:true}) : [];
-    const recentHistory = tracked ? scopedLines(tid, msgs.slice(-40), viewers,{compact:true}).join('\n') : threadAsText(tid, 40,true);
+    const recent=msgs.slice(-40);
+    const recentTail=new Set(msgs.slice(-30));
+    const summaryAudience=tracked?(store()?.threads?.[tid]?.summaryAudience||viewers):viewers;
+    const retained=recent.filter(m=>recentTail.has(m)||!sum||!m.s||
+        (tracked && viewers.some(id=>messageAudience(tid,m).includes(id)&&!summaryAudience.includes(id))));
+    const recentHistory = scopedLines(tid,retained,viewers,{compact:true}).join('\n');
     const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (tracked ? (oldPics.length ? oldPics.join('\n') + '\n' : '') : earlierPhotos(tid, 40,true)) + (recentHistory || '(no messages yet)');
     const cross = crossContext(tid);
     sections.push(['현재 대화방',history],...cross.map(s=>['다른 대화방',s]));
     const lines = [];
     const common = [
-        `- It's ${user}'s phone: only texts exchanged with ${user} (never texts between other people).`,
+        tc?.type==='group' ? '- Only messages visible to the user as a member of this group; members may address each other.' : `- It's ${user}'s phone: only this private conversation, never messages between other people.`,
         TIME_RULE,
-        '- History format: room keys identify exact chats; otherwise the enclosing chat heading defines participants and recipients. A time-only stamp uses the last explicit date in that history block (24h). [ID: ...] is the exact message ID. Preserve every Known only label.',
-        '- Never repeat what was already said or already agreed in the texts (plans, times, "see you later") — every new text says something new. If there is nothing new to say, send nothing.',
+        '- History headings identify chats/recipients; time-only stamps inherit the preceding date in that block. Preserve exact message IDs and Known only labels.',
+        '- Do not repeat texts or settled plans; every new message adds something.',
         ...langRules(tc?.type === 'group'),
-        reactRule(tid, tc?.type === 'group'),
-        replyRule(tid),
+        ...(msgs.some(m=>m.sender==='user') ? [reactRule(tid, tc?.type === 'group')] : []),
+        ...(msgs.length ? [replyRule(tid)] : []),
         wallpaperRule(tid),
         ...(picReady() ? [
-            `- Photos: when ${user} explicitly asks for a photo or selfie and it is natural and possible in the story, include an actual [PIC: WHO | English description] line inside <sms>, not just a promise to send a photo. Place it among the first few message lines so it is not cut off. Unsolicited photos are rare. Write the photo on its own unformatted line: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description for an image generator]. WHO = names of people visible, or "none". Describe what's in it, setting, light, camera angle, and each person's clothes/pose/expression (natural, low-key everyday poses) — consistent with established facts, no invented specifics (numbers, signs, names). ${picAppearanceRule(tid)}`,
+            `- Photos: if requested and feasible, send a real photo directive (not a promise); unsolicited photos are rare. Early separate line in <sms>: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description]. WHO = visible names or "none". Describe scene, light, angle, clothes, natural pose/expression; no invented specifics. ${picAppearanceRule(tid)}`,
         ] : []),
         s.extraInstruction ? `- ${s.extraInstruction}` : '',
     ];
@@ -1375,14 +1390,14 @@ function buildQuietPrompt(tid, task, sections=[]) {
             `Task: ${task}`, '',
             'Rules:',
             `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Not everyone replies; whoever naturally would. Everyone in the group is an equal member.`,
-            '- Real group-chat flow: members can start topics, react to each other, interrupt, double-text and keep talking among themselves even when the user is silent or absent. No need to address the user or wait for their reply. Let the number and length of messages follow the members and the situation, not a fixed turn order.',
+            '- Group flow: members can start topics, interrupt, double-text and talk to each other without the user. Natural lengths and turn order; not everyone must reply.',
             groupProfileRule(tid),
             groupMentionRule(tid),
             '- A member may voluntarily leave if strongly justified by their personality and the conversation (not routine silence or minor annoyance). After any farewell, output one line "Name: [LEAVE: brief reason and feeling]" inside <sms>. Only the actual member may leave; no further messages from them after leaving. Do not force a departure.',
             ...(job_allowsNoReply(tid) ? ['- If realistically nobody would reply right now, output ONLY [NO_REPLY].'] : []),
             ...common,
             knowCheckRule(tid),
-            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Do not repeat what was already said.',
+            '- Output ONLY messages inside <sms></sms> (or the single tag), no notes.',
             ']',
         );
     } else {
@@ -1406,11 +1421,11 @@ function buildQuietPrompt(tid, task, sections=[]) {
             `Task: ${task}`, '',
             'Rules:',
             `- Write only ${name}'s messages, one bubble per line, no name prefix.`,
-            '- PRIVATE CHAT: avoid excessive consecutive bubbles or flooding the user. Keep the exchange responsive and reciprocal, giving the user room to participate, react and shape the conversation. Let the character send as many messages as the situation genuinely calls for, including spontaneous follow-ups or longer bursts when appropriate. Do not force questions, a fixed message count, or waiting for a reply.',
+            '- Private chat: balanced, reciprocal exchange; avoid flooding the user. Natural follow-ups or longer bursts when warranted; no fixed counts, forced questions or forced waiting.',
             ...(job_allowsNoReply(tid) ? [`- If ${name} realistically can't look at the phone right now (asleep, in class, at practice, driving…), output ONLY [NO_REPLY]. If they read it but deliberately ignore it, output ONLY [SEEN].`] : []),
             ...common,
             knowCheckRule(tid),
-            '- Output ONLY the messages inside <sms></sms> (or the single tag). No notes. Do not repeat what was already said.',
+            '- Output ONLY messages inside <sms></sms> (or the single tag), no notes.',
             ']',
         );
     }
@@ -1546,32 +1561,126 @@ function knowCheckRule(tid) {
     return `- Before writing, check: ${who.join(' / ')} only ${who.length > 1 ? 'bring' : 'brings'} up things they saw themselves, were told, or got texted — nothing from scenes they weren't in or chats they aren't in.`;
 }
 
-async function storyContext(tid, sections=[]) {
+// Only concrete names/aliases count as evidence for an NPC; generic titles such as "Coach" do not.
+function npcEvidencePattern(person) {
+    const full = String(person?.name || '').trim();
+    if (!full) return null;
+    const words = full.split(/\s+/);
+    const title = /^(?:coach|doctor|dr\.?|professor|prof\.?|mr\.?|ms\.?|mrs\.?|miss|captain|officer|sir|teacher|manager|boss|uncle|aunt|코치|선생님|교수님|교수|감독|감독님|팀장|팀장님)$/i;
+    const names = [...new Set([full, ...aliasesOf(full), ...(words.length>1 && title.test(words[0]) ? [words[words.length-1]] : [])])]
+        .map(x=>String(x).trim()).filter(x=>x.length>=2 && !title.test(x));
+    if (!names.length) return null;
+    // Korean names often take attached particles. English names require a real word boundary.
+    const particle = '(?:에게서|한테서|으로부터|에게|한테|께서|이랑|하고|이라도|이라고|이라는|이라며|이라|라도|부터|까지|처럼|보다|으로|은|는|이|가|을|를|의|와|과|에|도|만|랑|로|아|야)';
+    const alternatives = names.sort((x,y)=>y.length-x.length).map(name=>{
+        const end = HANGUL.test(name) ? '(?=$|[^\\p{L}\\p{N}]|'+particle+'(?=$|[^\\p{L}\\p{N}]))' : '(?=$|[^\\p{L}\\p{N}])';
+        return '(?:^|[^\\p{L}\\p{N}])'+reEsc(name)+end;
+    });
+    return new RegExp(alternatives.join('|'),'iu');
+}
+function cleanStoryText(value) { return String(value||'').replace(/<[^>]+>/g,'').trim(); }
+function sourceSceneFromTask(task) {
+    const marker = 'SOURCE SCENE:\n';
+    const src = String(task||'');
+    const index=src.indexOf(marker);
+    return index<0 ? '' : cleanStoryText(src.slice(index+marker.length).split('\nRetry: return only the actual messages')[0]);
+}
+function removeRepeatedScene(body,source) {
+    if (!source || source.length<30 || !body) return body;
+    if (body.length>=30 && source.includes(body)) return '';
+    return body.split(source).join('\n').trim();
+}
+// Select only paragraphs with actual name evidence. Large unbroken passages are windowed around
+// the name, rather than loading the whole main character biography/scene.
+function relevantNpcExcerpts(value,patterns,maxChars=1200) {
+    if (!patterns.length || !value) return [];
+    const out=[];
+    for (const block of String(value).split(/\n\s*\n|\n(?=\s*[-*#])/)) {
+        const matches=patterns.map(re=>block.match(re)).filter(Boolean);
+        if (!matches.length) continue;
+        const at=Math.min(...matches.map(m=>m.index));
+        const from=block.length>maxChars?Math.max(0,Math.min(at-180,block.length-maxChars)):0;
+        const excerpt=block.slice(from,from+maxChars).trim();
+        if(excerpt) out.push((from?'…':'')+excerpt+(from+maxChars<block.length?'…':''));
+    }
+    return out;
+}
+function npcCardExcerpt(person, maxChars=1000) {
+    const c=ctx(),pattern=npcEvidencePattern(person);
+    if (!pattern) return '';
+    const blocks=[];
+    for (const char of charContacts()) {
+        const card=c.characters?.[char.chId];
+        if (!card) continue;
+        const raw=[card.description,card.personality,card.scenario].filter(Boolean).join('\n\n');
+        blocks.push(...relevantNpcExcerpts(raw,[pattern],maxChars));
+    }
+    return [...new Set(blocks)].join('\n\n').slice(0,maxChars).trim();
+}
+function storyForMembers(members,{count=6,maxChars=2500,source='',scanCount=30,npcBudget=2400}={}) {
+    const chat=(ctx().chat||[]).filter(m=>!m.is_system&&m.mes);
+    const main=members.some(m=>m.type==='char');
+    const who=members.filter(m=>m.type==='npc');
+    const patterns=who.map(npcEvidencePattern).filter(Boolean);
+    const select=main ? chat.slice(-count) : chat.slice(-scanCount);
+    const entries=[];
+    let remaining=npcBudget;
+    for (const m of [...select].reverse()) {
+        const body=removeRepeatedScene(cleanStoryText(m.mes),source);
+        if (!body) continue;
+        const author=m.is_user?userName():(m.name||'');
+        let excerpt;
+        if (main) excerpt=body.slice(-maxChars);
+        else {
+            if(remaining<=0)break;
+            const direct=!m.is_user && patterns.some(re=>re.test(author));
+            const limit=Math.min(850,remaining,maxChars);
+            const relevant=direct?[body.slice(-limit)]:relevantNpcExcerpts(body,patterns,limit);
+            if(!relevant.length)continue;
+            excerpt=relevant.join('\n…\n').slice(0,limit);
+            remaining-=excerpt.length;
+        }
+        if(excerpt) entries.unshift(author+': '+excerpt);
+        if(entries.length>=count)break;
+    }
+    return entries;
+}
+async function storyContext(tid, sections=[],task='') {
     const c = ctx();
     const sub = t => { try { return typeof c.substituteParams === 'function' ? c.substituteParams(String(t || '')) : String(t || ''); } catch { return String(t || ''); } };
     const tc = contactById(tid);
     const members = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
-    let chars = members.filter(m => m.type === 'char');
-    if (!chars.length && mainContact()) chars = [mainContact()];
+    const chars = members.filter(m => m.type === 'char');
     const parts = [];
+    const add=(label,part)=>{if(part){parts.push(part);sections.push([label,part]);}};
     for (const m of chars) {
         const ch = c.characters?.[m.chId];
         if (!ch) continue;
         const card = [
             ch.description ? sub(ch.description) : '',
-            ch.personality ? `Personality: ${sub(ch.personality)}` : '',
-            ch.scenario ? `Scenario: ${sub(ch.scenario)}` : '',
+            ch.personality ? 'Personality: '+sub(ch.personality) : '',
+            ch.scenario ? 'Scenario: '+sub(ch.scenario) : '',
         ].filter(Boolean).join('\n');
-        if (card) { const part=`[Character card: ${m.name}${m.origName && m.origName !== m.name ? ` (${m.origName})` : ''}]\n${card}`;parts.push(part);sections.push(['캐릭터 카드',part]); }
+        if (card) add('캐릭터 카드','[Character card: '+m.name+(m.origName && m.origName !== m.name ? ' ('+m.origName+')' : '')+']\n'+card);
+    }
+    // NPCs already have their own description/voice/relationship in buildQuietPrompt.
+    // Only extract a bounded, named excerpt of any main card; never substitute its full biography.
+    if(!chars.length) for(const npc of members.filter(m=>m.type==='npc')){
+        const excerpt=npcCardExcerpt(npc);
+        if(excerpt)add('NPC 관련 카드','[Card reference for '+npc.name+' only; other people’s private facts are not theirs]\n'+sub(excerpt));
     }
     const persona = c.powerUserSettings?.persona_description;
-    if (persona) {const part=`[${userName()} (the user)]\n${sub(persona)}`;parts.push(part);sections.push(['유저 페르소나',part]);}
-    // 로어북: 최근 스토리 + 이 방 문자로 키워드 검사해서 켜지는 항목만 (실리태번 로어북 설정 그대로)
+    if (persona) add('유저 페르소나','['+userName()+' (the user)]\n'+sub(persona));
+    const source=sourceSceneFromTask(task);
+    // Story source in a transfer task is already present; keep only nonduplicate context.
+    const story=storyForMembers(members,{source}).join('\n\n');
+    // Lorebook scan: NPC-only threads scan only their own story references and current messages.
     try {
         if (typeof c.getWorldInfoPrompt === 'function') {
             const scan = [
-                ...(c.chat || []).filter(m => !m.is_system && m.mes).slice(-10).map(m => `${m.is_user ? userName() : (m.name || '')}: ${m.mes}`),
-                ...threadMessages(tid).slice(-15).map(m => `${m.sender === 'user' ? userName() : threadName(m.sender)}: ${m.text}`),
+                ...storyForMembers(members,{count:10,maxChars:2500,npcBudget:2400}),
+                ...(source?[source]:[]),
+                ...threadMessages(tid).slice(-15).map(m => (m.sender === 'user' ? userName() : threadName(m.sender))+': '+m.text),
             ].reverse();
             const ch0 = chars[0] ? c.characters?.[chars[0].chId] : null;
             const wi = await c.getWorldInfoPrompt(scan, Number(c.maxContext) || 16384, true, {
@@ -1580,18 +1689,12 @@ async function storyContext(tid, sections=[]) {
             });
             const lore = [wi?.worldInfoBefore, ...(wi?.anBefore || []), ...(wi?.worldInfoDepth || []).flatMap(d => d.entries || []), ...(wi?.anAfter || []), wi?.worldInfoAfter]
                 .map(x => String(x || '').trim()).filter(Boolean).join('\n');
-            if (lore) {const part=`[Lorebook]\n${sub(lore)}`;parts.push(part);sections.push(['로어북',part]);}
+            if (lore) add('로어북','[Lorebook]\n'+sub(lore));
         }
     } catch (e) { dlog('lorebook fail', String(e?.message || e).slice(0, 120)); }
-    const story = (c.chat || []).filter(m => !m.is_system && m.mes).slice(-6)
-        .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').trim().slice(-2500)}`).join('\n\n');
     if (story) {
-        const who = writerNames(tid);
-        const w = who.join(', ');
-        const knowRule = who.length
-            ? `${w} may not have been in these scenes. ${w} ${who.length > 1 ? 'each know' : 'knows'} only the parts where they are actually present, or what someone told or texted them. Whatever ${userName()} did alone with someone else, ${w} ${who.length > 1 ? "don't" : "doesn't"} know.`
-            : `Only the people present in a scene know what happened in it; anyone who wasn't there knows only what they were told or texted.`;
-        const part=`[Latest story (most recent last)]\n${knowRule}\n${story}`;parts.push(part);sections.push(['메인 스토리',part]);
+        const label=chars.length?'Latest story (most recent last)':'Story references related to the current NPCs (most recent last)';
+        add('메인 스토리','['+label+']\nA mention is not proof of presence. Each writer knows only what they witnessed or were told; do not share unseen private scenes.\n'+story);
     }
     return parts.join('\n\n');
 }
@@ -1615,25 +1718,24 @@ function fixedTransferContext(tid, fixedLines, sections=[]) {
         if(profile)add('캐릭터 카드 및 말투','[Speaker: '+speaker.name+']\n'+profile);
         // An NPC without a profile may be part of the main character card.
         if(speaker.type==='npc'&&!speaker.desc&&!speaker.voice){
-            const main=mainContact(),card=c.characters?.[main?.chId];
-            const background=[sub(card?.description),sub(card?.personality)].filter(Boolean).join('\n');
-            if(background)add('캐릭터 카드 및 말투','[Background card: use only information explicitly about '+speaker.name+']\n'+background);
+            const background=npcCardExcerpt(speaker);
+            if(background)add('NPC 관련 카드','[Card reference for '+speaker.name+' only]\n'+sub(background));
         }
     }
     if(tc?.type==='group'&&relOf(tid))add('캐릭터 관계','Group relationships: '+relOf(tid));
     return parts.join('\n\n');
 }
 
-async function callTexts(tid, prompt, image, promptSections=[], fixedLines=null) {
+async function callTexts(tid, prompt, image, promptSections=[], fixedLines=null, task='') {
     const sections=[...promptSections];
     const meta={type:currentJobFixed?'스토리 문자 옮기기':'문자 생성',tid,sections};
-    if (image && settings().connectionProfile) {const full=`${await storyContext(tid,sections)}\n\n${prompt}`;return trackTokenRequest(full,meta,image,rec=>callConnectionProfile(full,image,rec),'profile');}
+    if (image && settings().connectionProfile) {const full=`${await storyContext(tid,sections,task)}\n\n${prompt}`;return trackTokenRequest(full,meta,image,rec=>callConnectionProfile(full,image,rec),'profile');}
     if (image) {
         // 사진을 직접 보내는 옛 방식만 메인 프롬프트를 거침 → 그동안만 중복 방지로 비움
         updateInjection(true);
         try { return await callQuiet(prompt, forceChIdFor(tid), image,meta); } finally { updateInjection(); }
     }
-    const context = fixedLines?.length ? fixedTransferContext(tid,fixedLines,sections) : await storyContext(tid,sections);
+    const context = fixedLines?.length ? fixedTransferContext(tid,fixedLines,sections) : await storyContext(tid,sections,task);
     const raw = String(await callRaw(`${context}\n\n${prompt}`,meta) || '');
     return raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
 }
@@ -1958,8 +2060,7 @@ function reactRule(tid, group) {
     const run = myRecentRun(tid);
     const pre = group ? '<Name>: ' : '';
     if (run.length < 2) return `- Optional tapback on ${user}'s last message, as its own line: ${pre}[REACT: haha or one emoji]. Sometimes, at most one per person.`;
-    const list = run.map((m, i) => `${i + 1}) ${(m.img ? '[photo] ' : '') + String(m.text || '').replace(/\s+/g, ' ').slice(0, 50)}`).join('  ');
-    return `- Optional tapback on one of ${user}'s latest messages (${list}), as its own line: ${pre}[REACT: <number> haha or one emoji] — pick the message it fits. Sometimes, at most one per person.`;
+    return `- Optional tapback on one of the latest ${run.length} consecutive user messages (numbered oldest to newest): ${pre}[REACT: <number> haha or one emoji]. At most one per person, only when natural.`;
 }
 
 /** 실재하는 얼굴 레퍼런스인지 검사 (Codex에서만 사용) */
@@ -1978,7 +2079,7 @@ function picAppearanceRule(tid) {
     const tc = contactById(tid);
     const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
     const names = [...new Set([...people.map(p => p.name), userName()].filter(Boolean))];
-    return `For each visible person${names.length ? ' (including ' + names.join(', ') + ')' : ''}, preserve established height, shoulder width, skeletal frame, body shape, distinguishing marks (tattoos/scars), hair and facial features from their character card/profile or story as relevant to the framing. Describe the established physique accurately without amplifying it. Preserve broad shoulders as broad shoulders, along with established height, frame and overall silhouette; do not narrow or normalize these traits. Interpret ordinary muscular or athletic descriptions as natural, aesthetically proportioned muscle mass and definition, not extreme bodybuilding bulk unless explicitly established. Moderate only unintended muscle exaggeration, not other physical traits. Face references take priority for facial identity and hair; do not infer body type from a headshot. Do not invent details or describe people outside the photo.`;
+    return `Visible people${names.length ? ' ('+names.join(', ')+')' : ''}: preserve established height, shoulder width, frame, physique, tattoos/scars, hair and features relevant to the image. Never narrow broad shoulders or normalize the silhouette; natural proportional muscular/athletic definition, not bodybuilder bulk unless established. Moderate only unintended muscle exaggeration. Face references govern face/hair, not body type. Do not invent details or describe unseen people.`;
 }
 
 /** 사진 속 인물 외모 참고용 프사: 사진에 나오는 사람만 (음식·풍경·물건 사진엔 안 붙임)
@@ -2301,15 +2402,19 @@ async function ensureVoices(tid) {
         .filter(n => n && !n.voice && Date.now() - (voiceTried[n.id] || 0) > 30 * 60 * 1000);
     if (!need.length || apiPaused()) return;
     need.forEach(n => { voiceTried[n.id] = Date.now(); });
-    const c = ctx();
-    const story = (c.chat || []).filter(m => !m.is_system && m.mes).slice(-20).map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(-2000)}`).join('\n\n');
-    const texts = need.flatMap(n => Object.keys(store()?.threads || {}).filter(id => contactById(id))
-        .flatMap(id => threadMessages(id).filter(m => m.sender === 'npc:' + n.id).slice(-8).map(m => `${n.name} (text): ${m.text}`))).join('\n');
+    const context=need.map(n=>{
+        const person={...n,type:'npc'};
+        const story=storyForMembers([person],{count:6,npcBudget:1600}).join('\n\n');
+        const texts=Object.keys(store()?.threads || {}).filter(id=>contactById(id))
+            .flatMap(id=>threadMessages(id).filter(m=>m.sender==='npc:'+n.id).slice(-8))
+            .sort((a,b)=>String(a.time||'').localeCompare(String(b.time||''))).slice(-8)
+            .map(m=>String(m.text||'').slice(0,300)).filter(Boolean).join('\n');
+        return [n.name+':',n.desc||'',npcCardExcerpt(person,600),story,texts].filter(Boolean).join('\n');
+    }).join('\n\n');
     const prompt = [
-        'Story excerpt:', story, '',
-        texts ? `Their texts so far:\n${texts}\n` : '',
+        'Relevant evidence by NPC:',context,'',
         'For each person below, write ONE short line (max 20 words, English) describing their stable abstract voice: tone, attitude, register, sentence rhythm, directness, humor, and general expressiveness. Describe punctuation, shorthand or emoji habits only in terms of their general tendency, including rare or no use. Do not quote or list specific words, nicknames, catchphrases, abbreviations, emoji, recurring jokes or sample messages. Do not infer a fixed habit from an isolated example. Base the description on how they actually speak in the story; if they never speak, infer cautiously from personality and role.',
-        ...need.map(n => `- ${n.name}${n.desc ? ': ' + n.desc : ''}`),
+        ...need.map(n => `- ${n.name}`),
         'Output ONLY lines in the form "Name: voice", one per person.',
     ].filter(Boolean).join('\n');
     try {
@@ -2343,10 +2448,16 @@ async function ensureRelations(tid) {
     if (needGroup) relTried[tid] = Date.now();
     const user = userName();
     const cards = need.filter(p => p.type === 'char').map(p => { const ch = c.characters?.[p.chId]; return ch ? `[${p.name}]\n${String(ch.description || '').slice(0, 3000)}` : ''; }).filter(Boolean).join('\n\n');
-    const story = (c.chat || []).filter(m => !m.is_system && m.mes).slice(-10).map(m => `${m.is_user ? user : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(-2000)}`).join('\n\n');
+    const relevant=needGroup ? people : need;
+    const story = storyForMembers(relevant,{count:10,maxChars:2000,npcBudget:2400}).join('\n\n');
+    const npcProfiles=relevant.filter(p=>p.type==='npc').map(p=>[p.name+': '+(p.desc||''),npcCardExcerpt(p,600)].filter(Boolean).join('\n')).join('\n');
+    const relevantTexts=scopedLines(tid,threadMessages(tid).slice(-8),threadPeople(tid),{compact:true}).join('\n');
     const prompt = [
         cards ? `Character info:\n${cards}\n` : '',
-        'Recent story:', story, '',
+        npcProfiles ? 'NPC profiles:\n'+npcProfiles : '',
+        story ? 'Relevant story (only facts actually involving each person):\n'+story : '',
+        relevantTexts ? 'Recent conversation (respect Known only labels):\n'+relevantTexts : '',
+        'Do not invent relationships or assume that a mentioned person witnessed a scene; retain prior relationship when evidence is unchanged.',
         `For each person below, write ONE short line (max 15 words, English) describing their CURRENT relationship with ${user} as of the latest story: what they are to each other (e.g. dating, married, crush, situationship, best friends, siblings, rivals, enemies, coworkers, strangers) and the current mood/dynamic between them. Use the latest story; if it changed, describe how it is now.`,
         ...need.map(p => `- ${p.name}${st.rel[p.id]?.text ? ` (before: ${st.rel[p.id].text})` : ''}`),
         needGroup ? `Also write ONE line starting with "GROUP:" (max 40 words) about how ${people.map(p => p.name).join(', ')} relate to EACH OTHER right now (not to ${user}) — who likes/has a crush on whom, couples, rivals, fights, grudges, siblings, inside jokes. Only what the card/story actually shows.${st.rel[tid]?.text ? ` (before: ${st.rel[tid].text})` : ''}` : '',
@@ -2414,7 +2525,7 @@ async function runQueue() {
                     // 사진: 프리셋 없는 생성은 이미지를 못 붙이니 Codex 플러그인이 있으면 Codex가 보고 설명 → 글로 넘김
                     // (플러그인이 없을 때만 기존 방식으로 사진을 직접 보냄. 그 API가 거부한 적 있으면 바로 대신 보기로)
                     if (photoData && (picPlugin || apiNoVisionGet())) throw new Error('describe photo instead');
-                    raw = String(await callTexts(job.tid, prompt, photoData,promptSections,job.fixedLines) || '');
+                    raw = String(await callTexts(job.tid, prompt, photoData,promptSections,job.fixedLines,job.task) || '');
                 } catch (e) {
                     if (!photoData) throw e;
                     if (!picPlugin) apiNoVisionSet();
@@ -2432,7 +2543,7 @@ async function runQueue() {
                     const retrySections=[];
                     let p2 = buildQuietPrompt(job.tid, job.task,retrySections);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
-                    raw = String(await callTexts(job.tid, p2, null,retrySections,job.fixedLines) || '');
+                    raw = String(await callTexts(job.tid, p2, null,retrySections,job.fixedLines,job.task) || '');
                 }
                 if(!pfpJobValid(job)){setTyping(job.tid,false);continue;}
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
