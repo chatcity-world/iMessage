@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.96';
+const ISM_VERSION = '3.34.97';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1242,7 +1242,7 @@ function langRules(group) {
             `- Casual English; understand Korean naturally, never mention translation. SAME-line: ${group ? '<Name>: ' : ''}<English> ||| <faithful natural Korean>. Preserve meaning, length, emoji positions; Korean tone fits personality, relationship and emotion (반말/존댓말). ${KOREAN_LAUGH_RULE} Never use 년 (이년, 미친년, 년아); use 야, 미친, 얘, 이 자식, 이 미친 것 instead.`,
         ];
     }
-    return ['- Language: 한국어로, 실제 한국 사람이 문자하듯 (반말/존댓말은 관계대로, 번역투·AI 말투 금지).'];
+    return ['- Language: 한국어로, 실제 한국 사람이 문자하듯 (반말/존댓말은 관계대로, 번역투·AI 말투 금지). 캐릭터의 성격, 평소 문자 습관, 상대방과의 관계, 현재 감정에 따라 ㅡㅡ, ㅗ, ㅎ, ㅋ 등의 온라인 말투와 문자 이모티콘도 자연스럽게 사용할 수 있으며, 사용 여부와 반복 횟수는 상황에 맞게 조절한다.'];
 }
 
 const HUMAN_RULES = [
