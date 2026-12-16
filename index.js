@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.101';
+const ISM_VERSION = '3.34.102';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1406,12 +1406,9 @@ function buildQuietPrompt(tid, task, sections=[]) {
     const tracked = membershipTracked(tid);
     const msgs = threadMessages(tid);
     const oldPics = tracked ? scopedLines(tid, msgs.slice(0, Math.max(0, msgs.length - 40)).filter(m => m.img || m.pic).slice(-3), viewers,{compact:true,oldPhoto:true}) : [];
+    // Retain the latest 40 bubbles even if already summarized for main-chat injection.
     const recent=msgs.slice(-40);
-    const recentTail=new Set(msgs.slice(-30));
-    const summaryAudience=tracked?(store()?.threads?.[tid]?.summaryAudience||viewers):viewers;
-    const retained=recent.filter(m=>recentTail.has(m)||!sum||!m.s||
-        (tracked && viewers.some(id=>messageAudience(tid,m).includes(id)&&!summaryAudience.includes(id))));
-    const recentHistory = scopedLines(tid,retained,viewers,{compact:true}).join('\n');
+    const recentHistory = scopedLines(tid,recent,viewers,{compact:true}).join('\n');
     const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (tracked ? (oldPics.length ? oldPics.join('\n') + '\n' : '') : earlierPhotos(tid, 40,true)) + (recentHistory || '(no messages yet)');
     const cross = crossContext(tid);
     sections.push(['현재 대화방',history],...cross.map(s=>['다른 대화방',s]));
