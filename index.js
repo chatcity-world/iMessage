@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.130';
+const ISM_VERSION = '3.34.131';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -552,7 +552,12 @@ function linkedMailbox() { return ctx().chatMetadata?.[META_KEY] || null; }
 function otherMailbox() { return ctx().chatMetadata?.[mainLinkEnabled()?DETACHED_META_KEY:META_KEY] || null; }
 function mainRelationRecord(id) {
     const inherited=ctx().chatMetadata?.[DETACHED_META_KEY]?.inheritedMainRelations?.[id];
-    return (!mainLinkEnabled()&&settings().detachedKeepRelation?inherited:undefined) || linkedMailbox()?.rel?.[id];
+    if(inherited&&inheritanceEnabled()){
+        // Collective facts have explicit membership, not a guessed link from a shared club name.
+        const distance=sharedInheritedDistance(id);
+        return distance?{...inherited,distance}:inherited;
+    }
+    return linkedMailbox()?.rel?.[id];
 }
 function phoneMessageCreated(m) {
     const id=String(m?.id||'');
@@ -1476,7 +1481,7 @@ function groupSelectionRule(roster){
 // Parse numbers against the roster captured at the call, not against a later group membership.
 function splitGroupSelection(raw,roster){
     let selected=null;
-    let text=String(raw||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'').replace(/<responders\b[^>]*>([\s\S]*?)(?:<\/responders\s*>|(?=<reason\b|<\/?sms\b|$))/gi,(_,body)=>{
+    let text=String(raw||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'').replace(/<responders\b[^>]*>([\s\S]*?)(?:<\/responders\s*>|(?=<reason\b|<states\b|<\/?sms\b|$))/gi,(_,body)=>{
         const t=body.trim();
         if(!roster?.length)return '';
         if(/^none$/i.test(t)){selected=[];return '';}
@@ -1491,16 +1496,19 @@ function splitGroupSelection(raw,roster){
     return {text,selected};
 }
 function plannedGroupResponders(job){
-    const ids=job?.retryCheck?.detached?job.retryCheck.reservation?.responders:null;
-    return Array.isArray(ids)?new Set(ids):null;
+    const r=job?.retryCheck?.detached?job.retryCheck.reservation:null;
+    // Re-assess participation inside the existing generation call at a genuinely
+    // later window or after new user messages. Immediate decisions remain consistent.
+    if(r?.reassessResponders||(r?.id&&job?.tid&&threadMessages(job.tid).at(-1)?.id!==r.id))return null;
+    return Array.isArray(r?.responders)?new Set(r.responders):null;
 }
 function plannedGroupReasons(job,roster,reasons){
     const merged=new Map(reasons||[]);
     const prior=job?.retryCheck?.detached?job.retryCheck.reservation?.memberReasons:null;
     if(prior&&typeof prior==='object'){
         const planned=plannedGroupResponders(job);
-        roster.forEach((p,i)=>{
-            if(!planned?.has(p.id)&&prior[p.id])merged.set(i+1,prior[p.id]);
+        if(planned)roster.forEach((p,i)=>{
+            if(!planned.has(p.id)&&prior[p.id])merged.set(i+1,prior[p.id]);
         });
     }
     return merged;
@@ -1529,10 +1537,89 @@ function groupNonWriters(tid,target,roster,reasons,responders=new Set()){
     }
     return rows;
 }
+function availabilityPeople(contacts){
+    return [...new Map((contacts||[]).flatMap(p=>p?.type==='group'?groupMembers(p):p?[p]:[])
+        .filter(p=>p.type==='char'||p.type==='npc').map(p=>[p.id,p])).values()];
+}
+function availabilityRoster(tid){return availabilityPeople([contactById(tid)]);}
+function availabilityRevision(st){
+    if(mainLinkEnabled()){
+        const chat=linkedMainChat();
+        return 'linked:'+chat.length+':'+hash(JSON.stringify(chat.slice(-2).map(m=>[m.name,m.is_user,m.mes])))+':'+effectiveTimeMode();
+    }
+    return (inheritanceEnabled()?'inherited:'+(st?.inheritedStateRevision||''):'independent')+':'+(st?.clockRevision||0);
+}
+function availabilitySnapshot(people,reference=storyNow().getTime(),tid=''){
+    const st=store();
+    return {st,key:relationshipStoreKey(),revision:availabilityRevision(st),epoch:mainLinkEpoch,people:people.map(({id,name})=>({id,name})),
+        at:reference,wallAt:Date.now(),tid,clearEpoch:tid?threadClearEpoch(st,tid):0};
+}
+function availabilityStateRule(people,allowed=null){
+    const roster=people.map((p,i)=>!allowed||allowed.has(p.id)?(i+1)+'='+p.name:'').filter(Boolean).join(', ');
+    if(!roster)return '';
+    return 'After the normal output, append <states>N:short state; N:unknown</states> using only these person numbers: '+roster+'. Record each assessed person’s provisional physical activity/phone access NOW, NOT their future reply window, room-specific intent or private reasons. Max 6 words per state; unknown if unclear. Combine comma-separated numbers only when shared activity is supported; exceptions separate. New evidence can change a previous state.';
+}
+function availabilityHints(people,reference=storyNow().getTime()){
+    const st=store(),key=relationshipStoreKey(),revision=availabilityRevision(st),records=st?.availabilityByMode?.[key];
+    if(!records)return '';
+    const groups=new Map();
+    for(const {id,name} of availabilityPeople(people)){
+        const r=records[id];
+        // Age is a hint, not a lock or a scheduled recheck. Drop stale/rewound clocks
+        // and states from superseded main-story revisions; no background API request.
+        const age=Math.floor((reference-(r?.at??Infinity))/60000);
+        if(!r||r.revision!==revision||age<0||age>1440||!r.state)continue;
+        const k=JSON.stringify([r.state,age]);
+        if(!groups.has(k))groups.set(k,{state:r.state,age,names:[]});
+        groups.get(k).names.push(name);
+    }
+    const rows=[...groups.values()].sort((a,b)=>a.age-b.age).map(g=>g.names.join(', ')+': '+g.state+' ('+g.age+'m ago)');
+    const bounded=[];
+    for(const row of rows){if(estimateTokens([...bounded,row].join('; '))<=240)bounded.push(row);}
+    return bounded.length?'Last inferred personal states (provisional, reassess with elapsed time; new facts override; not a reply decision): '+bounded.join('; '):'';
+}
+function rememberAvailability(snapshot,states,writers=[]){
+    if(!snapshot)return false;
+    const {st,key,revision,epoch,people,at,wallAt,tid,clearEpoch}=snapshot;
+    if(!st||store()!==st||mainLinkEpoch!==epoch||key!==relationshipStoreKey()||revision!==availabilityRevision(st)||
+        (tid&&threadClearEpoch(st,tid)!==clearEpoch))return false;
+    const updated=new Map(states||[]);
+    const writersSet=new Set(writers);
+    // Actual phone use overrides a provisional contradictory availability inference.
+    people.forEach((p,i)=>{if(writersSet.has(p.id))updated.set(i+1,'phone used');});
+    if(!updated.size)return false;
+    const root=st.availabilityByMode ||= {};
+    const records=root[key] ||= {};
+    let changed=false;
+    for(const [n,value] of updated){
+        const id=people[n-1]?.id;
+        if(!id||!contactById(id)||records[id]?.wallAt>wallAt)continue;
+        if(tid&&!threadPeople(tid).includes(id))continue;
+        if(/^unknown[.!]?$/i.test(value)){
+            if(records[id]){delete records[id];changed=true;}
+        }else{
+            records[id]={state:fitEstimatedTokens(value,12),at,wallAt,revision,tid};changed=true;
+        }
+    }
+    // Bounded per mailbox, no accumulated state history.
+    for(const [id,r] of Object.entries(records))if(!contactById(id)||r.revision!==revision||at-r.at>86400000)delete records[id];
+    return changed;
+}
 function splitDecisionReason(raw) {
-    const memberReasons=new Map();
+    const memberReasons=new Map(),states=new Map();
     let reason='';
     let text=String(raw||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'');
+    // States are private per-character planning metadata, never displayable chat text.
+    text=text.replace(/<states\b[^>]*>([\s\S]*?)(?:<\/states\s*>|(?=<reason\b|<responders\b|<\/?sms\b|$))/gi,(_,body)=>{
+        for(const row of body.trim().split(/[;\n]+/)){
+            const m=row.trim().match(/^(\d+(?:\s*,\s*\d+)*)\s*:\s*([^<>]{1,80})$/);
+            if(!m)continue;
+            const value=m[2].replace(/\s+/g,' ').trim();
+            if(!value)continue;
+            for(const n of m[1].split(',').map(Number))if(Number.isSafeInteger(n)&&n>0)states.set(n,value);
+        }
+        return '';
+    }).replace(/<\/?states\b[^>]*>/gi,'').trim();
     // Strip diagnostic metadata BEFORE any bubble, translation, photo or reaction parser.
     // Tolerate an unfinished closing tag without displaying the diagnostic as a text.
     text=text.replace(/<reason\b([^>]*)>([\s\S]*?)(?:<\/reason\s*>|(?=<reason\b|<\/?sms\b|$))/gi,(_,attrs,value)=>{
@@ -1544,7 +1631,7 @@ function splitDecisionReason(raw) {
         }else if(clean&&!attrs.trim()&&!reason)reason=clean;
         return '';
     }).replace(/<\/?reason\b[^>]*>/gi,'').trim();
-    return {text,reason,memberReasons};
+    return {text,reason,memberReasons,states};
 }
 function logDecision(label,target,reason) {
     dlog(label,target||'',reason?'— '+reason:'— 사유 미제공');
@@ -1621,6 +1708,10 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
     const lines = [];
     const inheritedContexts=viewers.map(inheritedCharacterContext).filter(Boolean);
     for(const fact of inheritedContexts)sections.push(['메인 채팅 관계성',fact]);
+    const sharedContext=inheritedGroupContext(viewers,now.getTime());
+    const statePeople=availabilityRoster(tid);
+    const stateContext=availabilityHints(statePeople,now.getTime());
+    if(sharedContext)sections.push(['메인 채팅 관계성',sharedContext]);
     const common = [
         ...(!inheritanceEnabled()?[
             '- Keep each writer’s own location, companions and shared commitments consistent until newer confirmed facts change them. Distance from the user does not imply distance from a companion. For "with" questions, answer who is physically present NOW. Use the latest confirmed arrivals, departures and direct observations. A common schedule, destination or group membership does not establish proximity. Directly confirmed companions take priority over generic plans. If unknown, do not invent a yes or a no. Never infer a departure from a question, device time or an unsupported earlier denial. Only participants know these facts. Judge availability independently.',
@@ -1652,11 +1743,12 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
             `[OOC: Pause the roleplay for a moment. You are now writing messages in a phone group chat named "${tc.name}".`,
             `Members: ${[user, ...names].join(', ')}. ${user} is the user — never write ${user}'s messages.`,
             ...members.map(m => m.type === 'char'
-                ? `- ${m.name}: character card.${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`
-                : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`),
+                ? `- ${m.name}: character card.${relOf(m.id,true) ? ` With ${user}: ${relOf(m.id,true)}` : ''}`
+                : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}${relOf(m.id,true) ? ` With ${user}: ${relOf(m.id,true)}` : ''}`),
             ...(relOf(tid) ? [`Between the members right now: ${relOf(tid)}`] : []),
             ...HUMAN_RULES,
             timeContext(tid, now),
+            sharedContext,stateContext,
             ...(groupRoutines?[groupRoutines]:[]),
             pfpRule(),
             ...cross,
@@ -1680,6 +1772,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
                 '- Output '+(replyDecision&&!planned?'the <responders> selection, then ':'')+'only messages inside <sms></sms> or [NO_REPLY] if nobody writes, followed by the required diagnostics.',
                 groupReasonRule(members,planned?'for permitted members who do not write (other members were already judged)':'even when some members reply'),
             ] : [job_allowsNoReply(tid)?'- Output only messages inside <sms></sms> or a decision tag with its diagnostic reason. '+DECISION_REASON_RULE:'- Output only messages inside <sms></sms>; no notes.']),
+            ...(job_allowsNoReply(tid)?[availabilityStateRule(statePeople,planned|| (job?.pfpSenders?new Set(job.pfpSenders):null))]:[]),
             ']',
         );
     } else {
@@ -1692,10 +1785,11 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
                 `${name}:${tc.desc ? ` ${tc.desc}` : ''}${tc.voice ? ` Voice: ${tc.voice}` : ''}`,
             );
         }
-        if (relOf(tc?.id)) lines.push(`${name}'s relationship with ${user} right now: ${relOf(tc.id)}`);
+        if (relOf(tc?.id,true)) lines.push(`${name}'s relationship with ${user} right now: ${relOf(tc.id,true)}`);
         lines.push(...HUMAN_RULES);
         lines.push(
             timeContext(tid, now),
+            sharedContext,stateContext,
             pfpRule(),
             ...cross,
             `Text thread between ${name} and ${user} so far (oldest → newest):`, history, '',
@@ -1709,6 +1803,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
             knowCheckRule(tid),
             ...(job_allowsNoReply(tid)?['- For [NO_REPLY] or [SEEN] only: '+DECISION_REASON_RULE+' The reason is diagnostics, not a message. Put it outside <sms>.']:[]),
             job_allowsNoReply(tid)?'- Output only messages inside <sms></sms> or a decision tag with its diagnostic reason; no other notes.':'- Output only messages inside <sms></sms>; no notes.',
+            ...(job_allowsNoReply(tid)?[availabilityStateRule(statePeople)]:[]),
             ']',
         );
     }
@@ -3288,10 +3383,21 @@ function inheritedStorySnapshot(people,profiles=people.map(inheritedProfileEvide
     // Older collective references may name the affiliation rather than any member.
     // Reuse the same excerpt budget, including recognizable group names from cards.
     const groupNames=[...new Set(profiles.flatMap(profile=>profile.match(/\b[A-Z][A-Z0-9]{1,11}\b/g)||[]))];
-    if(groupNames.length)patterns.push(new RegExp('\\b(?:'+groupNames.map(reEsc).join('|')+')\\b','iu'));
-    patterns.push(/\b(?:team|club|crew|squad|group|staff|department|company|class|colleagues|teammates|members)\b|팀|부원|동료|동아리|부서|직원|단체|모임/iu);
-    const entries=[];
-    let budget=2400;
+    const collectivePatterns=[/\b(?:team|club|crew|squad|group|staff|department|company|class|colleagues|teammates|members)\b|팀|부원|동료|동아리|부서|직원|단체|모임/iu];
+    if(groupNames.length)collectivePatterns.unshift(new RegExp('\\b(?:'+groupNames.map(reEsc).join('|')+')\\b','iu'));
+    patterns.push(...collectivePatterns);
+    const entries=[],older=[];
+    // An ongoing collective stay can predate the recent scenes. Reallocate (never
+    // increase) the existing excerpt budget to a small local scan of older references.
+    let olderBudget=600;
+    for(let i=chat.length-31;i>=Math.max(0,chat.length-110)&&olderBudget>100;i--){
+        const m=chat[i],body=cleanStoryText(m.mes);
+        const excerpt=relevantNpcExcerpts(body,collectivePatterns,Math.min(300,olderBudget)).join(' … ').slice(0,Math.min(300,olderBudget));
+        if(!excerpt)continue;
+        olderBudget-=excerpt.length;
+        older.unshift((m.is_user?userName():(m.name||'Narrator'))+': '+excerpt);
+    }
+    let budget=1800+olderBudget;
     for(let i=recent.length-1;i>=0;i--){
         const m=recent[i],age=recent.length-1-i;
         const body=cleanStoryText(m.mes);
@@ -3307,13 +3413,13 @@ function inheritedStorySnapshot(people,profiles=people.map(inheritedProfileEvide
         if(excerpt)entries.unshift((m.is_user?userName():(m.name||'Narrator'))+': '+excerpt);
         if(!budget&&age>=11)break;
     }
-    const story=entries.join('\n\n');
+    const story=[...older,...entries].join('\n\n');
     return {signature:hash(JSON.stringify([chat.length,story])),story};
 }
 
 // Stable relationships and affiliations are retained across scene changes;
 // a last known situation is not a permanent activity or a live availability flag.
-const INHERITED_CONTEXT_SCHEMA = 2;
+const INHERITED_CONTEXT_SCHEMA = 3;
 // Local, bounded card evidence for the existing cached extractor only. A group name
 // in a scene may refer to members whose individual names never appear in that scene.
 function inheritedProfileEvidence(person){
@@ -3347,6 +3453,83 @@ function inheritanceEnabled(){
     return !mainLinkEnabled()&&!!settings().detachedKeepRelation;
 }
 
+function inheritedGroups(){
+    if(!inheritanceEnabled())return [];
+    return (store()?.inheritedGroups||[]).filter(g=>g?.schema===INHERITED_CONTEXT_SCHEMA&&Array.isArray(g.members));
+}
+function sharedInheritedDistance(id){
+    const distances=[...new Set(inheritedGroups().filter(g=>g.members.includes(id)&&g.distance).map(g=>g.distance))];
+    return distances.length===1?distances[0]:'';
+}
+function inheritedGroupApplies(g,id){
+    if(!g.members.includes(id))return false;
+    const base=mainRelationRecord(id);
+    const own=relationshipRecord(store(),id);
+    // A confirmed independent-phone separation change supersedes the old group baseline.
+    return (own?.distance||'')===(base?.distance||'');
+}
+function parseInheritedGroups(raw,people,previous,reference){
+    const lines=String(raw||'').split(/\r?\n/).map(l=>l.trim()).filter(l=>/^SHARED\s*:/i.test(l));
+    const result=[],ids=new Set();
+    let valid=false,explicitNone=false;
+    for(const line of lines){
+        const body=line.replace(/^SHARED\s*:\s*/i,'');
+        if(/^NONE[.!]?$/i.test(body)){valid=true;explicitNone=true;continue;}
+        const fields=body.split('|||').map(v=>v.trim());
+        if(fields.length!==4||!fields[0]||!/^\d+(?:\s*,\s*\d+)*$/.test(fields[1]))continue;
+        const numbers=fields[1].split(',').map(Number);
+        if(numbers.some(n=>n<1||n>people.length))continue;
+        const name=fitEstimatedTokens(fields[0],16),key=normText(name);
+        if(!key||ids.has(key))continue;
+        ids.add(key);valid=true;
+        const prev=previous.find(g=>normText(g.name)===key);
+        const distance=parseInheritedContextField(fields[2],prev?.distance,35);
+        const situation=/^UNCHANGED[.!]?$/i.test(fields[3])?(prev?.situation||''):parseInheritedContextField(fields[3],'',25,true);
+        if(!distance&&!situation)continue;
+        result.push({name,members:[...new Set(numbers.map(n=>people[n-1].id))],distance,situation,
+            at:/^UNCHANGED[.!]?$/i.test(fields[3])?(prev?.at||reference):reference,schema:INHERITED_CONTEXT_SCHEMA});
+    }
+    // An omitted/malformed group section is not an instruction to erase known ongoing travel.
+    if(!valid)return null;
+    if(!explicitNone||result.length)for(const g of previous){
+        if(!ids.has(normText(g.name))&&g.distance){
+            const members=g.members.filter(id=>people.some(p=>p.id===id));
+            if(members.length)result.push({...g,members,situation:''});
+        }
+    }
+    return result;
+}
+function localClockFromSources(sources,reference=Date.now()){
+    for(const source of sources){
+        const zones=[...new Set(String(source||'').match(/\b[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+\b/g)||[])];
+        if(zones.length!==1)continue;
+        try{
+            const local=new Intl.DateTimeFormat('en-GB',{timeZone:zones[0],weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(reference));
+            return 'Local clock ('+zones[0]+'): '+local;
+        }catch{}
+    }
+    return '';
+}
+function inheritedGroupContext(ids,reference=Date.now()){
+    const wanted=new Set(ids),lines=[];
+    for(const g of inheritedGroups()){
+        const members=g.members.filter(id=>wanted.has(id)&&inheritedGroupApplies(g,id)).map(threadName);
+        if(!members.length)continue;
+        const age=Math.max(0,Math.floor((reference-(g.at||reference))/60000));
+        lines.push(g.name+' ('+members.join(', ')+'): '+[
+            g.distance?'Ongoing separation: '+g.distance:'',
+            g.situation?'Last known shared situation (not live availability; extracted '+age+'m ago): '+g.situation:'',
+            localClockFromSources([g.situation,g.distance],reference),
+        ].filter(Boolean).join('; '));
+    }
+    return lines.length?'Established collective facts (only listed members; individual exceptions and newer evidence override):\n'+lines.join('\n'):'';
+}
+function hasSharedDistance(id){
+    return inheritedGroups().some(g=>g.distance&&inheritedGroupApplies(g,id));
+}
+function hasSharedClock(id){
+    return inheritedGroups().some(g=>inheritedGroupApplies(g,id)&&localClockFromSources([g.situation,g.distance]));
+}
 async function ensureInheritedMainRelations(contacts){
     if(!inheritanceEnabled()||apiPaused())return;
     const st=store(),epoch=mainLinkEpoch;
@@ -3365,6 +3548,7 @@ async function ensureInheritedMainRelations(contacts){
             delete record.sharedFacts;
             delete record.revision;
         }
+        if(Array.isArray(st.inheritedGroups))st.inheritedGroups=st.inheritedGroups.filter(g=>g.distance).map(g=>({...g,situation:''}));
         inheritedRelationAttempts.delete(st);
         return;
     }
@@ -3388,41 +3572,58 @@ async function ensureInheritedMainRelations(contacts){
             delete prior.revision;
         }
     }
+    const previousGroups=inheritedGroups();
     const work=(async()=>{
         try{
             const prompt=[
                 'Extract only compact relationship and situation facts for an independent messenger. Do not retell events, list schedules or assess who is physically together.',
                 'Main story evidence (chronological; excerpts may be incomplete):\n'+story,
-                'For every listed character, including the main character and NPCs, extract facts that person actually knows. Do not turn third-person narration or a mention into firsthand knowledge. Preserve stable prior facts unless contradicted; prefer newer evidence. Use only these five fields:',
+                'For every listed character, including the main character and NPCs, extract facts that person actually knows. Do not turn third-person narration or a mention into firsthand knowledge. Preserve stable prior facts unless contradicted; prefer newer evidence. First identify shared group facts, then individual fields:',
                 'Relationship with '+userName()+': for EACH main character AND EACH NPC, record their own relationship and current dynamic with the user (user–main character and user–NPC alike; max 25 words). Do not skip NPC-to-user relationships.',
-                'Long-term physical separation: ongoing distance, overseas stay or assignment, established destination, duration, and local timezone/time difference (max 25 words). Include the IANA timezone (e.g. Europe/London) for an unambiguously known destination; never guess. Members in the same established destination must have the same timezone. Retain until confirmed ended; use ENDED for a confirmed ending, CORRECTED_NONE only if evidence shows the old separation never applied. Never infer a return from elapsed device time or invent a location or date.',
+                'Long-term physical separation: ongoing distance, overseas stay or assignment, established destination, duration, and local timezone/time difference (max 25 words). Include the IANA timezone (e.g. Europe/London) for an unambiguously known destination; never guess. Members in the same established destination must have the same timezone. Retain until confirmed ended; use ENDED for a confirmed ending, CORRECTED_NONE only if evidence shows the old separation never applied. Never infer a return from elapsed device time or invent a location or date. A relationship duration is NOT a travel duration. Use GROUP for separation explicitly covered by a SHARED record instead of duplicating it.',
                 'Other character relationships: names and established relationships/dynamics with other characters, including main character–NPC and NPC–NPC (max 25 words). Record mutually known relationships from both perspectives; do not disclose secret feelings or private facts to someone who does not know them.',
                 'Affiliations: established teams, workplaces, schools, friend groups and roles (max 12 words). Establish actual membership from the card evidence, prior affiliations and story together.',
-                'Resolve the scope of collective statements: when evidence establishes a whole group is doing something or staying somewhere, apply that known location, activity and any ongoing distance/timezone to EACH established member in scope, even if not individually named. A subset or one member is not the whole group. Explicit individual exceptions, departures and newer facts override collective facts and stale cached guesses. Shared activity or affiliation alone is not proof of exact co-presence or identical availability. Do not invent group membership, shared commitments or individual exceptions.',
-                'Latest own situation: last established location and activity only (max 18 words); include the IANA timezone if the current location is unambiguous; omit event history, future schedules, speculative availability and separate companion lists. Use UNKNOWN if no current evidence.',
+                'Resolve collective statements BEFORE individual extraction. A confirmed whole-group activity, location or long-term stay belongs in ONE separate SHARED row. Use actual affiliation evidence to list EVERY established member in scope even if not individually named in the recent scene. Distinguish affiliations, subgroups and selected participants: one member’s trip is not itself a team trip. Explicit individual exceptions, departures and newer facts override stale guesses; exclude exceptions from that shared record. Shared membership never proves precise proximity, identical individual activity or availability.',
+                'SHARED fields: group name (max 8 words) ||| comma-separated roster numbers in scope ||| ongoing separation with destination, duration only if established, IANA timezone (max 25 words), or NONE ||| latest common location/activity with IANA timezone if known (max 18 words), or UNKNOWN. Retain confirmed past ongoing group separation until contradicted; UNCHANGED preserves a prior field, ENDED clears it. Use the exact prior group name and include each still-relevant prior group even if not newly mentioned; use ENDED on its row for a confirmed end. Use SHARED: NONE only when no collective facts apply. No event history or future schedule. Never assume a specific group member is available.',
+                'Latest own situation: last established location and activity only (max 18 words); include the IANA timezone if the current location is unambiguous; omit event history, future schedules, speculative availability and separate companion lists. Use GROUP if entirely covered by a SHARED record, UNKNOWN if no current individual evidence.',
                 'For all fields except situation: use UNCHANGED if nothing new is established; use NONE for a confirmed absence of connections or affiliations. For separation, NONE means not established (not a correction). No absolute story timestamps, quotes or narrative.',
                 ...need.map(({p,names,prior,linked,profile},i)=>`${i+1}. ${names} (${p.type==='npc'?'NPC':'main character'}) — prior: ${prior?.text||'unknown'} | ${prior?.distance||'unknown'} | ${prior?.connections||'unknown'} | ${prior?.affiliations||'unknown'}${linked&&(linked.text!==prior?.text||linked.distance!==prior?.distance)?'; linked cache (may be stale): '+(linked.text||'unknown')+' | '+(linked.distance||'unknown'):''}${profile?'; card evidence: '+profile:''}`),
-                'Output exactly one line per numbered person: number: user relationship ||| long-term separation ||| other character relationships ||| affiliations ||| last known situation. English only, no extra lines.',
+                ...previousGroups.map(g=>'Prior SHARED: '+g.name+' ||| '+g.members.map(id=>people.findIndex(p=>p.id===id)+1).filter(n=>n>0).join(',')+' ||| '+(g.distance||'NONE')+' ||| '+(g.situation||'UNKNOWN')),
+                'Output SHARED: group name ||| roster numbers ||| ongoing separation ||| latest common situation (one row per group), or SHARED: NONE. Then exactly one line per numbered person: number: user relationship ||| long-term separation ||| other character relationships ||| affiliations ||| last known situation. English only, no extra lines.',
             ].join('\n');
             const raw=String(await callRaw(prompt,{type:'관계성 최신 서사 반영'})||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'');
             if(!valid()||inheritedStorySnapshot(people,profiles).signature!==signature)return;
             let changed=false;
+            const parsedGroups=parseInheritedGroups(raw,people,previousGroups,Date.now());
+            if(parsedGroups!==null){
+                // A contradictory explicit individual correction wins even if the extractor
+                // accidentally left that person in a collective separation row.
+                const exceptions=new Set(need.filter((_,i)=>{
+                    const line=raw.match(new RegExp('^\\s*[-*]?\\s*'+(i+1)+'[.):：]\\s*(.+)$','m'))?.[1];
+                    return /^(?:ended|corrected_none)[.!]?$/i.test(String(line||'').split('|||')[1]?.trim()||'');
+                }).map(({p})=>p.id));
+                for(const g of parsedGroups)if(g.distance)g.members=g.members.filter(id=>!exceptions.has(id));
+                st.inheritedGroups=parsedGroups.filter(g=>g.members.length);changed=true;
+            }
             for(const [i,{p,prior}] of need.entries()){
                 const line=raw.match(new RegExp('^\\s*[-*]?\\s*'+(i+1)+'[.):：]\\s*(.+)$','m'))?.[1];
                 const fields=String(line||'').split('|||').map(v=>v.trim());
                 if(fields.length!==5||fields.some(v=>!v))continue;
                 const [rel,field,connections,affiliations,situation]=fields;
                 const text=/^(?:unchanged|unknown|none|n\/a)[.!]?$/i.test(rel)?(prior?.text||''):rel.slice(0,220);
-                const distance=/^(?:ended|corrected_none)[.!]?$/i.test(field)?'':/^(?:unchanged|unknown|none|n\/a)[.!]?$/i.test(field)?(prior?.distance||''):field.slice(0,250);
+                const correction=/^(?:ended|corrected_none)[.!]?$/i.test(field);
+                if(correction&&parsedGroups===null)for(const g of previousGroups)if(g.distance)g.members=g.members.filter(id=>id!==p.id);
+                const covered=!correction&&(parsedGroups??previousGroups).some(g=>g.distance&&g.members.includes(p.id));
+                const distance=covered||/^(?:ended|corrected_none)[.!]?$/i.test(field)?'':/^(?:unchanged|unknown|none|n\/a|group)[.!]?$/i.test(field)?(prior?.distance||''):field.slice(0,250);
                 records[p.id]={text,distance,
                     connections:parseInheritedContextField(connections,prior?.connections,45),
                     affiliations:parseInheritedContextField(affiliations,prior?.affiliations,20),
-                    situation:parseInheritedContextField(situation,'',30,true),
+                    situation:/^GROUP[.!]?$/i.test(situation)?'':parseInheritedContextField(situation,'',30,true),
                     contextSchema:INHERITED_CONTEXT_SCHEMA,revision};
                 changed=true;
                 dlog('current inherited relation',p.name,distance||'(no ongoing separation)');
             }
-            if(changed)await persist();
+            if(changed){st.inheritedStateRevision=revision;await persist();}
         }catch(e){dlog('inherited relationship analysis error',String(e?.message||e));noteApiError(e);}
     })();
     inheritedRelationWork.set(st,work);
@@ -3434,27 +3635,19 @@ function inheritedLocalClock(id,r,reference=Date.now()){
     if(!inheritanceEnabled())return '';
     const base=mainRelationRecord(id);
     if(base?.contextSchema!==INHERITED_CONTEXT_SCHEMA)return '';
-    // If confirmed phone events changed the separation, do not reuse the older story timezone.
     const sources=r?.distance===(base.distance||'')?[base.situation,r?.distance]:[r?.distance];
-    for(const source of sources){
-        const zones=[...new Set(String(source||'').match(/\b[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+\b/g)||[])];
-        if(zones.length!==1)continue;
-        try{
-            const local=new Intl.DateTimeFormat('en-GB',{timeZone:zones[0],weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(reference));
-            return 'Local clock ('+zones[0]+'): '+local;
-        }catch{}
-    }
-    return '';
+    const shared=inheritedGroups().filter(g=>inheritedGroupApplies(g,id)).flatMap(g=>[g.situation,g.distance]);
+    return localClockFromSources([...sources,...shared],reference);
 }
-function relationshipPlanningHint(id,reference=Date.now()){
+function relationshipPlanningHint(id,reference=Date.now(),omitShared=false){
     const r=relationshipRecord(store(),id);
-    return [fitEstimatedTokens(r?.text,35),r?.distance?'Ongoing separation: '+r.distance:'',inheritedCharacterContext(id),inheritedLocalClock(id,r,reference)].filter(Boolean).join('; ');
+    return [fitEstimatedTokens(r?.text,35),r?.distance&&!hasSharedDistance(id)?'Ongoing separation: '+r.distance:'',inheritedCharacterContext(id),!hasSharedClock(id)?inheritedLocalClock(id,r,reference):'',...(!omitShared?[inheritedGroupContext([id],reference)]:[])].filter(Boolean).join('; ');
 }
 function candidateRelationshipHints(c,seen){
     const hintFor=p=>{
         if(seen?.has(p.id))return '';
         seen?.add(p.id);
-        return relationshipPlanningHint(p.id);
+        return relationshipPlanningHint(p.id,Date.now(),true);
     };
     if(c.type!=='group')return hintFor(c);
     return [fitEstimatedTokens(relOf(c.id),35),...groupMembers(c).map(p=>{
@@ -3486,9 +3679,9 @@ function inheritedCharacterContext(id){
         record.situation?'Last known situation (not live availability): '+record.situation:'',
     ].filter(Boolean).join('; ');
 }
-function relOf(id) {
+function relOf(id,omitShared=false) {
     const r=relationshipRecord(store(),id);
-    return [r?.text,!mainLinkEnabled()&&r?.distance?'Ongoing separation: '+r.distance:'',inheritedCharacterContext(id),inheritedLocalClock(id,r)].filter(Boolean).join('; ');
+    return [r?.text,!mainLinkEnabled()&&r?.distance&&!hasSharedDistance(id)?'Ongoing separation: '+r.distance:'',inheritedCharacterContext(id),!hasSharedClock(id)?inheritedLocalClock(id,r):'',...(!omitShared?[inheritedGroupContext([id])]:[])].filter(Boolean).join('; ');
 }
 function parseRelationshipLine(raw, prior) {
     const [rawText,...rest]=String(raw||'').split('|||');
@@ -3545,6 +3738,7 @@ async function ensureRelations(tid) {
         cards ? `Character info:\n${cards}\n` : '',
         npcProfiles ? 'NPC profiles:\n'+npcProfiles : '',
         inheritedContexts ? 'Inherited character context (each person knows only their own facts; newer phone evidence takes precedence):\n'+inheritedContexts : '',
+        inheritedGroupContext(relevant.map(p=>p.id)),
         story ? 'Relevant story (only facts actually involving each person):\n'+story : '',
         relevantTexts ? 'Recent conversation (respect Known only labels):\n'+relevantTexts : '',
         'Do not invent relationships or assume that a mentioned person witnessed a scene; retain prior relationship when evidence is unchanged.',
@@ -3592,6 +3786,7 @@ async function runQueue() {
             setTyping(job.tid, true);
             // (문자 생성은 이제 메인 프롬프트를 안 써서 메인 채팅용 문자 내용을 비우지 않음 — 비우면 그 사이 메인 답이 문자 내용을 못 봄)
             let items = [];
+            const reactionWriters=new Set();
             let groupResult=null;
             const replyTarget=threadMessages(job.tid).at(-1);
             const replyMessageId=!job.fixedLines&&(job.allowNoReply||job.allowUserLines)&&replyTarget?.sender==='user'?replyTarget.id:null;
@@ -3626,6 +3821,7 @@ async function runQueue() {
                 if(groupJob&&replyMessageId&&!job.pfpSenders)groupResult={roster:replyRoster(job.tid),responders:new Set()};
                 const promptSections=[];
                 let prompt = buildQuietPrompt(job.tid, job.task,promptSections,job);
+                let stateSnapshot=!job.fixedLines&&currentJobNoReply?availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid):null;
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
                 try {
@@ -3652,6 +3848,7 @@ async function runQueue() {
                     if(groupResult)groupResult.roster=replyRoster(job.tid);
                     const retrySections=[];
                     let p2 = buildQuietPrompt(job.tid, job.task,retrySections,job);
+                    if(stateSnapshot)stateSnapshot=availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
                     raw = String(await callTexts(job.tid, p2, null,retrySections,job.fixedLines,job.task,job) || '');
                 }
@@ -3677,7 +3874,7 @@ async function runQueue() {
                         let who = null;
                         if (tcx?.type === 'group') who = groupMembers(tcx).find(mm => nm && nameMatches(mm.name, nm.trim()))?.id;
                         else who = tcx?.id;
-                        if (who && (!permitted||permitted.has(who)) && (!job.pfpSenders||job.pfpSenders.includes(who)) && (!groupJob || (initialMembers.has(who) && messageAudience(job.tid, lastMine).includes(who)))) { setReaction(job.tid, lastMine.id, who, r, false); job.reacted = true; dlog('react', threadName(who), r); }
+                        if (who && (!permitted||permitted.has(who)) && (!job.pfpSenders||job.pfpSenders.includes(who)) && (!groupJob || (initialMembers.has(who) && messageAudience(job.tid, lastMine).includes(who)))) { setReaction(job.tid, lastMine.id, who, r, false); job.reacted = true; reactionWriters.add(who); dlog('react', threadName(who), r); }
                         return '';
                     });
                 }
@@ -3713,6 +3910,12 @@ async function runQueue() {
                 if(job.pfpSenders)items=items.filter(it=>job.pfpSenders.includes(it.sender)&&!it.groupAction&&!it.wallpaperAction&&!it.leave);
                 const th0 = thread(job.tid);
                 const others = items.filter(x => x.sender !== 'user');
+                if(!notMine&&(others.length||nr||job.reacted)){
+                    // Respect an immediate preselected set: do not overwrite prior states of unassessed group members.
+                    const allowed=planned||(job.pfpSenders?new Set(job.pfpSenders):null);
+                    const states=allowed?new Map([...(decision.states||[])].filter(([n])=>allowed.has(stateSnapshot?.people?.[n-1]?.id))):decision.states;
+                    if(rememberAvailability(stateSnapshot,states,[...others.map(x=>x.sender),...reactionWriters]))await persist();
+                }
                 if (notMine) {
                     // 유저 폰으로 온 문자가 아님 → 아무것도 안 함
                     items = [];
@@ -4224,6 +4427,7 @@ function pendingRetryPrompt(tid) {
         LIFE_RULE,
         timeContext(tid,storyNow()),
         people?'Current recipients: '+fitEstimatedTokens(people,85):'',
+        availabilityHints(members),
         story?'Recent story evidence (may be incomplete):\n'+story:'',
         texts?'Recent messages in this chat (oldest to newest; Known only labels restrict each recipient):\n'+texts:'',
         routines,
@@ -4231,17 +4435,19 @@ function pendingRetryPrompt(tid) {
         'Is at least one intended recipient now plausibly free and willing to answer? Respect established schedules and the latest story and message facts. Never assume an activity is finished just because time passed. Do not invent facts or advance time.',
         'Output [READY] if someone plausibly can reply, or evidence is unclear (the full generator will decide). [WAIT] only if all relevant recipients are clearly still unavailable or not replying. [SEEN] only if clearly read but deliberately left unanswered; do not invent a read receipt. No actual messages.',
         tc?.type==='group'?groupReasonRule(members,'only if nobody replies now'):DECISION_REASON_RULE,
+        availabilityStateRule(members),
     ].filter(Boolean).join('\n');
 }
 async function checkPendingReply(job) {
     if(!pendingRetryValid(job)||apiPaused())return false;
     const roster=replyRoster(job.tid);
-    let outcome='READY',reason='',reasons;
+    let outcome='READY',reason='',reasons,states,validDecision=false;
+    const stateSnapshot=availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid);
     try {
         const prompt=pendingRetryPrompt(job.tid);
         const decision=splitDecisionReason(await callRaw(prompt,{type:'미응답 재시도 판단',tid:job.tid}));
         const tag=decision.text.match(/^\[(READY|WAIT|SEEN)\]$/i);
-        reasons=decision.memberReasons;
+        reasons=decision.memberReasons;states=decision.states;validDecision=!!tag;
         outcome=tag?tag[1].toUpperCase():'READY';
         reason=tag?decision.reason:'응답 형식 오류: 문자 생성에서 다시 판단';
     } catch(e) {
@@ -4251,7 +4457,8 @@ async function checkPendingReply(job) {
         return false;
     }
     if(!pendingRetryValid(job))return false;
-    if(logReplyReason(job.tid,({READY:'ready',WAIT:'silent',SEEN:'seen'}[outcome]),reason,null,job.retryCheck.last.id,{roster,reasons}))void persist();
+    const stateChanged=validDecision&&rememberAvailability(stateSnapshot,states);
+    if(logReplyReason(job.tid,({READY:'ready',WAIT:'silent',SEEN:'seen'}[outcome]),reason,null,job.retryCheck.last.id,{roster,reasons})||stateChanged)void persist();
     if(outcome==='READY'){
         // Independent API calls: use the unchanged generation prompt, not the preflight prompt or its evidence twice.
         await waitMainIdle();
@@ -4287,8 +4494,9 @@ function armDetachedReply(th,first,now=Date.now()){
 }
 function parseDetachedReplyPlan(raw,reference=Date.now(),roster=[]){
     const participation=splitGroupSelection(raw,roster);
-    const {text:value,reason,memberReasons}=splitDecisionReason(participation.text);
+    const {text:value,reason,memberReasons,states}=splitDecisionReason(participation.text);
     const detail=reason?{reason}:{};
+    if(states.size)detail.states=states;
     if(memberReasons.size)detail.memberReasons=memberReasons;
     if(/^\[(NO_REPLY|SEEN)\]$/i.test(value))return {silent:true,seen:/^\[SEEN\]$/i.test(value),...detail};
     if(roster.length){
@@ -4329,17 +4537,19 @@ function detachedReplyPlanPrompt(tid,reference=Date.now()){
     }
     const cross=other.sort((a,b)=>comparePhoneMessages(a.m,b.m)).slice(-4).map(({m,oid,known})=>
         '[Known only to '+known.map(threadName).join(', ')+'] '+threadName(oid)+': '+fitEstimatedTokens(lineForPrompt(m,oid),45)).join('\n');
-    const people=members.map(p=>{const hint=relationshipPlanningHint(p.id,reference);return p.name+(hint?': '+hint:'');}).join('; ');
+    const people=members.map(p=>{const hint=relationshipPlanningHint(p.id,reference,true);return p.name+(hint?': '+hint:'');}).join('; ');
     return [
         'Decide ONCE when the first unanswered user text in '+(threadLabel(tid)||threadName(tid))+' will receive a reply. This is a scheduling decision, not a request to write texts.',
         LIFE_RULE,detachedMessengerRule(),timeContext(tid,new Date(reference)),
         people?'Recipients: '+people:'',
+        inheritedGroupContext(viewers,reference),availabilityHints(members,reference),
         routineHintsForCandidates(tc?[tc]:[]),
         texts?'Recent messages in this room:\n'+texts:'',
         cross?'Recent messages from connected rooms (obey knowledge labels):\n'+cross:'',
         ...(tc?.type==='group'?[GROUP_PARTICIPATION_RULE,groupSelectionRule(members),'Choose the earliest realistic reply window among individuals. Select only the members who would participate at that window, not everyone who might reply at a later time. The remaining members need individual non-response reasons even when some reply now.']:[]),
         'Choose when at least one recipient would realistically check and answer, based on their own routine, obligations, local time and texting habits. If available now, output [REPLY_NOW]. Otherwise output [REPLY_AT: YYYY-MM-DD HH:mm] with the exact future date and 24-hour time on the DEVICE CLOCK shown above (convert from the character’s local time if different), within the next seven days. Choose a natural moment for them to check their phone, not automatically the start or end of a scheduled activity or a round clock time. Natural timing may vary with breaks, transitions, travel and mood; round times are fine when appropriate. Do not force delays, invent exact appointments or assume a task finishes on time. If they would not reply at all, output [NO_REPLY], or [SEEN] only if deliberately left unanswered after reading. Never write actual messages.',
         tc?.type==='group'?groupReasonRule(members,'for every nonparticipant in the selected reply window (for NO_REPLY or SEEN, everyone)'):DECISION_REASON_RULE,
+        availabilityStateRule(members),
     ].filter(Boolean).join('\n');
 }
 function detachedReservationValid(st,tid,th,r,epoch){
@@ -4394,6 +4604,7 @@ function processDetachedReplies(){
                 await persist();
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
                 const plannedAt=Date.now(),roster=replyRoster(tid);
+                const stateSnapshot=availabilitySnapshot(availabilityRoster(tid),plannedAt,tid);
                 let plan=null,planFailure='';
                 try{
                     const raw=await callRaw(detachedReplyPlanPrompt(tid,plannedAt),{type:'답장 시각 판단',tid});
@@ -4402,6 +4613,7 @@ function processDetachedReplies(){
                 }
                 catch(e){noteApiError(e);planFailure='답장 시각을 판단하는 요청에 실패했어요.';dlog('detached reply planning error',String(e?.message||e));}
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
+                if(plan)rememberAvailability(stateSnapshot,plan.states);
                 if(!plan||plan.silent){
                     logReplyReason(tid,!plan?'failed':plan.seen?'seen':'silent',plan?.reason||(!plan?(planFailure||'모델이 유효한 답장 판단을 반환하지 않았어요.'):''),null,th.messages.at(-1)?.id,plan?{roster,reasons:plan.memberReasons}:null);
                     if(plan?.seen&&contactById(tid)?.type!=='group'){
@@ -4414,6 +4626,7 @@ function processDetachedReplies(){
                 r.state='waiting';r.dueAt=Math.max(plan.dueAt,r.sinceAt+Math.max(300,+settings().replyDelay||1500));
                 if(Array.isArray(plan.responders)){
                     r.responders=plan.responders;
+                    r.reassessResponders=plan.dueAt>plannedAt;
                     r.memberReasons=Object.fromEntries(roster.map((p,i)=>[p.id,plan.memberReasons?.get(i+1)]).filter(([,v])=>v));
                 }
                 if(plan.dueAt-plannedAt>60000)logReplyReason(tid,'deferred',plan.reason,null,th.messages.at(-1)?.id,{roster,reasons:plan.memberReasons});
@@ -4676,23 +4889,26 @@ async function initiatePfp(st) {
         }).filter(Boolean).join('; ');
         if(!eventText)return;
         const story=linkedMainChat().filter(m=>!m.is_system&&m.mes).slice(-4).map(m=>(m.is_user?userName():m.name||'')+': '+String(m.mes).slice(-2200)).join('\n\n');
-        const peopleText=people.map((p,i)=>(i+1)+'. '+p.name+' — '+[p.desc,p.voice,relOf(p.id)].filter(Boolean).join(' / ')).join('\n');
+        const peopleText=people.map((p,i)=>(i+1)+'. '+p.name+' — '+[p.desc,p.voice,relOf(p.id,true)].filter(Boolean).join(' / ')).join('\n');
         const roomText=rooms.map((r,i)=>(i+1)+'. '+r.name+(r.type==='group'?' (group; '+groupMembers(r).map(p=>p.name).join(', ')+')':' (private)')+'; allowed person numbers: '+choices.filter(c=>c.room===i+1).map(c=>c.person).join(', ')+((r.type==='group'||!inheritanceEnabled())&&relOf(r.id)?'; relationship: '+relOf(r.id):'')+'; recent: '+threadMessages(r.id).slice(-3).map(m=>lineForPrompt(m,r.id)).join(' / ').slice(-550)).join('\n');
         const prompt=[
             'Decide whether anyone would spontaneously send a text specifically because of these profile picture changes. This is an optional event, not a request to produce messages.',
             'Change: '+eventText,'Latest story: '+(story||'(none)'),timeContext('',storyNow()),detachedMessengerRule(),
-            'People (numbered):\n'+peopleText,'Chat destinations (numbered):\n'+roomText,
-            routineHintsForCandidates(people),
+            'People (numbered):\n'+peopleText,inheritedGroupContext(people.map(p=>p.id)),'Chat destinations (numbered):\n'+roomText,
+            routineHintsForCandidates(people),availabilityHints(people),
             'Select zero, one or multiple individual people, including people who would start a topic in a group chat. Each selected person must be physically apart from the user, plausibly free to text, and have a genuinely natural reason to contact them about THIS change based on personality, current relationship, mood and circumstances. If availability is unclear, do not select them. In linked mode, also require evidence of physical separation.',
             'A distant acquaintance, awkward or strained relationship, conflict, indifference, being busy, asleep, in class, driving, or simply having no reason to comment can mean nobody texts. Do not force positive or negative reactions. A group being available does not mean its members would text. A person may show off their own new picture only if naturally motivated.',
             'Choose at most one destination per person. Use only the allowed person numbers in each room. Different people can choose the same group or different private/group chats. Do not create unrelated conversations or duplicate a reaction in multiple chats.',
             'Return <picks>[{"person":1,"room":2}]</picks> with the chosen number pairs, or <picks>[]</picks> if nobody would text.',
-            DECISION_REASON_RULE
-        ].join('\n');
+            DECISION_REASON_RULE,availabilityStateRule(people)
+        ].filter(Boolean).join('\n');
+        const stateSnapshot=availabilitySnapshot(people);
         const raw=await callRaw(prompt,{type:"프로필 반응 판단"});
         if(store()!==st||!settings().autoFirst||!settings().enabled||epoch!==pfpEpoch||linkEpoch!==mainLinkEpoch)return;
         const decision=splitDecisionReason(raw);
         const routes=parsePfpPicks(decision.text,choices);
+        if(/<picks>[\s\S]*?<\/picks>/i.test(decision.text)&&rememberAvailability(stateSnapshot,decision.states))await persist();
+        if(store()!==st||epoch!==pfpEpoch||linkEpoch!==mainLinkEpoch)return;
         logDecision(routes.length?'프로필 선톡 선택':'프로필 선톡 없음',routes.flatMap(r=>r.senders.map(threadName)).join(', '),decision.reason);
         const snapshot=events.map(({id,at,eventId})=>({id,at,eventId}));
         for(const route of routes){
@@ -4737,6 +4953,9 @@ async function maybeInitiate(reason) {
         const timing = idle ? idleStoryContext() : '';
         const activityAt = idleActivityAt(st);
         const seenRelationshipPeople=inheritanceEnabled()?new Set():undefined;
+        const statePeople=availabilityPeople(cands);
+        const sharedContext=inheritedGroupContext(statePeople.map(p=>p.id),now.getTime());
+        const stateContext=availabilityHints(statePeople,now.getTime());
         const list = cands.map(c => {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
             const hints=!mainLinkEnabled()?candidateRelationshipHints(c,seenRelationshipPeople):'';
@@ -4756,10 +4975,10 @@ async function maybeInitiate(reason) {
             timing,
             detachedMessengerRule(),
             `Candidates:\n${list}`,
-            routineHints,
+            sharedContext,stateContext,routineHints,
             'Pick only someone physically apart from the user, realistically available according to their own routine and current story, with a natural reason to text. Never assume a task finished or advance time merely to justify a text. If busy, asleep, together, or no reason, pick NONE. Do not repeat old messages.',
             'Output <pick>exact name</pick> or <pick>NONE</pick>.',
-            DECISION_REASON_RULE,
+            DECISION_REASON_RULE,availabilityStateRule(statePeople),
         ].filter(Boolean).join('\n') : [
             `A question about ${userName()}'s phone in an ongoing story.`,
             'Latest story:', story || '(none)', '',
@@ -4768,13 +4987,13 @@ async function maybeInitiate(reason) {
             detachedMessengerRule(),
             mainLinkEnabled()?`Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`:`Based on the phone conversations, relationships, routines and actual time, would anyone realistically text ${userName()} now?`,
             list,
-            routineHints,
+            sharedContext,stateContext,routineHints,
             'Consider each candidate’s own occupation, routine, day/time and texting habits; current scenes and plans override typical patterns. No invented completed events or forced check-ins.',
             reason === 'texting' ? `${userName()} recently sent a text.` : '',
             reason === 'return' ? `${userName()} just picked up their phone again after a while of no texting. Time may have passed in the story since the last text — someone may text about what happened meanwhile (finished practice, got home, etc.), or nobody.` : '',
             `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone if it would be natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, keep a chat going, are bored, it has been a while). If nobody would, say NONE.`,
             'Output <pick>exact name from the list</pick> or <pick>NONE</pick>.',
-            DECISION_REASON_RULE,
+            DECISION_REASON_RULE,availabilityStateRule(statePeople),
         ].filter(Boolean).join('\n');
         // 판단 시각을 요청 전에 저장해 새로고침·복귀로 같은 호출이 반복되지 않게 함.
         if (idle) {
@@ -4782,9 +5001,11 @@ async function maybeInitiate(reason) {
             if (store() !== st || document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || idleActivityAt(st) > activityAt) return;
         }
         if(linkEpoch!==mainLinkEpoch)return;
+        const stateSnapshot=availabilitySnapshot(statePeople,now.getTime());
         const decision=splitDecisionReason(await callRaw(prompt,{type:"선톡 판단"}));
         if (store() !== st||linkEpoch!==mainLinkEpoch) return; // 판단 도중 다른 채팅 또는 연동 모드로 바뀌었으면 폐기
         const pk = (decision.text.match(/<pick>([\s\S]*?)<\/pick>/i)?.[1] || '').trim();
+        if(pk)rememberAvailability(stateSnapshot,decision.states);
         if (!pk || /^none$/i.test(pk)) {
             logDecision(pk?'선톡 없음':'선톡 판단 실패','',pk?decision.reason:'유효한 선택 태그 없음');
             await persist(); return;
@@ -7670,6 +7891,7 @@ function clearThreadContents(tid){
     delete cleared.summaryAudience;
     delete cleared.memberEvents;
     delete cleared.replyReasonHistory;
+    for(const records of Object.values(st.availabilityByMode||{}))for(const [id,r] of Object.entries(records||{}))if(r.tid===tid)delete records[id];
     clearPendingReply(cleared);delete cleared.seenAt;delete cleared.seenId;
     st.threads[tid]=cleared;
     if(typingThread===tid)setTyping(tid,false);
