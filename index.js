@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.118';
+const ISM_VERSION = '3.34.119';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4167,7 +4167,7 @@ function processDetachedReplies(){
                     await persist();rerender();return;
                 }
                 r.state='waiting';r.dueAt=Math.max(plan.dueAt,r.sinceAt+Math.max(300,+settings().replyDelay||1500));
-                logReplyReason(tid,'scheduled',plan.reason,r.dueAt);
+                if(plan.dueAt-plannedAt>60000)logReplyReason(tid,'deferred',plan.reason,null,th.messages.at(-1)?.id);
                 await persist();
                 return;
             }
@@ -7261,10 +7261,10 @@ function switchDebugTab(tab){
     if(tab==='log')panel.find('.ism-dbg-log').text(dbg.join('\n')||'(기록 없음)');
     else refreshTokenDebug();
 }
-const REPLY_REASON_STATUSES={seen:'읽씹',silent:'미응답',failed:'판단 실패',reacted:'반응만 남김',unknown:'사유 미기록'};
+const REPLY_REASON_STATUSES={deferred:'미응답',seen:'읽씹',silent:'미응답',failed:'판단 실패',reacted:'반응만 남김',unknown:'사유 미기록'};
 function isNonReplyReason(status){return Object.hasOwn(REPLY_REASON_STATUSES,status);}
 function currentReplyReasonHistory(tid,st=store()){
-    const th=st?.threads?.[tid],history=(Array.isArray(th?.replyReasonHistory)?th.replyReasonHistory:[]).filter(e=>e&&isNonReplyReason(e.status));
+    const th=st?.threads?.[tid],history=(Array.isArray(th?.replyReasonHistory)?th.replyReasonHistory:[]).filter(e=>e&&isNonReplyReason(e.status)&&(e.status!=='deferred'||(th?.messages?.at(-1)?.sender==='user'&&e.messageId===th.messages.at(-1).id)));
     const last=th?.messages?.at(-1);
     if(last?.sender!=='user')return history;
     const r=th.detachedReply,now=Date.now();
