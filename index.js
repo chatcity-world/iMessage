@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.103';
+const ISM_VERSION = '3.34.104';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -2445,9 +2445,9 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [] } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null } = {}) {
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -3009,6 +3009,9 @@ async function runQueue() {
             const job = queue.shift();
             await waitMainIdle();
             if(!pfpJobValid(job))continue;
+            // Only automatic pending-reply retries receive a cheap availability check.
+            // No typing indicator or full-card/profile analysis when the recipient is still unavailable.
+            if(job.retryCheck && !await checkPendingReply(job))continue;
             const groupJob = contactById(job.tid)?.type === 'group';
             const initialMembers = groupJob ? new Set(threadPeople(job.tid)) : null;
             if (groupJob && !initialMembers.size) continue;
@@ -3574,22 +3577,86 @@ function nudgeUnansweredDm(who, fromTid) {
         { allowNoReply: true });
 }
 
-/** 답장 안 했던 대화: 메인 스토리가 진행되면 이제 답장할 수 있는지 다시 확인 */
+// Automatic retry preflight: only bounded evidence, never the full generation context.
+function pendingRetryValid(job) {
+    const retry=job.retryCheck,st=store();
+    const th=st?.threads?.[job.tid],last=th?.messages?.at(-1);
+    return !!(retry&&settings().enabled&&st===retry.store&&th===retry.thread&&th.pending&&
+        contactById(job.tid)&&last?.sender==='user'&&last===retry.last);
+}
+function pendingRetryPrompt(tid) {
+    const tc=contactById(tid);
+    const members=tc?.type==='group'?groupMembers(tc):(tc?[tc]:[]);
+    const viewers=threadPeople(tid);
+    const recent=scopedLines(tid,threadMessages(tid).slice(-6),viewers,{compact:true});
+    const texts=recent.map((line,i)=>fitEstimatedTokens(line,i>=recent.length-2?60:32)).join('\n');
+    const entries=storyForMembers(members,{count:2,maxChars:1400,scanCount:10,npcBudget:1200,latestStatusOnly:true});
+    const latestNarrative=entries.findLastIndex(line=>!line.startsWith('[Latest story status]'));
+    const story=entries.map((line,i)=>extractiveHighlights(line,line.startsWith('[Latest story status]')?100:i===latestNarrative?210:120)).join('\n');
+    const routines=routineHintsForCandidates(tc?[tc]:[]);
+    const people=members.map(p=>p.name+(relOf(p.id)?': '+fitEstimatedTokens(relOf(p.id),32):'')).join('; ');
+    return [
+        'Availability check only: '+(threadLabel(tid)||threadName(tid))+'. The last user text is still unanswered.',
+        timeContext(tid,storyNow()),
+        people?'Current recipients: '+fitEstimatedTokens(people,85):'',
+        story?'Recent story evidence (may be incomplete):\n'+story:'',
+        texts?'Recent messages in this chat (oldest to newest; Known only labels restrict each recipient):\n'+texts:'',
+        routines,
+        'Is at least one intended recipient now plausibly free and willing to answer? Respect established schedules and the latest story and message facts. Never assume an activity is finished just because time passed. Do not invent facts or advance time.',
+        'Output only [READY] if someone plausibly can reply, or evidence is unclear (the full generator will decide). [WAIT] only if all relevant recipients are clearly still unavailable or not replying. [SEEN] only if clearly read but deliberately left unanswered; do not invent a read receipt. No actual messages or explanation.',
+    ].filter(Boolean).join('\n');
+}
+async function checkPendingReply(job) {
+    if(!pendingRetryValid(job)||apiPaused())return false;
+    let outcome='READY';
+    try {
+        const prompt=pendingRetryPrompt(job.tid);
+        const result=String(await callRaw(prompt,{type:'미응답 재시도 판단',tid:job.tid})||'')
+            .replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'').trim();
+        const tag=result.match(/^\[(READY|WAIT|SEEN)\]$/i);
+        outcome=tag?tag[1].toUpperCase():'READY';
+    } catch(e) {
+        noteApiError(e);
+        dlog('retry availability check failed; keep pending',threadName(job.tid));
+        return false;
+    }
+    if(!pendingRetryValid(job))return false;
+    dlog('retry availability',threadName(job.tid),outcome);
+    if(outcome==='READY'){
+        // Independent API calls: use the unchanged generation prompt, not the preflight prompt or its evidence twice.
+        await waitMainIdle();
+        return pendingRetryValid(job)&&!apiPaused();
+    }
+    if(outcome==='SEEN'&&contactById(job.tid)?.type!=='group'){
+        const th=job.retryCheck.thread,last=job.retryCheck.last;
+        if(th.seenId!==last.id){
+            th.seenAt=nextStamp(job.tid,'__seen');th.seenId=last.id;
+            await persist();rerender();
+        }
+    }
+    // WAIT preserves any existing seen receipt and keeps the pending reply for the next story event.
+    return false;
+}
+
+/** 답장 안 했던 대화: 메인 스토리가 진행되면 가볍게 답장 가능 여부를 다시 확인 */
 let retryTimer = null;
 function retryPending() {
     clearTimeout(retryTimer);
+    const expectedStore=store();
     retryTimer = setTimeout(() => {
         if (apiPaused()) return;
         const st = store();
-        if (!st) return;
+        if (!st||st!==expectedStore) return;
         for (const [tid, t] of Object.entries(st.threads)) {
             const msgs = t.messages || [];
-            if (!t.pending || !contactById(tid) || msgs[msgs.length - 1]?.sender !== 'user') { delete t.pending; continue; }
+            const last=msgs.at(-1);
+            if (!t.pending || !contactById(tid) || last?.sender !== 'user') { delete t.pending; continue; }
+            if(queue.some(j=>j.tid===tid))continue;
             const tc = contactById(tid);
             generateTexts(tid,
                 `Earlier, ${userName()} texted ${tc.name} (last message(s) in the thread) and ${tc.name} hasn't replied yet. The story has moved on since. ` +
                 `If ${tc.name} would now be able to reply, write the reply (it can naturally acknowledge the late reply if it fits). If they still wouldn't, output ONLY [NO_REPLY] or [SEEN].`,
-                { allowNoReply: true });
+                { allowNoReply: true, retryCheck:{store:st,thread:t,last} });
         }
     }, 1500);
 }
