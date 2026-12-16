@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.94';
+const ISM_VERSION = '3.34.95';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1234,7 +1234,7 @@ let ourGenerating = false;
 const replyTimers = {};
 const queue = [];
 
-const KOREAN_LAUGH_RULE = 'Korean laughter: match the speaker’s habitual style, relationship, emotion and source intensity. A soft/shy laugh may be ㅎ or ㅎㅎ, playful/dry amusement ㅋ or ㅋㅋ; longer laughter when warranted. Neither default to ㅋㅋ nor force variation, and do not add laughter absent in the source tone.';
+const KOREAN_LAUGH_RULE = '`haha`, `lol`, `lmao` 등의 웃음 표현은 캐릭터의 성격, 평소 문자 습관, 상대방과의 관계, 현재 감정에 따라 ㅎ, ㅎㅎ, ㅋ, ㅋㅋ, 혹은 ㅋㅋㅋㅋㅋ 등으로 자연스럽게 번역한다.';
 
 function langRules(group) {
     if (settings().outputLang === 'en') {
