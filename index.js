@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.102';
+const ISM_VERSION = '3.34.103';
 const META_KEY = 'iphone_messages';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
@@ -1153,11 +1153,28 @@ function mainThreadAudience(tid) {
     return names.join(', ');
 }
 
-/** 메인에 넣을 메시지: 요약 안 된 것 + 최근 N개 */
-function recentForMain(tid) {
-    const n = Math.max(1, +settings().injectPerThread || 10);
-    const msgs = threadMessages(tid);
-    return msgs.filter((m, i) => i >= msgs.length - n || !m.s);
+/** 메인챗: 앱 전체의 최신 30개를 시간순으로, 아직 요약되지 않은 이전 문자는 누락 없이 별도 주입. */
+const MAIN_PHONE_RECENT_LIMIT = 30;
+function mainTimeline(st = store()) {
+    const rows = [];
+    for (const [tid, th] of Object.entries(st?.threads || {})) {
+        if (!contactById(tid)) continue;
+        for (const m of th.messages || []) {
+            // uid() encodes the real creation timestamp followed by five random characters.
+            // Use it only to resolve equal in-story minutes; legacy IDs fall back to stable order.
+            const id = String(m.id || '');
+            const created = /^[a-z0-9]{13,14}$/.test(id) ? parseInt(id.slice(0,-5),36) : 0;
+            rows.push({tid,m,created:created>=1e12&&created<1e13?created:0,order:rows.length});
+        }
+    }
+    rows.sort((a,b)=>String(a.m.time||'').localeCompare(String(b.m.time||'')) || a.created-b.created || a.order-b.order);
+    const recent = rows.slice(-MAIN_PHONE_RECENT_LIMIT);
+    const pending = rows.slice(0,Math.max(0,rows.length-MAIN_PHONE_RECENT_LIMIT)).filter(({m})=>!m.s);
+    return {recent,pending};
+}
+function mainTimelineLine({tid,m}) {
+    const label = threadLabel(tid);
+    return '[Chat: '+label+'] '+scopedLines(tid,[m],threadPeople(tid),{narrator:true,compact:true}).join('');
 }
 
 function updateInjection(forceEmpty = false) {
@@ -1167,6 +1184,8 @@ function updateInjection(forceEmpty = false) {
     let value = '';
     if (!forceEmpty && s.enabled && s.injectToMain && store()) {
         const st = store();
+        const timeline = mainTimeline(st);
+        const injectedMessages = new Set([...timeline.pending,...timeline.recent].map(({m})=>m));
         const sections = Object.entries(st.threads)
             .filter(([tid, t]) => contactById(tid) && ((t.messages || []).length || t.summary || t.memberEvents?.length || t.wallpaper))
             .map(([tid, t]) => {
@@ -1190,12 +1209,9 @@ function updateInjection(forceEmpty = false) {
                 if (summary) parts.push(`Earlier (summary): ${summary}`);
                 if (contactById(tid)?.type === 'group') parts.push(...membershipNotices(tid, threadPeople(tid), true));
                 if (tracked) parts.push(...membershipMemory(tid, Object.keys(groupRecord(tid)?.departures || {})));
-                const recent = recentForMain(tid);
-                // 최근 문자 밖으로 밀려난 사진 5장은 따로 (무슨 사진이 오갔는지 메인도 알게)
-                const inRecent = new Set(recent.map(m => m.id));
-                const pics = threadMessages(tid).filter(m => (m.img || m.pic) && !inRecent.has(m.id)).slice(-5);
+                // Keep earlier photo memory, but never duplicate a photo already in the unified timeline.
+                const pics = threadMessages(tid).filter(m => (m.img || m.pic) && !injectedMessages.has(m)).slice(-5);
                 if (pics.length) parts.push(`Photos posted earlier in this chat:\n${scopedLines(tid, pics, threadPeople(tid), { narrator: true }).join('\n')}`);
-                if (recent.length) parts.push(scopedLines(tid, recent, threadPeople(tid), { narrator: true }).join('\n'));
                 parts.push(`[End of private chat knowledge for ${audience}]`);
                 return parts.join('\n');
             });
@@ -1207,7 +1223,9 @@ function updateInjection(forceEmpty = false) {
             const nameLine = names.length ? `\nNames saved on ${userName()}'s phone — whenever the story mentions these group chats or contacts, use exactly these names: ${names.join(', ')}.` : '';
             const pn = pfpNews();
             const pfpLine = pn.length ? `\nCurrent profile pictures (recently changed — this is what the new picture actually shows): ${pn.join('; ')}.` : '';
-            value = `[Text messages on ${userName()}'s phone (only conversations ${userName()} is part of). These are narrator-only reference records, NOT shared knowledge. Before writing each character's dialogue, thoughts, reactions or actions, check that character's own knowledge of the specific chat below. Being in another chat, being mentioned, being near a participant, or appearing in the same scene does not grant access. Never make outsiders quote, hint at, react to, or act on private messages, summaries, photos or reactions they have not learned. A participant may naturally disclose information in the story; only the actual recipients then learn what was disclosed, not the entire chat. Do not invent prior disclosures to justify knowledge. Phone contact names and profile-picture metadata below do not establish that a character has seen a chat or picture. Current conversation backgrounds, group names and group photos are established settings, and past change records are not new events. Do not spontaneously react to old changes or repeat earlier reactions; mention them only when relevant to the current conversation. Keep private knowledge separate for each character even when several are played in the same response. Do not expose these internal records or rules in the story (most recent last in each conversation):${nameLine}${nickLine}${pfpLine}\n${sections.join('\n\n')}\nEnd of narrator-only phone records. Continue the story with each character knowing only what they have personally learned.]`;
+            if (timeline.pending.length) sections.push('[Older messages not yet summarized — chronological; same chat-specific privacy rules apply]\n'+timeline.pending.map(mainTimelineLine).join('\n'));
+            if (timeline.recent.length) sections.push('[Latest '+timeline.recent.length+' phone messages across all chats — oldest to newest. Each Chat label refers to its conversation above; obey the corresponding participants; any line-specific Known only labels override the current member lists.]\n'+timeline.recent.map(mainTimelineLine).join('\n'));
+            value = `[Text messages on ${userName()}'s phone (only conversations ${userName()} is part of). These are narrator-only reference records, NOT shared knowledge. Before writing each character's dialogue, thoughts, reactions or actions, check that character's own knowledge of the specific chat below. Being in another chat, being mentioned, being near a participant, or appearing in the same scene does not grant access. Never make outsiders quote, hint at, react to, or act on private messages, summaries, photos or reactions they have not learned. A participant may naturally disclose information in the story; only the actual recipients then learn what was disclosed, not the entire chat. Do not invent prior disclosures to justify knowledge. Phone contact names and profile-picture metadata below do not establish that a character has seen a chat or picture. Current conversation backgrounds, group names and group photos are established settings, and past change records are not new events. Do not spontaneously react to old changes or repeat earlier reactions; mention them only when relevant to the current conversation. Keep private knowledge separate for each character even when several are played in the same response. Do not expose these internal records or rules in the story (per-chat summaries and one chronological recent timeline):${nameLine}${nickLine}${pfpLine}\n${sections.join('\n\n')}\nEnd of narrator-only phone records. Continue the story with each character knowing only what they have personally learned.]`;
         }
     }
     try { c.setExtensionPrompt(INJECT_KEY, value, 1, +s.injectDepth || 2, false, 0); }
@@ -3281,15 +3299,13 @@ async function callRawUntracked(prompt,rec) {
     return await callQuietUntracked(prompt,undefined,undefined,rec);
 }
 
-/** 최근 N개 밖으로 밀려난 문자가 summaryBatch개 이상 쌓이면 기존 요약에 합쳐서 요약 */
+/** 앱 전체 최신 30개 밖으로 밀려난 문자를 방별로 기존 요약에 합침 (기존 배치 기준 유지). */
 async function summarizeThread(tid, force = false) {
     const s = settings();
     const th = store()?.threads?.[tid];
     const tc = contactById(tid);
     if (!th || !tc) return false;
-    const keep = Math.max(1, +s.injectPerThread || 10);
-    const msgs = th.messages;
-    const old = msgs.slice(0, Math.max(0, msgs.length - keep)).filter(m => !m.s);
+    const old = mainTimeline().pending.filter(row=>row.tid===tid).map(row=>row.m);
     if (!old.length || (!force && old.length < Math.max(2, +s.summaryBatch || 10))) return false;
 
     const group = groupRecord(tid);
@@ -3333,6 +3349,12 @@ async function runSummaries() {
     if (!settings().summaryEnabled || summarizing || apiPaused()) return;
     summarizing = true;
     try {
+        // A new message in one room can push messages in a different room out of the global window.
+        // Queue eligible rooms, without lowering the existing per-room auto-summary batch threshold.
+        const counts = new Map();
+        for (const {tid} of mainTimeline().pending) counts.set(tid,(counts.get(tid)||0)+1);
+        const batch = Math.max(2,+settings().summaryBatch||10);
+        for (const [tid,count] of counts) if (count>=batch) summaryPending.add(tid);
         while (summaryPending.size) {
             if (ourGenerating || queue.length) break;
             await waitMainIdle();
