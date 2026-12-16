@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.132';
+const ISM_VERSION = '3.34.133';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -551,11 +551,10 @@ function store() {
 function linkedMailbox() { return ctx().chatMetadata?.[META_KEY] || null; }
 function otherMailbox() { return ctx().chatMetadata?.[mainLinkEnabled()?DETACHED_META_KEY:META_KEY] || null; }
 function mainRelationRecord(id) {
-    const inherited=ctx().chatMetadata?.[DETACHED_META_KEY]?.inheritedMainRelations?.[id];
-    if(inherited&&inheritanceEnabled()){
-        // Collective facts have explicit membership, not a guessed link from a shared club name.
-        const distance=sharedInheritedDistance(id);
-        return distance?{...inherited,distance}:inherited;
+    if(inheritanceEnabled()){
+        const inherited=ctx().chatMetadata?.[DETACHED_META_KEY]?.inheritedMainRelations?.[id];
+        // Never fall back to a linked cache (or an old inherited situation cache).
+        return inherited?.contextSchema===INHERITED_CONTEXT_SCHEMA?inherited:undefined;
     }
     return linkedMailbox()?.rel?.[id];
 }
@@ -1342,6 +1341,7 @@ const TIME_RULE = '- Start <sms> with [TIME: HH:MM]: current in-story 24h time, 
 const DETACHED_TIME_RULE = '- Start <sms> with [TIME: HH:MM] using the current device clock (24h), not a character’s local time or any future time.';
 function phoneTimeRule(){return mainLinkEnabled()?TIME_RULE:DETACHED_TIME_RULE;}
 function detachedMessengerRule(){
+    if(inheritanceEnabled())return 'Independent messenger: only interpersonal relationships are inherited from main RP. Do not infer current whereabouts, schedules, activities or distance from inherited relationships. Use original character settings, device time, and this messenger’s own established conversations/circumstances. Preserve only independently established distance until it changes; do not invent visits or reunions.';
     return mainLinkEnabled()?'':'Independent messenger: established ongoing separation (distance, destination, duration, local time differences) remains in force unless the user or mutually confirmed events establish it ended. Device dates and unsupported character claims do not end it. No invented visits, returns, proximity or meetings; agreed or user-established meetings must respect known distance. Explicit independent user facts may update inherited context.';
 }
 
@@ -1547,7 +1547,7 @@ function availabilityRevision(st){
         const chat=linkedMainChat();
         return 'linked:'+chat.length+':'+hash(JSON.stringify(chat.slice(-2).map(m=>[m.name,m.is_user,m.mes])))+':'+effectiveTimeMode();
     }
-    return (inheritanceEnabled()?'inherited:'+(st?.inheritedStateRevision||''):'independent')+':'+(st?.clockRevision||0);
+    return (inheritanceEnabled()?'inherited:relationship-only-v'+INHERITED_CONTEXT_SCHEMA:'independent')+':'+(st?.clockRevision||0);
 }
 function availabilitySnapshot(people,reference=storyNow().getTime(),tid=''){
     const st=store();
@@ -1708,15 +1708,13 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
     const lines = [];
     const inheritedContexts=viewers.map(inheritedCharacterContext).filter(Boolean);
     for(const fact of inheritedContexts)sections.push(['메인 채팅 관계성',fact]);
-    const sharedContext=inheritedGroupContext(viewers,now.getTime());
     const statePeople=availabilityRoster(tid);
     const stateContext=availabilityHints(statePeople,now.getTime());
-    if(sharedContext)sections.push(['메인 채팅 관계성',sharedContext]);
     const common = [
         ...(!inheritanceEnabled()?[
             '- Keep each writer’s own location, companions and shared commitments consistent until newer confirmed facts change them. Distance from the user does not imply distance from a companion. For "with" questions, answer who is physically present NOW. Use the latest confirmed arrivals, departures and direct observations. A common schedule, destination or group membership does not establish proximity. Directly confirmed companions take priority over generic plans. If unknown, do not invent a yes or a no. Never infer a departure from a question, device time or an unsupported earlier denial. Only participants know these facts. Judge availability independently.',
         ]:[
-            '- Each writer uses only their own known relationship, affiliation and last established situation. A past activity is not a live availability status; consider current time and newer phone conversations. Judge availability individually. Do not invent facts.',
+            '- Only interpersonal relationships carry over from main RP. The character card, device clock and this messenger’s own facts determine current activity and availability. Judge each person independently. Do not invent main-story events or whereabouts.',
         ]),
         ...(!mainLinkEnabled()?['- '+detachedMessengerRule()]:[]),
         tc?.type==='group' ? '- Only messages visible to the user as a member of this group; members may address each other.' : `- It's ${user}'s phone: only this private conversation, never messages between other people.`,
@@ -1743,12 +1741,12 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
             `[OOC: Pause the roleplay for a moment. You are now writing messages in a phone group chat named "${tc.name}".`,
             `Members: ${[user, ...names].join(', ')}. ${user} is the user — never write ${user}'s messages.`,
             ...members.map(m => m.type === 'char'
-                ? `- ${m.name}: character card.${relOf(m.id,true) ? ` With ${user}: ${relOf(m.id,true)}` : ''}`
-                : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}${relOf(m.id,true) ? ` With ${user}: ${relOf(m.id,true)}` : ''}`),
+                ? `- ${m.name}: character card.${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`
+                : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`),
             ...(relOf(tid) ? [`Between the members right now: ${relOf(tid)}`] : []),
             ...HUMAN_RULES,
             timeContext(tid, now),
-            sharedContext,stateContext,
+            stateContext,
             ...(groupRoutines?[groupRoutines]:[]),
             pfpRule(),
             ...cross,
@@ -1785,11 +1783,11 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
                 `${name}:${tc.desc ? ` ${tc.desc}` : ''}${tc.voice ? ` Voice: ${tc.voice}` : ''}`,
             );
         }
-        if (relOf(tc?.id,true)) lines.push(`${name}'s relationship with ${user} right now: ${relOf(tc.id,true)}`);
+        if (relOf(tc?.id)) lines.push(`${name}'s relationship with ${user} right now: ${relOf(tc.id)}`);
         lines.push(...HUMAN_RULES);
         lines.push(
             timeContext(tid, now),
-            sharedContext,stateContext,
+            stateContext,
             pfpRule(),
             ...cross,
             `Text thread between ${name} and ${user} so far (oldest → newest):`, history, '',
@@ -3374,76 +3372,64 @@ const relTried = {};
 const inheritedRelationWork = new WeakMap();
 const inheritedRelationAttempts = new WeakMap();
 
-// Relationship inheritance is opt-in, not main-chat linkage. Never send a
-// scene, status widget, or a fixed set of raw recent messages to its extractor.
-const INHERITED_SOURCE_TOKENS=700;
+// Only interpersonal relationships cross from main RP into the detached inbox.
+const INHERITED_CONTEXT_SCHEMA=5;
+const INHERITED_SOURCE_TOKENS=380;
+const INHERITED_RELATION_CUE=/\b(?:boyfriends?|girlfriends?|partners?|couples?|dating|date[sd]|married|marriage|engaged|fianc[eé]e?|relationship[s]?|friends?|friendship|besties|siblings?|brothers?|sisters?|parents?|mother|father|son|daughter|cousins?|roommates?|housemates?|coworkers?|colleagues?|teammates?|classmates?|acquaintances?|strangers?|rivals?|enemies|mentors?|boss|subordinate|crush|in love|affectionate|affection|friendly|playful|teas\w*|romantic|devoted|hostile|awkward|flirt\w*|jealous\w*|trust\w*|estranged|reconciled|broke up|breakup|bickering|strained|close to|kissed|argument|argued|respect|resent\w*|protective)\b|연인|남친|여친|애인|사귀|커플|결혼|약혼|이혼|헤어졌|이별|짝사랑|사랑|호감|친구|동료|동급생|남매|형제|자매|가족|부모|엄마|아빠|형|누나|오빠|언니|동생|룸메이트|관계|라이벌|혐관|원수|질투|신뢰|화해|갈등|다정|서먹|친밀/iu;
+const INHERITED_SCENE_CUE=/\b(?:overseas|abroad|expedition|tour(?:ing)?|time[- ]?zones?|time difference|relocat\w*|stationed|assignment|deploy\w*|travell?\w*|moved|flew|returned|arrived|departed|left for|stayed (?:in|behind|at)|living in|residing|based in|flight[s]?|miles|kilomet(?:er|re)s|training|practice|workshop|schedule|appointment|sleeping|asleep|awake|vacation|on duty|at (?:the )?(?:office|gym|airport|hospital|dorm)|parcel|delivering|videocall|video call|skype|webcam|ocean[- ]spanning|residence|location|lived across)\b|해외|원정|출장|파견|시차|장거리|체류|귀국|이사|떠났|떠난|돌아왔|돌아온|머물|도착|유학|훈련|연습|일정|수업 중|업무 중|자고 있|수면|휴가|택배|영상통화|거주|현지/iu;
 function inheritedStoryText(value){
     return cleanStoryText(String(value||'')
-        // Remove status blocks before selecting or clipping any narrative. An
-        // unclosed widget is discarded to the end of that message, not the chat.
         .replace(/\[\[\s*RP_STATUS\s*\]\][\s\S]*?(?:\[\[\s*\/RP_STATUS\s*\]\]|$)/giu,'')
         .replace(/\[\[\s*\/RP_STATUS\s*\]\]/giu,''));
 }
-function inheritedStorySnapshot(people,profiles=people.map(inheritedProfileEvidence)){
+function inheritedRelationshipOnly(value,limit=35){
+    // This is a defensive projection, not a semantic parser. The existing
+    // relationship extractor is required to output just roles and dynamics.
+    const cleaned=inheritedStoryText(value).replace(/\blong[- ]distance\s*/giu,'').replace(/장거리\s*/gu,'');
+    const pieces=cleaned.split(/\s*;\s*|\n+|,\s*(?=(?:and|but|while|after|before|who|which|where|when)\b)/iu);
+    const kept=[];
+    for(const piece of pieces){
+        let text=piece.trim().replace(/^(?:and|but)\s+/i,'');
+        if(!text||/^(?:unknown|unchanged|none|n\/a|group|ended)[.!]?$/i.test(text)||!INHERITED_RELATION_CUE.test(text))continue;
+        if(/^(?:unmentioned|unknown in|not mentioned|no current interaction|no recent interaction)\b/i.test(text))continue;
+        const scene=text.match(INHERITED_SCENE_CUE);
+        if(scene){
+            // Keep a preceding relationship clause, not its subsequent event.
+            const prefix=text.slice(0,scene.index).trim().replace(/[,:;—–-]+$/,'').trim();
+            if(!INHERITED_RELATION_CUE.test(prefix))continue;
+            text=prefix;
+        }
+        // A trailing locative modifier of a relationship role is not the role.
+        text=text.replace(/\b(boyfriend|girlfriend|partner|friend|acquaintance|teammate|coworker|classmate|roommate|colleague|couple|siblings?)\s+(?:in|at|from)\s+[A-Z][\p{L}'-]*(?:\s+[A-Z][\p{L}'-]*){0,3}/gu,'$1');
+        // A timezone or an absolute calendar date is never a relationship.
+        if(/\b[A-Za-z_]+\/[A-Za-z0-9_+-]+\b|\b\d{4}[-./]\d{1,2}[-./]\d{1,2}\b/.test(text))continue;
+        if(text&&INHERITED_RELATION_CUE.test(text))kept.push(text);
+    }
+    return fitEstimatedTokens(kept.join('; '),limit);
+}
+function inheritedStorySnapshot(people){
     const chat=(ctx().chat||[]).filter(m=>!m.is_system&&m.mes);
     const namePatterns=people.map(npcEvidencePattern).filter(Boolean);
-    const groupNames=[...new Set(profiles.flatMap(profile=>profile.match(/\b[A-Z][A-Z0-9]{1,11}\b/g)||[]))];
-    const groupPattern=/\b(?:team|club|crew|squad|group|staff|department|company|class|colleagues|teammates|members|organization|organisation|family|unit)\b|팀|부원|동료|동아리|부서|직원|단체|모임|소속|조직|가족/iu;
-    const namedGroup=groupNames.length?new RegExp('\\b(?:'+groupNames.map(reEsc).join('|')+')\\b','iu'):null;
-    const distance=/\b(?:overseas|abroad|expedition|tour(?:ing)?|long[- ]distance|time[- ]?zones?|separat(?:ed|ion)|relocat\w*|stationed|assignment|deploy\w*|travell?\w*|moved|flew|returned|arrived|departed|left for|stayed (?:in|behind|at)|away (?:for|from)|(?:based|living) in|flight[s]?|miles|kilomet(?:er|re)s)\b|해외|원정|출장|파견|시차|장거리|체류|귀국|이사|떠났|떠난|돌아왔|돌아온|머물|도착|유학/iu;
-    const relation=/\b(?:boyfriend|girlfriend|partner|couple|dating|married|engaged|relationship|friends?|siblings?|brother|sister|roommates?|coworkers?|colleagues?|teammates?|manager|captain|coach|member|rivals?)\b|연인|남친|여친|사귀|커플|결혼|약혼|친구|동료|남매|형제|자매|룸메이트|관계|매니저|주장|코치/iu;
-    const situation=/\b(?:training|practice|working|studying|class|meeting|sleeping|asleep|awake|on duty|on vacation|on leave|in (?:the )?(?:office|gym|library|dorm|hospital|airport)|at (?:work|home|school|university)|currently|right now|staying|residing)\b|훈련|연습|근무|업무|수업|회의|공부|자고|수면|휴가|휴식|현재|지금|거주/iu;
     const ooc=/^\s*(?:[\[(（【]\s*)*(?:OOC|out[- ]of[- ]character)\s*[:：]/iu;
-    const canon=[],user=[],narration=[];
-    // Scanning locally adds no API tokens. Preserve older explicit user canon
-    // even after it leaves the bounded narrative window. Never send whole scenes.
-    let anchorUntil=-1;
+    const user=[],narration=[];
     for(let i=0;i<chat.length;i++){
         const m=chat[i],raw=String(m.mes||'');
-        const collectiveUser=!!m.is_user&&distance.test(raw)&&(groupPattern.test(raw)||namedGroup?.test(raw));
-        if(collectiveUser||(m.is_user&&ooc.test(raw)&&distance.test(raw)))anchorUntil=i+2;
-        if(i<chat.length-110&&i>anchorUntil&&(!m.is_user||!ooc.test(raw)))continue;
+        // Scan earlier explicit user relationship facts locally, not raw narrative.
+        if(i<chat.length-110&&(!m.is_user||!INHERITED_RELATION_CUE.test(raw)))continue;
         let body=inheritedStoryText(raw);
         if(!m.is_user)body=body.replace(/\(\(\s*OOC\s*[:：][\s\S]*?(?:\)\)|$)/giu,'').trim();
-        if(!body)continue;
         const explicit=!!m.is_user&&ooc.test(body);
-        const parts=routineFactPieces(body);
         let j=0;
-        for(const part of parts){
+        for(const part of routineFactPieces(body)){
             const index=i*100000+j++;
-            const isCanon=!!m.is_user&&(explicit||ooc.test(part));
-            // Exclude AI OOC chatter, which is not evidence of an actual event.
-            if(!m.is_user&&ooc.test(part))continue;
-            const group=groupPattern.test(part)||!!namedGroup?.test(part);
-            const far=distance.test(part),rel=relation.test(part),activity=situation.test(part);
-            const named=namePatterns.some(re=>re.test(part));
-            // Questions, emoticons and meta formatting instructions are not canon.
-            if(isCanon&&(/\?\s*[)\]）】]*$/.test(part)||(!group&&!far&&!rel&&!activity&&!(named&&/\b(?:is|are|was|were|has|have|change|correct)\b|이름|설정|변경|정정|이다|입니다/iu.test(part)))))continue;
-            // Incidental objects and figurative references to a trip are not a
-            // useful fact about separation. Keep actual scope and location cues.
-            const travelFact=/\b(?:overseas|abroad|expedition|stationed|assignment|deploy\w*|relocat\w*|travell?\w*|moved|flew|returned|arrived|departed|stayed (?:in|behind|at)|away (?:for|from)|long[- ]distance|separat(?:ed|ion)|time[- ]?zone gap|time difference|(?:tour|trip) (?:is|was|began|started|ended|continues|lasted|takes|will|for|in|to))\b|해외|원정|출장|파견|시차|장거리|체류|귀국|이사|떠났|떠난|돌아왔|돌아온|머물|도착|유학/iu.test(part);
-            if(!isCanon&&!m.is_user&&far&&!travelFact&&!group&&!/\b(?:became|is|are|was|were) (?:a |an |officially |now )?(?:couple|partners?|boyfriend|girlfriend|married|engaged)\b|사귀|연인이|장거리/iu.test(part))continue;
-            if(!isCanon&&!group&&!far&&!rel&&!activity)continue;
-            if(!isCanon&&!m.is_user&&!travelFact&&!activity&&!/\b(?:boyfriend|girlfriend|partner|couple|dating|married|engaged|siblings?|brother|sister|roommates?|teammates?|coworkers?|colleagues?|member of|captain of|plays? for|works? for|part of)\b|연인|남친|여친|사귀|커플|결혼|남매|형제|자매|룸메이트|동료|소속|부원|선수/iu.test(part))continue;
-            if(!isCanon&&!m.is_user&&!travelFact&&/^\x60/.test(part))continue;
-            if(!isCanon&&!m.is_user&&!travelFact&&/\b(?:tomorrow|next (?:morning|week|month)|will be|would be)\b|내일|다음날|다음 주/iu.test(part))continue;
-            // Require a meaningful group/relationship/distance/activity cue;
-            // a name or detailed scene description alone is not evidence.
-            if(!isCanon&&!m.is_user&&!far&&!rel&&!group&&!(activity&&named))continue;
-            const score=(isCanon?100:0)+(m.is_user?9:0)+(group&&far?15:0)+(travelFact?15:far?2:0)+(group?7:0)+(rel?6:0)+(activity?4:0)+(named?3:0)
-                +Math.max(0,18-(chat.length-1-i)*.65);
-            const label=isCanon?'User OOC':m.is_user?'User fact':'Narration';
-            const max=isCanon?78:70;
-            // Focus a long sentence on a concrete factual cue, not its scene-setting prefix.
-            let excerpt=part;
-            if(estimateTokens(part)>max&&!isCanon){
-                const cue=part.match(far?distance:group?(namedGroup?.test(part)?namedGroup:groupPattern):rel?relation:situation);
-                const from=Math.max(0,(cue?.index||0)-100);
-                if(from)excerpt='…'+part.slice(from);
-            }
-            excerpt=fitEstimatedTokens(excerpt,max);
-            if(!excerpt)continue;
-            (isCanon?canon:m.is_user?user:narration).push({index,score,text:label+': '+excerpt});
+            if(!INHERITED_RELATION_CUE.test(part)||(!m.is_user&&ooc.test(part)))continue;
+            if(/\?\s*[)\]）】]*$/.test(part))continue;
+            const extracted=inheritedRelationshipOnly(part,48);
+            if(!extracted||!INHERITED_RELATION_CUE.test(extracted))continue;
+            const named=namePatterns.some(re=>re.test(extracted));
+            const score=(explicit?40:0)+(m.is_user?10:0)+(named?5:0)+Math.max(0,18-(chat.length-1-i)*.65);
+            const label=explicit?'User OOC':m.is_user?'User':'Narration';
+            (m.is_user?user:narration).push({index,score,text:label+': '+extracted});
         }
     }
     const pick=(rows,limit)=>{
@@ -3456,266 +3442,120 @@ function inheritedStorySnapshot(people,profiles=people.map(inheritedProfileEvide
         }
         return chosen.sort((a,b)=>a.index-b.index).map(x=>x.text).join('\n');
     };
-    const userCanon=pick(canon,220);
-    const userFacts=pick(user,130);
-    const fixed=[userFacts?'User-authored fact excerpts:\n'+userFacts:'',userCanon?'User OOC assertions/corrections (authoritative if factual, not questions):\n'+userCanon:''].filter(Boolean).join('\n\n');
-    const heading='Assistant narrative fact excerpts (supporting evidence only; chronological):\n';
+    const userFacts=pick(user,150);
+    const fixed=userFacts?'User relationship facts (authoritative):\n'+userFacts:'';
+    const heading='Relationship evidence (chronological excerpts):\n';
     const remaining=Math.max(0,INHERITED_SOURCE_TOKENS-estimateTokens(fixed+'\n\n'+heading)-4);
-    const details=pick(narration,Math.min(340,remaining));
-    // Put the user's authoritative facts last so a subsequent scene's narrower
-    // point of view cannot visually or semantically supersede their directive.
-    const story=[details?heading+details:'',fixed].filter(Boolean).join('\n\n');
-    // Changes to a status widget or irrelevant scene prose do not by themselves
-    // invalidate the relationship cache or trigger another inference.
+    const other=pick(narration,Math.min(210,remaining));
+    const story=[other?heading+other:'',fixed].filter(Boolean).join('\n\n');
     return {signature:hash(story),story};
 }
-
-// Stable relationships and affiliations are retained across scene changes;
-// a last known situation is not a permanent activity or a live availability flag.
-const INHERITED_CONTEXT_SCHEMA = 4;
-// Local, bounded card evidence for the existing cached extractor only. A group name
-// in a scene may refer to members whose individual names never appear in that scene.
 function inheritedProfileEvidence(person){
-    const affiliation=/\b(?:affiliations?|member(?:s|ship)?|team(?:s|mate[s]?)?|club|squad|crew|unit|department|company|firm|organization|organisation|workplace|employer|school|university|college|classmate[s]?|coworker[s]?|colleague[s]?|friend(?:s| group)?|captain|player|coach|student|employee|staff|group|committee|association|society|family|band|league|works? (?:at|for)|plays? for)\b|소속|팀|부원|동료|동아리|부서|직장|회사|학교|대학|학과|친구|선수|코치|직원|단체|모임|조직|가족/iu;
-    const candidates=[],namedSections=[];
+    // Relationships in the card are evidence. Occupation, routine, location,
+    // and stand-alone affiliations remain in the normal card context.
+    const candidates=[];
     const pattern=person.type==='npc'?npcEvidencePattern(person):null;
-    const cards=person.type==='npc'?charContacts():[person];
-    for(const card of cards){
+    for(const card of person.type==='npc'?charContacts():[person]){
         for(const section of smsCardSections(inheritedStoryText(smsCardSource(card)))){
             for(const piece of routineFactPieces(section.body)){
                 if(pattern&&!pattern.test(piece))continue;
-                const fact=[section.title,piece].filter(Boolean).join(': ');
-                if(affiliation.test(piece)||affiliation.test(section.title))candidates.push(fact);
-                else if(pattern&&section.title)namedSections.push(fact);
+                if(!INHERITED_RELATION_CUE.test(piece))continue;
+                const fact=inheritedRelationshipOnly(piece,40);
+                if(fact)candidates.push(fact);
             }
         }
     }
-    const own=person.type==='npc'?fitEstimatedTokens(inheritedStoryText(person.desc),60):'';
-    const named=person.type==='npc'?inheritedStoryText(npcCardExcerpt(person,360)):'';
-    const evidence=[...new Set(candidates)].map(x=>fitEstimatedTokens(x,55)).join(' / ');
-    return [own,fitEstimatedTokens(evidence||namedSections.join(' / ')||named,person.type==='npc'?50:100)].filter(Boolean).join(' | ');
+    const own=person.type==='npc'?routineFactPieces(inheritedStoryText(person.desc)).filter(p=>INHERITED_RELATION_CUE.test(p)).map(p=>inheritedRelationshipOnly(p,40)).filter(Boolean).join('; '):'';
+    return [fitEstimatedTokens(own,35),fitEstimatedTokens([...new Set(candidates)].join(' / '),person.type==='npc'?35:65)].filter(Boolean).join(' | ');
 }
-function parseInheritedContextField(value,prior,limit,transient=false){
-    const t=String(value||'').trim();
-    if(/^(?:none|ended|n\/a)[.!]?$/i.test(t))return '';
-    if(/^(?:unknown|unchanged)[.!]?$/i.test(t))return transient?'':(prior||'');
-    return fitEstimatedTokens(t,limit);
-}
-
 function inheritanceEnabled(){
     return !mainLinkEnabled()&&!!settings().detachedKeepRelation;
 }
-
-function inheritedGroups(){
-    if(!inheritanceEnabled())return [];
-    return (store()?.inheritedGroups||[]).filter(g=>g?.schema===INHERITED_CONTEXT_SCHEMA&&Array.isArray(g.members));
-}
-function sharedInheritedDistance(id){
-    const distances=[...new Set(inheritedGroups().filter(g=>g.members.includes(id)&&g.distance).map(g=>g.distance))];
-    return distances.length===1?distances[0]:'';
-}
-function inheritedGroupApplies(g,id){
-    if(!g.members.includes(id))return false;
-    const base=mainRelationRecord(id);
-    const own=relationshipRecord(store(),id);
-    // A confirmed independent-phone separation change supersedes the old group baseline.
-    return (own?.distance||'')===(base?.distance||'');
-}
-function parseInheritedGroups(raw,people,previous,reference){
-    const lines=String(raw||'').split(/\r?\n/).map(l=>l.trim()).filter(l=>/^SHARED\s*:/i.test(l));
-    const result=[],ids=new Set();
-    let valid=false,explicitNone=false;
-    for(const line of lines){
-        const body=line.replace(/^SHARED\s*:\s*/i,'');
-        if(/^NONE[.!]?$/i.test(body)){valid=true;explicitNone=true;continue;}
-        const fields=body.split('|||').map(v=>v.trim());
-        if(fields.length!==4||!fields[0]||!/^\d+(?:\s*,\s*\d+)*$/.test(fields[1]))continue;
-        const numbers=fields[1].split(',').map(Number);
-        if(numbers.some(n=>n<1||n>people.length))continue;
-        const name=fitEstimatedTokens(fields[0],16),key=normText(name);
-        if(!key||ids.has(key))continue;
-        ids.add(key);valid=true;
-        const prev=previous.find(g=>normText(g.name)===key);
-        const distance=parseInheritedContextField(fields[2],prev?.distance,35);
-        const situation=/^UNCHANGED[.!]?$/i.test(fields[3])?(prev?.situation||''):parseInheritedContextField(fields[3],'',25,true);
-        if(!distance&&!situation)continue;
-        result.push({name,members:[...new Set(numbers.map(n=>people[n-1].id))],distance,situation,
-            at:/^UNCHANGED[.!]?$/i.test(fields[3])?(prev?.at||reference):reference,schema:INHERITED_CONTEXT_SCHEMA});
+function migrateInheritedRelationshipOnly(st){
+    if(st.inheritedRelationshipSchema===INHERITED_CONTEXT_SCHEMA)return false;
+    // Keep relationship evidence for one refresh, but remove all inherited
+    // scenario data and old derived phone caches (which mixed both sources).
+    for(const [id,r] of Object.entries(st.inheritedMainRelations||{})){
+        if(!r||typeof r!=='object'){delete st.inheritedMainRelations[id];continue;}
+        st.inheritedMainRelations[id]={
+            text:inheritedRelationshipOnly(r.text,35),
+            connections:inheritedRelationshipOnly(r.connections,45),
+            contextSchema:r.contextSchema,
+        };
     }
-    // An omitted/malformed group section is not an instruction to erase known ongoing travel.
-    if(!valid)return null;
-    if(!explicitNone||result.length)for(const g of previous){
-        if(!ids.has(normText(g.name))&&g.distance){
-            const members=g.members.filter(id=>people.some(p=>p.id===id));
-            if(members.length)result.push({...g,members,situation:''});
-        }
-    }
-    return result;
-}
-function inheritedTimezone(sources){
-    for(const source of sources){
-        const zones=[...new Set(String(source||'').match(/\b[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+\b/g)||[])];
-        if(zones.length!==1)continue;
-        try{return new Intl.DateTimeFormat('en',{timeZone:zones[0]}).resolvedOptions().timeZone;}catch{}
-    }
-    return '';
-}
-function localClockFromSources(sources,reference=Date.now()){
-    for(const source of sources){
-        const zones=[...new Set(String(source||'').match(/\b[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+\b/g)||[])];
-        if(zones.length!==1)continue;
-        try{
-            const local=new Intl.DateTimeFormat('en-GB',{timeZone:zones[0],weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(reference));
-            return 'Local clock ('+zones[0]+'): '+local;
-        }catch{}
-    }
-    return '';
-}
-function inheritedGroupContext(ids,reference=Date.now()){
-    const wanted=new Set(ids),lines=[];
-    for(const g of inheritedGroups()){
-        const members=g.members.filter(id=>wanted.has(id)&&inheritedGroupApplies(g,id)).map(threadName);
-        if(!members.length)continue;
-        const age=Math.max(0,Math.floor((reference-(g.at||reference))/60000));
-        lines.push(g.name+' ('+members.join(', ')+'): '+[
-            g.distance?'Ongoing separation: '+g.distance:'',
-            g.situation?'Last known shared situation (not live availability; extracted '+age+'m ago): '+g.situation:'',
-            localClockFromSources([g.situation,g.distance],reference),
-        ].filter(Boolean).join('; '));
-    }
-    return lines.length?'Established collective facts (only listed members; individual exceptions and newer evidence override):\n'+lines.join('\n'):'';
-}
-function hasSharedDistance(id){
-    return inheritedGroups().some(g=>g.distance&&inheritedGroupApplies(g,id));
-}
-function hasSharedClock(id){
-    return inheritedGroups().some(g=>inheritedGroupApplies(g,id)&&localClockFromSources([g.situation,g.distance]));
+    delete st.inheritedGroups;
+    delete st.inheritedStateRevision;
+    delete st.phoneRelInherited;
+    if(st.availabilityByMode)delete st.availabilityByMode.phoneRelInherited;
+    st.inheritedRelationshipSchema=INHERITED_CONTEXT_SCHEMA;
+    return true;
 }
 async function ensureInheritedMainRelations(contacts){
-    if(!inheritanceEnabled()||apiPaused())return;
+    if(!inheritanceEnabled())return;
     const st=store(),epoch=mainLinkEpoch;
     if(!st)return;
     const valid=()=>inheritanceEnabled()&&mainLinkEpoch===epoch&&store()===st;
+    if(migrateInheritedRelationshipOnly(st))await persist();
+    if(!valid()||apiPaused())return;
     const people=[...new Map([...peopleContacts(),...contacts].flatMap(p=>p?.type==='group'?groupMembers(p):p?[p]:[])
         .filter(p=>p.type==='char'||p.type==='npc').map(p=>[p.id,p])).values()];
     if(!people.length)return;
     if(inheritedRelationWork.has(st))await inheritedRelationWork.get(st);
     if(!valid()||apiPaused())return;
-    const profiles=people.map(inheritedProfileEvidence);
-    const {signature,story}=inheritedStorySnapshot(people,profiles);
-    if(!story){
-        for(const record of Object.values(st.inheritedMainRelations||{})){
-            delete record.situation;
-            delete record.sharedFacts;
-            delete record.revision;
-        }
-        if(Array.isArray(st.inheritedGroups))st.inheritedGroups=st.inheritedGroups.filter(g=>g.distance).map(g=>({...g,situation:''}));
-        inheritedRelationAttempts.delete(st);
-        return;
-    }
+    const {signature,story}=inheritedStorySnapshot(people);
     const records=st.inheritedMainRelations ||= {};
-    // Extract all registered characters in one existing analysis; cache by main-story revision.
-    const need=people.map((p,i)=>{
-        const linked=linkedMailbox()?.rel?.[p.id];
-        return {p,prior:records[p.id]||linked,linked,names:aliasesOf(p.name).join(' / ')||p.name,profile:profiles[i]};
+    const need=people.map(p=>{
+        const linked=inheritedRelationshipOnly(linkedMailbox()?.rel?.[p.id]?.text,35);
+        const prior=records[p.id];
+        return {p,prior,linked,names:aliasesOf(p.name).join(' / ')||p.name,profile:inheritedProfileEvidence(p)};
     });
-    const revision=hash(JSON.stringify(['relationship-context-v'+INHERITED_CONTEXT_SCHEMA,signature,need.map(({p,names,linked,profile})=>[p.id,names,linked?.text,linked?.distance,profile])]));
+    // Card-only/empty history needs no main-story analysis. A legacy relationship
+    // can still be normalized once even if the excerpt window has no new evidence.
+    if(!story&&!need.some(({prior,linked})=>prior?.text||prior?.connections||linked))return;
+    const revision=hash(JSON.stringify(['relationships-only-v'+INHERITED_CONTEXT_SCHEMA,signature,need.map(({p,names,linked,profile})=>[p.id,names,linked,profile])]));
     if(need.every(({p})=>records[p.id]?.revision===revision))return;
     const attempt=inheritedRelationAttempts.get(st);
-    const missingRecipient=contacts.some(c=>(c?.type==='group'?groupMembers(c):[c])
-        .some(p=>p&&records[p.id]?.revision!==revision));
+    const missingRecipient=contacts.some(c=>(c?.type==='group'?groupMembers(c):[c]).some(p=>p&&records[p.id]?.revision!==revision));
     if(attempt?.revision===revision&&Date.now()-attempt.at<(missingRecipient?60000:600000))return;
     inheritedRelationAttempts.set(st,{revision,at:Date.now()});
-    for(const {p,prior} of need){
-        if(prior&&prior.revision!==revision&&records[p.id]&&attempt?.revision!==revision){
-            delete prior.situation;
-            delete prior.sharedFacts;
-            delete prior.revision;
-        }
-    }
-    const previousGroups=(Array.isArray(st.inheritedGroups)?st.inheritedGroups:[]).filter(g=>[3,INHERITED_CONTEXT_SCHEMA].includes(g?.schema)&&Array.isArray(g.members));
     const work=(async()=>{
         try{
             const prompt=[
-                'Extract only compact relationship and situation facts for an independent messenger. Do not retell events, list schedules or assess who is physically together.',
-                'Bounded source facts (excerpts, never a full scene):\n'+story,
-                'For every listed character, including the main character and NPCs, extract facts that person actually knows. Do not turn third-person narration or a mention into firsthand knowledge. Canon priority: factual USER assertions and OOC corrections are authoritative over incompatible assistant narration, even when the narration is newer. A newer explicit user correction supersedes an older user assertion. Questions, requests about formatting, and hypotheticals are not facts. Use compatible narrative details to fill gaps; never silently revise the user’s intended scope. Cached facts may be mistaken. First identify shared group facts, then individual fields:',
-                'Relationship with '+userName()+': for EACH main character AND EACH NPC, record their own relationship and current dynamic with the user (user–main character and user–NPC alike; max 25 words). Do not skip NPC-to-user relationships.',
-                'Long-term physical separation: ongoing distance, overseas stay or assignment, established destination, duration, and local timezone/time difference (max 25 words). Include the IANA timezone (e.g. Europe/London) for an unambiguously known destination; never guess. Members in the same established destination must have the same timezone. Retain until confirmed ended; use ENDED for a confirmed ending, CORRECTED_NONE only if evidence shows the old separation never applied. Never infer a return from elapsed device time or invent a location or date. A relationship duration is NOT a travel duration. Use GROUP for separation explicitly covered by a SHARED record instead of duplicating it.',
-                'Other character relationships: names and established relationships/dynamics with other characters, including main character–NPC and NPC–NPC (max 25 words). Record mutually known relationships from both perspectives; do not disclose secret feelings or private facts to someone who does not know them.',
-                'Affiliations: established teams, workplaces, schools, friend groups and roles (max 12 words). Establish actual membership from the card evidence, prior affiliations and story together.',
-                'Resolve collective statements BEFORE individual extraction. A confirmed whole-group activity, location or long-term stay belongs in ONE separate SHARED row. Use actual affiliation evidence to list EVERY established member in scope even if not individually named in the recent scene. Distinguish affiliations, subgroups and selected participants: one member’s activity is not itself a group activity. BUT if the user established that an entire named group undertook an activity, a later assistant scene focusing on a single member or calling it an individual assignment does NOT narrow that scope. Compatible details of the same collective activity (e.g. a destination) may fill in the user-established group fact. Explicit individual exceptions and departures override only when consistent with user canon or confirmed by the user; exclude those exceptions from the SHARED roster itself; the row is the authoritative scope and individual fields must agree. Shared membership never proves precise proximity, identical individual activity or availability.',
-                'SHARED fields: group name (max 8 words) ||| comma-separated roster numbers in scope ||| ongoing separation with destination, duration only if established, IANA timezone (max 25 words), or NONE ||| latest common location/activity with IANA timezone if known (max 18 words), or UNKNOWN. Retain confirmed past ongoing group separation until contradicted; UNCHANGED preserves a prior field, ENDED clears it. Use the exact prior group name and include each still-relevant prior group even if not newly mentioned; do not preserve an old individual-only cache when user canon establishes group scope; use ENDED on its row for a confirmed end. Use SHARED: NONE only when no collective facts apply. No event history or future schedule. Never assume a specific group member is available.',
-                'Latest own situation: last established location and activity only (max 18 words); include the IANA timezone if the current location is unambiguous; omit event history, future schedules, speculative availability and separate companion lists. Use GROUP if entirely covered by a SHARED record, UNKNOWN if no current individual evidence.',
-                'For all fields except situation: use UNCHANGED if nothing new is established; use NONE for a confirmed absence of connections or affiliations. For separation, NONE means not established (not a correction). No absolute story timestamps, quotes or narrative.',
-                ...need.map(({p,names,prior,linked,profile},i)=>`${i+1}. ${names} (${p.type==='npc'?'NPC':'main character'}) — prior: ${prior?.text||'unknown'} | ${prior?.distance||'unknown'} | ${prior?.connections||'unknown'} | ${prior?.affiliations||'unknown'}${linked&&(linked.text!==prior?.text||linked.distance!==prior?.distance)?'; linked cache (may be stale): '+(linked.text||'unknown')+' | '+(linked.distance||'unknown'):''}${profile?'; card evidence: '+profile:''}`),
-                ...previousGroups.map(g=>'Prior SHARED: '+g.name+' ||| '+g.members.map(id=>people.findIndex(p=>p.id===id)+1).filter(n=>n>0).join(',')+' ||| '+(g.distance||'NONE')+' ||| '+(g.situation||'UNKNOWN')),
-                'Output SHARED: group name ||| roster numbers ||| ongoing separation ||| latest common situation (one row per group), or SHARED: NONE. Then exactly one line per numbered person: number: user relationship ||| long-term separation ||| other character relationships ||| affiliations ||| last known situation. English only, no extra lines.',
-            ].join('\n');
+                'Extract interpersonal relationships ONLY for an independent messenger, not story or world state. Return relationship labels and stable relational dynamics; never include locations, activities, events, meetings, standalone affiliations, roles unrelated to a relationship, travel, distance, timezones, schedules or current availability. A geographically separated couple is simply a couple. No narrative, quotes or event explanations.',
+                story?'Bounded relationship evidence:\n'+story:'',
+                'User-authored factual OOC corrections override conflicting assistant narration. Preserve known relationships unless superseded. For every main character AND NPC, record (1) their relationship with '+userName()+' (max 15 words) and (2) relationships with other registered characters including main–NPC and NPC–NPC (max 20 words). Only what that person knows. A teammate or coworker is a relationship; do not list their team, school, employer or current duties as separate facts.',
+                ...need.map(({p,names,prior,linked,profile},i)=>`${i+1}. ${names} (${p.type==='npc'?'NPC':'main character'}) — prior relationship: ${prior?.text||linked||'unknown'} | ${prior?.connections||'unknown'}${linked&&linked!==prior?.text?'; linked relationship: '+linked:''}${profile?'; card relationship evidence: '+profile:''}`),
+                'Output exactly one line per numbered person: number: user relationship ||| other character relationships. English only. Use UNCHANGED for an established unchanged relationship, UNKNOWN when no evidence, NONE for confirmed absence of a connection.',
+            ].filter(Boolean).join('\n');
             const raw=String(await callRaw(prompt,{type:'관계성 최신 서사 반영'})||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'');
-            if(!valid()||inheritedStorySnapshot(people,profiles).signature!==signature)return;
+            if(!valid()||inheritedStorySnapshot(people).signature!==signature)return;
             let changed=false;
-            const parsedGroups=parseInheritedGroups(raw,people,previousGroups,Date.now());
-            if(parsedGroups!==null){
-                // Scope was explicitly resolved in the SHARED row before individual
-                // fields. Do not silently narrow it due to contradictory individual
-                // rows (often a stale single-person guess); exceptions belong in the
-                // SHARED roster itself.
-                st.inheritedGroups=parsedGroups.filter(g=>g.members.length);changed=true;
-            }
-            for(const [i,{p,prior}] of need.entries()){
+            for(const [i,{p,prior,linked}] of need.entries()){
                 const line=raw.match(new RegExp('^\\s*[-*]?\\s*'+(i+1)+'[.):：]\\s*(.+)$','m'))?.[1];
                 const fields=String(line||'').split('|||').map(v=>v.trim());
-                if(fields.length!==5||fields.some(v=>!v))continue;
-                const [rel,field,connections,affiliations,situation]=fields;
-                const text=/^(?:unchanged|unknown|none|n\/a)[.!]?$/i.test(rel)?(prior?.text||''):rel.slice(0,220);
-                const correction=/^(?:ended|corrected_none)[.!]?$/i.test(field);
-                if(correction&&parsedGroups===null)for(const g of previousGroups)if(g.distance)g.members=g.members.filter(id=>id!==p.id);
-                const covered=(parsedGroups??previousGroups).some(g=>g.distance&&g.members.includes(p.id));
-                const distance=covered||/^(?:ended|corrected_none)[.!]?$/i.test(field)?'':/^(?:unchanged|unknown|none|n\/a|group)[.!]?$/i.test(field)?(prior?.distance||''):field.slice(0,250);
-                let ownSituation=/^GROUP[.!]?$/i.test(situation)?'':parseInheritedContextField(situation,'',30,true);
-                // If the explicit SHARED roster includes this person, do not
-                // reintroduce a contradictory inferred local timezone from a
-                // stale individual row. A real exception must be outside the roster.
-                const groupZones=new Set((parsedGroups??previousGroups).filter(g=>g.members.includes(p.id)).map(g=>inheritedTimezone([g.situation,g.distance])).filter(Boolean));
-                const ownZone=inheritedTimezone([ownSituation]);
-                if(ownZone&&groupZones.size===1&&!groupZones.has(ownZone))ownSituation='';
-                records[p.id]={text,distance,
-                    connections:parseInheritedContextField(connections,prior?.connections,45),
-                    affiliations:parseInheritedContextField(affiliations,prior?.affiliations,20),
-                    situation:ownSituation,
-                    contextSchema:INHERITED_CONTEXT_SCHEMA,revision};
+                if(fields.length!==2||fields.some(v=>!v))continue;
+                const get=(field,old,limit)=>/^(?:unknown|unchanged)[.!]?$/i.test(field)?inheritedRelationshipOnly(old,limit):/^(?:none|n\/a)[.!]?$/i.test(field)?'':inheritedRelationshipOnly(field,limit);
+                const text=get(fields[0],prior?.text||linked,26);
+                const connections=get(fields[1],prior?.connections,38);
+                records[p.id]={text,connections,contextSchema:INHERITED_CONTEXT_SCHEMA,revision};
                 changed=true;
-                dlog('current inherited relation',p.name,distance||'(no ongoing separation)');
             }
-            if(changed){
-                if(parsedGroups===null&&previousGroups.length)st.inheritedGroups=previousGroups.filter(g=>g.distance&&g.members.length).map(g=>({...g,situation:'',schema:INHERITED_CONTEXT_SCHEMA}));
-                st.inheritedStateRevision=revision;await persist();
-            }
+            if(changed)await persist();
         }catch(e){dlog('inherited relationship analysis error',String(e?.message||e));noteApiError(e);}
     })();
     inheritedRelationWork.set(st,work);
     try{await work;}finally{if(inheritedRelationWork.get(st)===work)inheritedRelationWork.delete(st);}
 }
 
-// Convert the real device instant, rather than letting the model invent a local clock.
-function inheritedLocalClock(id,r,reference=Date.now()){
-    if(!inheritanceEnabled())return '';
-    const base=mainRelationRecord(id);
-    if(base?.contextSchema!==INHERITED_CONTEXT_SCHEMA)return '';
-    const sources=r?.distance===(base.distance||'')?[base.situation,r?.distance]:[r?.distance];
-    const shared=inheritedGroups().filter(g=>inheritedGroupApplies(g,id)).flatMap(g=>[g.situation,g.distance]);
-    return localClockFromSources([...sources,...shared],reference);
-}
-function relationshipPlanningHint(id,reference=Date.now(),omitShared=false){
+function relationshipPlanningHint(id){
     const r=relationshipRecord(store(),id);
-    return [fitEstimatedTokens(r?.text,35),r?.distance&&!hasSharedDistance(id)?'Ongoing separation: '+r.distance:'',inheritedCharacterContext(id),!hasSharedClock(id)?inheritedLocalClock(id,r,reference):'',...(!omitShared?[inheritedGroupContext([id],reference)]:[])].filter(Boolean).join('; ');
+    return [fitEstimatedTokens(r?.text,35),r?.distance?'Ongoing separation: '+r.distance:'',inheritedCharacterContext(id)].filter(Boolean).join('; ');
 }
 function candidateRelationshipHints(c,seen){
     const hintFor=p=>{
         if(seen?.has(p.id))return '';
         seen?.add(p.id);
-        return relationshipPlanningHint(p.id,Date.now(),true);
+        return relationshipPlanningHint(p.id);
     };
     if(c.type!=='group')return hintFor(c);
     return [fitEstimatedTokens(relOf(c.id),35),...groupMembers(c).map(p=>{
@@ -3733,23 +3573,19 @@ function relationshipRecord(st,id,key=relationshipStoreKey()) {
     const own=st?.[key]?.[id];
     if(key!=='phoneRelInherited')return own;
     const base=mainRelationRecord(id);
-    // If the main relationship changed since the last detached session, use the new baseline.
-    return own && (own.baseText||'')===(base?.text||'') && (own.baseDistance||'')===(base?.distance||'') ? own : base;
+    // Do not expose a prior mixed-scope cache before migration. A newly
+    // established phone-only distance may survive a change in the main relationship.
+    if(st?.inheritedRelationshipSchema!==INHERITED_CONTEXT_SCHEMA||own?.inheritanceSchema!==INHERITED_CONTEXT_SCHEMA)return base;
+    return (own.baseText||'')===(base?.text||'')?own:{...base,...(own.distance?{distance:own.distance}:{})};
 }
 function inheritedCharacterContext(id){
     if(!inheritanceEnabled())return '';
     const record=mainRelationRecord(id);
-    // Ignore the legacy shared-fact format even before the first successful refresh.
-    if(record?.contextSchema!==INHERITED_CONTEXT_SCHEMA)return '';
-    return [
-        record.connections?'Other relationships: '+record.connections:'',
-        record.affiliations?'Affiliations: '+record.affiliations:'',
-        record.situation?'Last known situation (not live availability): '+record.situation:'',
-    ].filter(Boolean).join('; ');
+    return record?.connections?'Other relationships: '+record.connections:'';
 }
-function relOf(id,omitShared=false) {
+function relOf(id) {
     const r=relationshipRecord(store(),id);
-    return [r?.text,!mainLinkEnabled()&&r?.distance&&!hasSharedDistance(id)?'Ongoing separation: '+r.distance:'',inheritedCharacterContext(id),!hasSharedClock(id)?inheritedLocalClock(id,r):'',...(!omitShared?[inheritedGroupContext([id])]:[])].filter(Boolean).join('; ');
+    return [r?.text,!mainLinkEnabled()&&r?.distance?'Ongoing separation: '+r.distance:'',inheritedCharacterContext(id)].filter(Boolean).join('; ');
 }
 function parseRelationshipLine(raw, prior) {
     const [rawText,...rest]=String(raw||'').split('|||');
@@ -3780,7 +3616,7 @@ async function ensureRelations(tid) {
     if(!linked)for(const id of [...people.map(p=>p.id),tid]){
         const prior=relationshipRecord(st,id,key);
         if(prior && (relations[id]!==prior || prior.phoneAt==null)){
-            relations[id]={...prior,phoneAt:n,...(key==='phoneRelInherited'?{baseText:mainRelationRecord(id)?.text||'',baseDistance:mainRelationRecord(id)?.distance||''}:{})};
+            relations[id]={...prior,phoneAt:n,...(key==='phoneRelInherited'?{baseText:mainRelationRecord(id)?.text||'',inheritanceSchema:INHERITED_CONTEXT_SCHEMA}:{})};
             seeded=true;
         }
     }
@@ -3806,7 +3642,6 @@ async function ensureRelations(tid) {
         cards ? `Character info:\n${cards}\n` : '',
         npcProfiles ? 'NPC profiles:\n'+npcProfiles : '',
         inheritedContexts ? 'Inherited character context (each person knows only their own facts; newer phone evidence takes precedence):\n'+inheritedContexts : '',
-        inheritedGroupContext(relevant.map(p=>p.id)),
         story ? 'Relevant story (only facts actually involving each person):\n'+story : '',
         relevantTexts ? 'Recent conversation (respect Known only labels):\n'+relevantTexts : '',
         'Do not invent relationships or assume that a mentioned person witnessed a scene; retain prior relationship when evidence is unchanged.',
@@ -3824,11 +3659,11 @@ async function ensureRelations(tid) {
         for (const p of need) {
             const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(p.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
             const parsed=m&&parseRelationshipLine(m[1],relations[p.id]);
-            if (parsed) { relations[p.id] = { ...relations[p.id], ...parsed, ...(linked?{at:n}:{phoneAt:n,...(key==='phoneRelInherited'?{baseText:mainRelationRecord(p.id)?.text||'',baseDistance:mainRelationRecord(p.id)?.distance||''}:{})}) }; changed = true; dlog('relation', p.name, relations[p.id].text.slice(0, 60)); }
+            if (parsed) { relations[p.id] = { ...relations[p.id], ...parsed, ...(linked?{at:n}:{phoneAt:n,...(key==='phoneRelInherited'?{baseText:mainRelationRecord(p.id)?.text||'',inheritanceSchema:INHERITED_CONTEXT_SCHEMA}:{})}) }; changed = true; dlog('relation', p.name, relations[p.id].text.slice(0, 60)); }
         }
         if (needGroup) {
             const g = r.match(/^\s*[-*]?\s*\**GROUP\**\s*[:：]\s*(.+)$/im);
-            if (g && g[1].trim()) { relations[tid] = { ...relations[tid], text: g[1].trim().slice(0, 300), ...(linked?{at:n}:{phoneAt:n,...(key==='phoneRelInherited'?{baseText:mainRelationRecord(tid)?.text||''}:{})}) }; changed = true; dlog('group relation', g[1].trim().slice(0, 60)); }
+            if (g && g[1].trim()) { relations[tid] = { ...relations[tid], text: g[1].trim().slice(0, 300), ...(linked?{at:n}:{phoneAt:n,...(key==='phoneRelInherited'?{baseText:mainRelationRecord(tid)?.text||'',inheritanceSchema:INHERITED_CONTEXT_SCHEMA}:{})}) }; changed = true; dlog('group relation', g[1].trim().slice(0, 60)); }
         }
         if (changed) await persist();
     } catch (e) { noteApiError(e); }
@@ -4605,12 +4440,12 @@ function detachedReplyPlanPrompt(tid,reference=Date.now()){
     }
     const cross=other.sort((a,b)=>comparePhoneMessages(a.m,b.m)).slice(-4).map(({m,oid,known})=>
         '[Known only to '+known.map(threadName).join(', ')+'] '+threadName(oid)+': '+fitEstimatedTokens(lineForPrompt(m,oid),45)).join('\n');
-    const people=members.map(p=>{const hint=relationshipPlanningHint(p.id,reference,true);return p.name+(hint?': '+hint:'');}).join('; ');
+    const people=members.map(p=>{const hint=relationshipPlanningHint(p.id);return p.name+(hint?': '+hint:'');}).join('; ');
     return [
         'Decide ONCE when the first unanswered user text in '+(threadLabel(tid)||threadName(tid))+' will receive a reply. This is a scheduling decision, not a request to write texts.',
         LIFE_RULE,detachedMessengerRule(),timeContext(tid,new Date(reference)),
         people?'Recipients: '+people:'',
-        inheritedGroupContext(viewers,reference),availabilityHints(members,reference),
+        availabilityHints(members,reference),
         routineHintsForCandidates(tc?[tc]:[]),
         texts?'Recent messages in this room:\n'+texts:'',
         cross?'Recent messages from connected rooms (obey knowledge labels):\n'+cross:'',
@@ -4957,12 +4792,12 @@ async function initiatePfp(st) {
         }).filter(Boolean).join('; ');
         if(!eventText)return;
         const story=linkedMainChat().filter(m=>!m.is_system&&m.mes).slice(-4).map(m=>(m.is_user?userName():m.name||'')+': '+String(m.mes).slice(-2200)).join('\n\n');
-        const peopleText=people.map((p,i)=>(i+1)+'. '+p.name+' — '+[p.desc,p.voice,relOf(p.id,true)].filter(Boolean).join(' / ')).join('\n');
+        const peopleText=people.map((p,i)=>(i+1)+'. '+p.name+' — '+[p.desc,p.voice,relOf(p.id)].filter(Boolean).join(' / ')).join('\n');
         const roomText=rooms.map((r,i)=>(i+1)+'. '+r.name+(r.type==='group'?' (group; '+groupMembers(r).map(p=>p.name).join(', ')+')':' (private)')+'; allowed person numbers: '+choices.filter(c=>c.room===i+1).map(c=>c.person).join(', ')+((r.type==='group'||!inheritanceEnabled())&&relOf(r.id)?'; relationship: '+relOf(r.id):'')+'; recent: '+threadMessages(r.id).slice(-3).map(m=>lineForPrompt(m,r.id)).join(' / ').slice(-550)).join('\n');
         const prompt=[
             'Decide whether anyone would spontaneously send a text specifically because of these profile picture changes. This is an optional event, not a request to produce messages.',
             'Change: '+eventText,'Latest story: '+(story||'(none)'),timeContext('',storyNow()),detachedMessengerRule(),
-            'People (numbered):\n'+peopleText,inheritedGroupContext(people.map(p=>p.id)),'Chat destinations (numbered):\n'+roomText,
+            'People (numbered):\n'+peopleText,'Chat destinations (numbered):\n'+roomText,
             routineHintsForCandidates(people),availabilityHints(people),
             'Select zero, one or multiple individual people, including people who would start a topic in a group chat. Each selected person must be physically apart from the user, plausibly free to text, and have a genuinely natural reason to contact them about THIS change based on personality, current relationship, mood and circumstances. If availability is unclear, do not select them. In linked mode, also require evidence of physical separation.',
             'A distant acquaintance, awkward or strained relationship, conflict, indifference, being busy, asleep, in class, driving, or simply having no reason to comment can mean nobody texts. Do not force positive or negative reactions. A group being available does not mean its members would text. A person may show off their own new picture only if naturally motivated.',
@@ -5022,7 +4857,6 @@ async function maybeInitiate(reason) {
         const activityAt = idleActivityAt(st);
         const seenRelationshipPeople=inheritanceEnabled()?new Set():undefined;
         const statePeople=availabilityPeople(cands);
-        const sharedContext=inheritedGroupContext(statePeople.map(p=>p.id),now.getTime());
         const stateContext=availabilityHints(statePeople,now.getTime());
         const list = cands.map(c => {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
@@ -5043,7 +4877,7 @@ async function maybeInitiate(reason) {
             timing,
             detachedMessengerRule(),
             `Candidates:\n${list}`,
-            sharedContext,stateContext,routineHints,
+            stateContext,routineHints,
             'Pick only someone physically apart from the user, realistically available according to their own routine and current story, with a natural reason to text. Never assume a task finished or advance time merely to justify a text. If busy, asleep, together, or no reason, pick NONE. Do not repeat old messages.',
             'Output <pick>exact name</pick> or <pick>NONE</pick>.',
             DECISION_REASON_RULE,availabilityStateRule(statePeople),
@@ -5055,7 +4889,7 @@ async function maybeInitiate(reason) {
             detachedMessengerRule(),
             mainLinkEnabled()?`Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`:`Based on the phone conversations, relationships, routines and actual time, would anyone realistically text ${userName()} now?`,
             list,
-            sharedContext,stateContext,routineHints,
+            stateContext,routineHints,
             'Consider each candidate’s own occupation, routine, day/time and texting habits; current scenes and plans override typical patterns. No invented completed events or forced check-ins.',
             reason === 'texting' ? `${userName()} recently sent a text.` : '',
             reason === 'return' ? `${userName()} just picked up their phone again after a while of no texting. Time may have passed in the story since the last text — someone may text about what happened meanwhile (finished practice, got home, etc.), or nobody.` : '',
