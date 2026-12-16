@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.106';
+const ISM_VERSION = '3.34.107';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -7883,7 +7883,7 @@ async function getDevicePushRegistration() {
     return (pushReg = reg);
 }
 function paintDevicePushSettings(status, enabled, available = true) {
-    $('#ism_push_status').text(status);
+    $('#ism_push_status').text(status).toggle(!!status);
     $('#ism_push_toggle').prop('checked', !!enabled).prop('disabled', !available || pushBusy);
     $('#ism_push_test').toggle(!!enabled).prop('disabled', pushBusy);
 }
@@ -7904,7 +7904,7 @@ async function refreshDevicePushSettings(force = false) {
         if (pushBusy) return;
         pushSub = sub;
         pushEnrolled = !!enabled;
-        paintDevicePushSettings(pushEnrolled ? (config.background?'이 기기로 iMessage 알림 및 예약 답장 받는 중':'이 기기로 iMessage 알림 받는 중') : '이 기기에서만 알림을 허용해요', pushEnrolled);
+        paintDevicePushSettings(pushEnrolled ? (config.background?'이 기기로 iMessage 알림 및 예약 답장 받는 중':'이 기기로 iMessage 알림 받는 중') : '', pushEnrolled);
     } catch {
         pushEnrolled = false;
         paintDevicePushSettings('푸시 초기화 실패 · 다시 시도해 주세요', false);
@@ -7920,7 +7920,7 @@ async function toggleDevicePush() {
             // Only tear down this extension's isolated push subscription.
             await pushSub.unsubscribe().catch(() => {});
             pushSub = null; pushEnrolled = false;
-            paintDevicePushSettings('이 기기에서만 알림을 허용해요', false);
+            paintDevicePushSettings('', false);
         } else {
             // Permission request must run directly from the user's button tap.
             const permission = await Notification.requestPermission();
@@ -8040,9 +8040,9 @@ function buildSettings() {
   <div class="inline-drawer-content">
    <div class="ism-set-body">
     <div class="ism-set-group">
-      <label class="ism-set-toggle"><span>iMessage 사용</span><input type="checkbox" data-k="enabled"></label>
-      <label class="ism-set-toggle"><span>선톡 받기 <small>캐릭터가 먼저 문자</small></span><input type="checkbox" data-k="autoFirst"></label>
-      <label class="ism-set-toggle"><span>메인채팅 서사 반영 <small id="ism_timePreview">메인 채팅 날짜 및 시간 반영</small></span><input type="checkbox" data-k="injectToMain"></label>
+      <label class="ism-set-toggle"><span>iMessage 사용</span><span class="ism-setting-switch"><input type="checkbox" role="switch" data-k="enabled"><span class="ism-setting-switch-track" aria-hidden="true"></span></span></label>
+      <label class="ism-set-toggle"><span>선톡 받기 <small>캐릭터가 먼저 문자</small></span><span class="ism-setting-switch"><input type="checkbox" role="switch" data-k="autoFirst"><span class="ism-setting-switch-track" aria-hidden="true"></span></span></label>
+      <label class="ism-set-toggle"><span>메인채팅 서사 반영 <small id="ism_timePreview">메인 채팅 날짜 및 시간 반영</small></span><span class="ism-setting-switch"><input type="checkbox" role="switch" data-k="injectToMain"><span class="ism-setting-switch-track" aria-hidden="true"></span></span></label>
       <div id="ism_main_off_options" style="padding-left:12px">
         <label class="ism-set-toggle"><span>관계성 유지</span><input type="checkbox" data-k="detachedKeepRelation"></label>
         <label class="ism-set-toggle"><span>로어북 반영</span><input type="checkbox" data-k="detachedLorebook"></label>
