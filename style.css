@@ -2297,3 +2297,37 @@ html.ism-open #slk-mobile-footer {
     pointer-events: none !important;
     clip-path: inset(50%) !important;
 }
+
+
+/* Reply reason history: light-only, scoped to the currently open thread. */
+#ism-root .ism-fmic { justify-content:center; touch-action:manipulation; user-select:none; -webkit-user-select:none; }
+#ism-root .ism-fmic:focus-visible { outline:2px solid #0A84FF; outline-offset:-5px; border-radius:12px; }
+#ism-root .ism-reasons-overlay { position:absolute; inset:0; z-index:30; display:flex; flex-direction:column; justify-content:flex-end; padding:10px 8px 8px; box-sizing:border-box; background:rgba(0,0,0,.24); animation:ism-reasons-fade .16s ease-out; }
+#ism-root .ism-reasons-panel { margin:0 auto; width:100%; max-width:520px; max-height:min(76%, 620px); min-height:min(230px, 55%); box-sizing:border-box; display:flex; flex-direction:column; border:1px solid #e9e9ec; border-radius:24px; overflow:hidden; background:#f8f8fa; color:#17171b; text-align:left; font-family:var(--ism-font); box-shadow:0 10px 36px rgba(0,0,0,.15); animation:ism-reasons-rise .22s cubic-bezier(.2,.8,.2,1); }
+#ism-root .ism-reasons-head { flex:none; padding:20px 18px 16px; display:flex; align-items:center; justify-content:space-between; gap:12px; }
+#ism-root .ism-reasons-head>div { min-width:0; display:flex; flex-direction:column; gap:4px; }
+#ism-root .ism-reasons-head h2 { margin:0; padding:0; color:#17171b; font:700 21px/27px var(--ism-font); letter-spacing:-.4px; }
+#ism-root .ism-reasons-head>div>span { color:#6e6e78; font:500 13px/18px var(--ism-font); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#ism-root .ism-reasons-close { width:36px; height:36px; flex:0 0 36px; border-radius:50%; display:flex; align-items:center; justify-content:center; background:#eaeaec; color:#4d4d55; touch-action:manipulation; }
+#ism-root .ism-reasons-close:active { opacity:.7; }
+#ism-root .ism-reasons-close:focus-visible { outline:2px solid #0A84FF; outline-offset:2px; }
+#ism-root .ism-reasons-list { min-height:0; flex:1; display:flex; flex-direction:column; gap:8px; padding:0 14px max(18px, env(safe-area-inset-bottom,0px)); overflow:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; }
+#ism-root .ism-reasons-date { margin:7px 2px 0; font:600 12px/18px var(--ism-font); color:#71717a; }
+#ism-root .ism-reasons-row { flex:none; display:flex; flex-direction:column; gap:9px; background:white; border:1px solid #eeeef0; border-radius:15px; padding:13px 14px; }
+#ism-root .ism-reasons-rowhead { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+#ism-root .ism-reasons-rowhead time { color:#777780; font:400 12px/18px var(--ism-font); font-variant-numeric:tabular-nums; }
+#ism-root .ism-reasons-status { display:inline-flex; align-items:center; background:#eeeef1; color:#55555f; border-radius:6px; padding:4px 7px; font:650 12px/16px var(--ism-font); white-space:nowrap; }
+#ism-root .ism-reasons-status[data-status="seen"],#ism-root .ism-reasons-status[data-status="failed"] { color:#a13b2b; background:#f9eae6; }
+#ism-root .ism-reasons-status[data-status="waiting"],#ism-root .ism-reasons-status[data-status="scheduled"] { color:#815a13; background:#fcf0d9; }
+#ism-root .ism-reasons-status[data-status="ready"] { color:#266a42; background:#e4f2e9; }
+#ism-root .ism-reasons-text { color:#222227; font:400 14px/21px var(--ism-font); margin:0; padding:0; overflow-wrap:anywhere; white-space:pre-wrap; }
+#ism-root .ism-reasons-text.is-empty { color:#777780; }
+#ism-root .ism-reasons-due { border-top:1px solid #efeff1; padding-top:8px; color:#62626b; font:500 12px/18px var(--ism-font); overflow-wrap:anywhere; }
+#ism-root .ism-reasons-empty { flex:1; min-height:150px; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:8px; padding:16px; box-sizing:border-box; text-align:center; color:#71717a; }
+#ism-root .ism-reasons-empty svg { background:#eaeaec; border-radius:14px; padding:10px; margin-bottom:3px; }
+#ism-root .ism-reasons-empty strong { color:#222227; font:650 15px/20px var(--ism-font); }
+#ism-root .ism-reasons-empty span { font:400 13px/19px var(--ism-font); }
+@keyframes ism-reasons-fade { from {opacity:0} to {opacity:1} }
+@keyframes ism-reasons-rise { from {transform:translateY(22px);opacity:.75} to {transform:translateY(0);opacity:1} }
+@media (prefers-reduced-motion:reduce) { #ism-root .ism-reasons-overlay,#ism-root .ism-reasons-panel {animation:none} }
+@media (max-width:360px) { #ism-root .ism-reasons-head {padding:16px 14px 12px} #ism-root .ism-reasons-list {padding-inline:10px} }
