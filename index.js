@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.112';
+const ISM_VERSION = '3.34.115';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1480,6 +1480,18 @@ function splitDecisionReason(raw) {
 }
 function logDecision(label,target,reason) {
     dlog(label,target||'',reason?'— '+reason:'— 사유 미제공');
+}
+// Display existing reply decisions only. This metadata is never used to
+// determine availability, schedule a reply or build any model prompt.
+function logReplyReason(tid,status,reason,dueAt=null){
+    const th=store()?.threads?.[tid];
+    if(!th)return false;
+    const history=Array.isArray(th.replyReasonHistory)?th.replyReasonHistory:[];
+    const entry={at:Date.now(),status,reason:typeof reason==='string'?reason.slice(0,100):''};
+    if(Number.isFinite(dueAt)&&dueAt>0)entry.dueAt=dueAt;
+    th.replyReasonHistory=[...history.slice(-39),entry];
+    refreshReplyReasons(tid);
+    return true;
 }
 let currentJobNoReply = false;
 function job_allowsNoReply() { return currentJobNoReply; }
@@ -3475,7 +3487,7 @@ async function runQueue() {
                     // 유저 폰으로 온 문자가 아님 → 아무것도 안 함
                     items = [];
                 } else if ((job.allowNoReply || job.allowUserLines) && nr && !others.length && th0) {
-                    logDecision(nr[1].toUpperCase()==='SEEN'?'읽씹':'미응답',threadName(job.tid),decision.reason);
+                    logReplyReason(job.tid,nr[1].toUpperCase()==='SEEN'?'seen':'silent',decision.reason);
                     // 메인 채팅에서 내가 보낸 문자는 먼저 넣고
                     for (const it of items) {
                         pushPhoneMessage(th0,{ id: uid(), sender: 'user', text: it.text, ...(it.tr ? { tr: it.tr } : {}), time: nextStamp(job.tid, 'user'), read: false });
@@ -3993,7 +4005,7 @@ async function checkPendingReply(job) {
         return false;
     }
     if(!pendingRetryValid(job))return false;
-    logDecision('미응답 재판단 · '+({READY:'답장 가능',WAIT:'대기',SEEN:'읽씹'}[outcome]),threadName(job.tid),reason);
+    if(logReplyReason(job.tid,({READY:'ready',WAIT:'waiting',SEEN:'seen'}[outcome]),reason))void persist();
     if(outcome==='READY'){
         // Independent API calls: use the unchanged generation prompt, not the preflight prompt or its evidence twice.
         await waitMainIdle();
@@ -4128,7 +4140,7 @@ function processDetachedReplies(){
                 catch(e){noteApiError(e);dlog('detached reply planning error',String(e?.message||e));}
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
                 if(!plan||plan.silent){
-                    logDecision(!plan?'답장 시각 판단 실패':plan.seen?'읽씹':'미응답',threadName(tid),plan?.reason||(!plan?'유효한 답장 판단 태그 없음':''));
+                    logReplyReason(tid,!plan?'failed':plan.seen?'seen':'silent',plan?.reason||(!plan?'유효한 답장 판단 태그 없음':''));
                     if(plan?.seen&&contactById(tid)?.type!=='group'){
                         th.seenAt=nextStamp(tid,'__seen');th.seenId=th.messages.at(-1).id;
                     }
@@ -4137,7 +4149,7 @@ function processDetachedReplies(){
                     await persist();rerender();return;
                 }
                 r.state='waiting';r.dueAt=Math.max(plan.dueAt,r.sinceAt+Math.max(300,+settings().replyDelay||1500));
-                logDecision('답장 예약 · '+toStamp(new Date(r.dueAt)),threadName(tid),plan.reason);
+                logReplyReason(tid,'scheduled',plan.reason,r.dueAt);
                 await persist();
                 return;
             }
@@ -5591,7 +5603,7 @@ function buildUI() {
           <div class="ism-field">
             <div class="ism-draft-mirror" aria-hidden="true" hidden></div>
             <textarea rows="1" placeholder="iMessage"></textarea>
-            <span class="ism-fmic">${SVG_MIC}</span>
+            <button type="button" class="ism-fmic" aria-label="마이크">${SVG_MIC}</button>
             <button class="ism-send" title="보내기">${SVG_SEND}</button>
           </div>
         </div>
@@ -5632,6 +5644,8 @@ function buildUI() {
 const drafts = {};
 const replyDrafts = new Map();
 function setView(v) {
+    closeReplyReasons();
+    resetReplyReasonTaps();
     if(v!=='thread')closeCapture();
     if(v!=='thread')closeReplyFocus();
     $root?.find('.ism-mention-picker').hide().removeData('mentionSnapshot');
@@ -6144,6 +6158,10 @@ function bindUI() {
         taps = now - tapT < 600 ? taps + 1 : 1; tapT = now;
         if (taps >= 5) { taps = 0; showDebug(); }
     });
+    $root.on('click','.ism-fmic',e=>{e.stopPropagation();tapReplyReasonMic();});
+    $root.on('click','.ism-reasons-close',()=>closeReplyReasons(true));
+    $root.on('click','.ism-reasons-overlay',function(e){if(e.target===this)closeReplyReasons(true);});
+    $root.on('keydown','.ism-reasons-panel',function(e){if(e.key==='Tab'){e.preventDefault();$(this).find('.ism-reasons-close')[0]?.focus({preventScroll:true});}});
     $root.on('click', '.ism-dbg-close', () => $root.find('.ism-dbg').remove());
     $root.on('click', '.ism-dbg-tab', function(){switchDebugTab(this.dataset.tab);});
     $root.on('change', '.ism-token-select', function(){debugTokenId=Number(this.value);refreshTokenDebug();});
@@ -7225,6 +7243,71 @@ function switchDebugTab(tab){
     if(tab==='log')panel.find('.ism-dbg-log').text(dbg.join('\n')||'(기록 없음)');
     else refreshTokenDebug();
 }
+const REPLY_REASON_STATUSES={seen:'읽씹',silent:'미응답',waiting:'대기 중',ready:'답장 가능',scheduled:'답장 예약',failed:'판단 실패'};
+let replyReasonPanel=null,replyReasonTapCount=0,replyReasonTapTime=0,replyReasonTapTid=null,replyReasonTapStore=null;
+function resetReplyReasonTaps(){
+    replyReasonTapCount=0;replyReasonTapTime=0;replyReasonTapTid=null;replyReasonTapStore=null;
+}
+function tapReplyReasonMic(){
+    if(!phoneOpen||view!=='thread'||!currentThread)return;
+    const now=Date.now(),st=store();
+    if(replyReasonTapTid!==currentThread||replyReasonTapStore!==st||now-replyReasonTapTime>650)replyReasonTapCount=0;
+    replyReasonTapTid=currentThread;replyReasonTapStore=st;replyReasonTapTime=now;
+    if(++replyReasonTapCount===3){resetReplyReasonTaps();openReplyReasons(currentThread);}
+}
+function closeReplyReasons(restore=false){
+    if(!replyReasonPanel)return;
+    replyReasonPanel=null;
+    $root?.find('.ism-reasons-overlay').remove();
+    if(restore&&phoneOpen&&view==='thread')$root?.find('.ism-fmic')[0]?.focus({preventScroll:true});
+}
+function replyReasonDate(at){
+    const d=new Date(at);
+    return Number.isFinite(d.getTime())?d.getFullYear()+'. '+(d.getMonth()+1)+'. '+d.getDate()+'.':'';
+}
+function replyReasonsHTML(history){
+    const entries=(Array.isArray(history)?history:[]).slice(-40).filter(e=>e&&Object.hasOwn(REPLY_REASON_STATUSES,e.status)&&Number.isFinite(e.at));
+    if(!entries.length)return '<div class="ism-reasons-empty"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a8 8 0 0 1-8 8 8.6 8.6 0 0 1-2.7-.45L5 20l.95-4.3A8 8 0 1 1 20 11.5Z"/><path d="M12 8v4l2.5 1.5"/></svg><strong>아직 답장 기록이 없어요</strong><span>답장 여부를 판단하면 사유가 표시돼요.</span></div>';
+    let html='',lastDate='';
+    for(const e of entries.reverse()){
+        const day=replyReasonDate(e.at);
+        if(day!==lastDate){html+='<div class="ism-reasons-date">'+esc(day)+'</div>';lastDate=day;}
+        const due=Number.isFinite(e.dueAt)&&e.dueAt>0?new Date(e.dueAt):null;
+        html+='<article class="ism-reasons-row"><div class="ism-reasons-rowhead"><span class="ism-reasons-status" data-status="'+esc(e.status)+'">'+esc(REPLY_REASON_STATUSES[e.status])+'</span><time>'+esc(fmtClock(new Date(e.at)))+'</time></div>'
+            +'<p class="ism-reasons-text'+(!e.reason?' is-empty':'')+'">'+esc(e.reason||'사유가 제공되지 않았어요.')+'</p>'
+            +(due&&Number.isFinite(due.getTime())?'<div class="ism-reasons-due">답장 예정 · '+esc(replyReasonDate(e.dueAt)+' '+fmtClock(due))+'</div>':'')+'</article>';
+    }
+    return html;
+}
+function refreshReplyReasons(tid){
+    if(!replyReasonPanel)return;
+    if(!phoneOpen||view!=='thread'||replyReasonPanel.tid!==currentThread||replyReasonPanel.st!==store()){closeReplyReasons();return;}
+    if(tid!==replyReasonPanel.tid)return;
+    const history=store()?.threads?.[tid]?.replyReasonHistory;
+    if(replyReasonPanel.history===history)return;
+    replyReasonPanel.history=history;
+    const $list=$root?.find('.ism-reasons-list');
+    if(!$list?.length)return;
+    const top=$list.scrollTop();
+    $list.html(replyReasonsHTML(history)).scrollTop(top);
+}
+function openReplyReasons(tid){
+    if(!phoneOpen||view!=='thread'||tid!==currentThread||!contactById(tid))return;
+    closeReplyReasons();
+    document.activeElement?.blur?.();
+    replyReasonPanel={tid,st:store(),history:Symbol('initial')};
+    $root.find('.ism-screen').append(`
+      <div class="ism-reasons-overlay">
+        <section class="ism-reasons-panel" role="dialog" aria-modal="true" aria-labelledby="ism-reasons-title">
+          <header class="ism-reasons-head"><div><h2 id="ism-reasons-title">답장 기록</h2><span>${esc(threadName(tid))}</span></div>
+            <button type="button" class="ism-reasons-close" aria-label="닫기"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m7 7 10 10M17 7 7 17"/></svg></button>
+          </header>
+          <div class="ism-reasons-list" aria-label="이 채팅방 답장 기록"></div>
+        </section>
+      </div>`);
+    refreshReplyReasons(tid);
+    $root.find('.ism-reasons-close')[0]?.focus({preventScroll:true});
+}
 function showDebug() {
     $root.find('.ism-dbg').remove();
     $root.find('.ism-screen').append(`
@@ -7453,6 +7536,8 @@ function closePhone(e) {
     dlog('close phone', e?.type || 'code', e?.target?.className?.toString?.().slice(0, 40) || '');
     closeCapture();
     closeReplyFocus();
+    closeReplyReasons();
+    resetReplyReasonTaps();
     phoneOpen = false;
     resumeThread = view === 'thread' && currentThread ? currentThread : (view === 'compose' ? composeInviteTid : null);
     resetCompose();
@@ -7500,6 +7585,7 @@ function rerender() {
     else if (view === 'thread') renderThread();
     else if (view === 'compose') renderCompose();
     renderBadge();
+    if(replyReasonPanel)refreshReplyReasons(currentThread);
 }
 
 function previewTime(d, now) {
@@ -8392,7 +8478,7 @@ jQuery(async () => {
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
         if (document.visibilityState === 'visible') initIdleClock();
     });
-    $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) { if(captureState){closeCapture();return;}closePhone(); } });
+    $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) { if(replyReasonPanel){closeReplyReasons(true);return;}if(captureState){closeCapture();return;}closePhone(); } });
     $(window).on('resize', () => { applyLauncher(); applyLook(); updateViewport(); });
     // 메인 입력창 크기가 바뀌면(여러 줄 입력 등) 아이콘도 따라 움직임
     try {
