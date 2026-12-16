@@ -8,8 +8,9 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.105';
+const ISM_VERSION = '3.34.106';
 const META_KEY = 'iphone_messages';
+const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
 const DEFAULT_PROFILE_IMAGE = 'initials';
 
@@ -33,6 +34,8 @@ const defaultSettings = {
     autoReply: true,
     replyDelay: 1500,
     injectToMain: true,
+    detachedKeepRelation: true, // OFF: continue the last saved main-RP relationship
+    detachedLorebook: true, // OFF: scan lorebook from phone messages and character/persona only
     injectPerThread: 10,
     summaryEnabled: true,
     summaryBatch: 10,
@@ -72,7 +75,6 @@ const FIXED_SETTINGS = {
     keywords: DEFAULT_KEYWORDS,
     autoReply: true,
     replyDelay: 1500,
-    injectToMain: true,
     injectPerThread: 10,
     injectDepth: 2,
     summaryEnabled: true,
@@ -102,6 +104,18 @@ function settings() {
 }
 
 function save() { ctx().saveSettingsDebounced(); }
+
+// Main RP linkage is independent of the phone's own chat history and cross-room memory.
+let mainLinkEpoch = 0;
+let storyTransferActive = false;
+function mainLinkEnabled() { return !!settings().injectToMain; }
+function phoneLorebookEnabled() { const s=settings(); return !!(s.injectToMain || s.detachedLorebook); }
+function linkedMainChat() { return mainLinkEnabled() ? (ctx().chat || []) : []; }
+function mainLinkJobValid(job) {
+    return (job.phoneStore===undefined || (job.phoneStore===store() && job.phoneEpoch===mainLinkEpoch))
+        && (job.mainLinkEpoch == null || (mainLinkEnabled() && job.mainLinkEpoch === mainLinkEpoch));
+}
+function effectiveTimeMode() { return mainLinkEnabled() ? settings().timeMode : 'real'; }
 
 function esc(str) {
     return String(str ?? '')
@@ -486,7 +500,7 @@ function leaveGroup(tid, who, reason, time) {
     const msgs = th.messages;
     (th.memberEvents ||= []).push({ kind: 'leave', ids: [who], names: [threadName(who)], audience: [...g.members], after: msgs[msgs.length - 1]?.id || null, index: msgs.length, time });
     g.members = g.members.filter(id => id !== who);
-    delete th.pending;
+    clearPendingReply(th);
     dlog('group leave', threadName(who), g.name);
     return true;
 }
@@ -502,8 +516,17 @@ function threadName(id) { return contactById(id)?.name || '알 수 없음'; }
 function store() {
     const c = ctx();
     if (!c.chatMetadata) return null;
-    let st = c.chatMetadata[META_KEY];
-    if (!st) st = c.chatMetadata[META_KEY] = { v: 2, threads: {}, groups: [], processed: [] };
+    const linked=mainLinkEnabled();
+    const key=linked?META_KEY:DETACHED_META_KEY;
+    // Existing metadata always remains the linked inbox. Never migrate/copy it into the new inbox.
+    let st = c.chatMetadata[key];
+    if (!st) st = c.chatMetadata[key] = { v: 2, threads: {}, groups: [], processed: [] };
+    if(!linked){
+        const mode=effectiveTimeMode();
+        if(st.clockMode && st.clockMode!==mode) st.clockRevision=(st.clockRevision||0)+1;
+        st.clockMode=mode;
+        st.mainLinkSuspended=true;
+    }
     if (!st.v) {
         // v1 → v2 마이그레이션 (단일 스레드)
         const old = st.messages || [];
@@ -521,6 +544,28 @@ function store() {
     return st;
 }
 
+function linkedMailbox() { return ctx().chatMetadata?.[META_KEY] || null; }
+function otherMailbox() { return ctx().chatMetadata?.[mainLinkEnabled()?DETACHED_META_KEY:META_KEY] || null; }
+function mainRelationRecord(id) { return linkedMailbox()?.rel?.[id]; }
+function phoneMessageCreated(m) {
+    const id=String(m?.id||'');
+    const t=/^[a-z0-9]{13,14}$/.test(id)?parseInt(id.slice(0,-5),36):0;
+    return t>=1e12&&t<1e13?t:0;
+}
+function comparePhoneMessages(a,b,detached=!mainLinkEnabled()) {
+    // An explicit clock-source change may go back years. Keep send order in the detached inbox.
+    if(detached){
+        const rev=(a?.clockRevision||0)-(b?.clockRevision||0);
+        if(rev)return rev;
+        const x=phoneMessageCreated(a),y=phoneMessageCreated(b);
+        if(x&&y&&x!==y)return x-y;
+    }
+    return String(a?.time||'').localeCompare(String(b?.time||'')) || phoneMessageCreated(a)-phoneMessageCreated(b);
+}
+function pushPhoneMessage(th,m) {
+    if(!mainLinkEnabled())m.clockRevision=store()?.clockRevision||0;
+    th.messages.push(m);
+}
 function thread(id) {
     const st = store();
     if (!st || !id) return null;
@@ -539,7 +584,8 @@ function allMessages() {
     for (const [tid, t] of Object.entries(st.threads)) {
         for (const m of t.messages || []) out.push({ ...m, thread: tid });
     }
-    return out.sort((a, b) => String(a.time).localeCompare(String(b.time)));
+    const detached=!mainLinkEnabled();
+    return out.sort((a,b)=>comparePhoneMessages(a,b,detached));
 }
 
 async function persist() {
@@ -549,9 +595,12 @@ async function persist() {
 
 function lastMessageTime() {
     let best = null;
-    for (const m of allMessages()) {
-        const d = fromStamp(m.time);
-        if (d && (!best || d > best)) best = d;
+    const st=store(),detached=!mainLinkEnabled(),revision=st?.clockRevision||0;
+    // No global sort or message copies simply to find a clock value.
+    for(const th of Object.values(st?.threads||{}))for(const m of th.messages||[]){
+        if(detached&&(m.clockRevision||0)!==revision)continue;
+        const d=fromStamp(m.time);
+        if(d&&(!best||d>best))best=d;
     }
     return best;
 }
@@ -631,6 +680,8 @@ function parseStatusTime(mes) {
 
 /** 메인 채팅에서 가장 최근의 날짜/시간을 찾음 */
 function detectStoryTime() {
+    // Independent inbox uses only the actual device clock, never the main story.
+    if(!mainLinkEnabled())return null;
     const chat = ctx().chat || [];
     const depth = Math.max(1, +settings().scanDepth || 40);
     let date = null, time = null;
@@ -661,8 +712,9 @@ function detectStoryTime() {
 
 function storyNow() {
     const s = settings();
-    if (s.timeMode === 'real') return new Date();
-    if (s.timeMode === 'manual') {
+    const mode=effectiveTimeMode();
+    if (mode === 'real') return new Date();
+    if (mode === 'manual') {
         const d = fromStamp(s.manualTime);
         if (d) return d;
     }
@@ -677,8 +729,12 @@ function storyNow() {
 function nextStamp(tid, sender, hint = null, contextualTime = false) {
     let t = storyNow();
     const last = lastMessageTime();
-    if (hint) {
-        const mode = settings().timeMode;
+    if(!mainLinkEnabled()&&effectiveTimeMode()==='real'){
+        const st=store();if(st)st.lastRealAt=Date.now();
+        return toStamp(t);
+    }
+    if (hint && mainLinkEnabled()) {
+        const mode = effectiveTimeMode();
         const storyD = mode === 'real' ? new Date() : detectStoryTime();
         const ref = [last, storyD, t].filter(Boolean).sort((a, b) => b - a)[0];
         let c = new Date(ref.getFullYear(), ref.getMonth(), ref.getDate(), hint.h, hint.min);
@@ -707,7 +763,7 @@ function nextStamp(tid, sender, hint = null, contextualTime = false) {
 function displayNow() {
     const t = storyNow();
     const last = lastMessageTime();
-    return last && last > t ? last : t;
+    return !mainLinkEnabled()&&effectiveTimeMode()==='real'?t:last && last > t ? last : t;
 }
 
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
@@ -1091,9 +1147,9 @@ function lineForPrompt(m, tid, compactClock = null, {oldPhoto=false}={}) {
     const d = fromStamp(m.time);
     let t = d ? fmtForPrompt(d) : '';
     if (compactClock && d) {
-        const day = t.slice(0, -6);
-        if (compactClock.day === day) t = t.slice(-5);
-        else compactClock.day = day;
+        const day = t.slice(0, -6),revision=m.clockRevision||0;
+        if (compactClock.day === day && compactClock.revision===revision) t = t.slice(-5);
+        else {compactClock.day = day;compactClock.revision=revision;}
     }
     const sender = m.sender === 'user' ? userName() : threadName(m.sender);
     const quote = m.replyTo ? quotedMessage(tid,m.replyTo) : null;
@@ -1167,7 +1223,8 @@ function mainTimeline(st = store()) {
             rows.push({tid,m,created:created>=1e12&&created<1e13?created:0,order:rows.length});
         }
     }
-    rows.sort((a,b)=>String(a.m.time||'').localeCompare(String(b.m.time||'')) || a.created-b.created || a.order-b.order);
+    const detached=st===ctx().chatMetadata?.[DETACHED_META_KEY];
+    rows.sort((a,b)=>comparePhoneMessages(a.m,b.m,detached) || a.order-b.order);
     const recent = rows.slice(-MAIN_PHONE_RECENT_LIMIT);
     const pending = rows.slice(0,Math.max(0,rows.length-MAIN_PHONE_RECENT_LIMIT)).filter(({m})=>!m.s);
     return {recent,pending};
@@ -1263,12 +1320,18 @@ function langRules(group) {
     return ['- Language: 한국어로, 실제 한국 사람이 문자하듯 (반말/존댓말은 관계대로, 번역투·AI 말투 금지). 실제 한국어 문자에서 사용하는 온라인 말투, 축약어, 문자 이모티콘, 웃음 표현(ㅎ, ㅋ 등)의 종류와 반복 횟수 등은 캐릭터의 평소 문자 습관, 상대방과의 관계, 현재 감정에 따라 자연스럽게 사용할 수 있다.'];
 }
 
+const LIFE_RULE = '- LIFE: Characters live their own lives independently of conversations with the user. Their occupation, personality, daily routine, current commitments and usual texting habits determine whether they check messages and reply. If busy or occupied, do not reply.';
 const HUMAN_RULES = [
     '- VOICE: reflect personality, age, culture, humor, relationship, mood, register and rhythm, not AI/stereotypes. Slang, shorthand, punctuation and emoji/emoticons naturally, without forcing or overusing. Express the card’s distinctive emotional intensity, reactions, mannerisms and jokes in the actual texts, not generic restraint or romance. Past texts are context, not scripts; vary wording, jokes, nicknames and openings.',
     '- TEXTING: natural bubble count, length and breaks; no narration, actions, quoted wrappers, echoes, summaries, repeated plans or forced farewells. Each new text adds something and leaves room to continue. Preserve established facts, exact names/numbers and user statements; no invented specifics. Current relationship overrides only outdated relationship status, not personality, voice or established boundaries.',
-    '- LIFE: independent, consistent routines fit age, occupation, personality and setting; respect story day/time, commitments, sleep, classes/work/shifts, travel, leisure and texting habits. Story/text facts override flexible defaults; infer tendencies, not appointments. Busy people need not text; no forced updates, invented completed events or fast-forward.',
+    LIFE_RULE,
 ];
 const TIME_RULE = '- Start <sms> with [TIME: HH:MM]: current in-story 24h time, never a future plan or earlier than the last text. Keep messages consistent.';
+const DETACHED_TIME_RULE = '- Start <sms> with [TIME: HH:MM] using the current device clock (24h), not a character’s local time or any future time.';
+function phoneTimeRule(){return mainLinkEnabled()?TIME_RULE:DETACHED_TIME_RULE;}
+function detachedMessengerRule(){
+    return mainLinkEnabled()?'':'Independent messenger: respect established long-distance situations, travel and local time differences; latest independent texts override inherited context.';
+}
 
 /** 이 대화방 사람들이 같이 있는 다른 대화방(단톡↔개인톡)의 최근 문자 — 말이 서로 어긋나지 않게 */
 function threadPeople(tid) {
@@ -1320,9 +1383,9 @@ function crossContext(tid) {
             : 'Only ' + shared.map(threadName).join(', ') + ' know this; other writers do not.';
         const header = '[' + label + ' — ' + scope + ']';
         rooms.push({oid,header,eligible,summary,summaryKnown,events,tracked,summaryIncluded:false,notes:[],chosen:[],
-            last:String(eligible[eligible.length-1]?.m.time || ''),used:false});
+            last:eligible[eligible.length-1]?.m,used:false});
     }
-    rooms.sort((a,b) => b.last.localeCompare(a.last));
+    rooms.sort((a,b) => comparePhoneMessages(b.last,a.last));
     const intro='Other chats: relevant topics may continue naturally across rooms. Each writer knows only messages they received or were told about; respect Known only labels and never reveal private facts unless naturally shared.';
     let spent=estimateTokens(intro)+1,count=0;
     function roomCost(room){return room.used?0:estimateTokens(room.header)+1;}
@@ -1371,7 +1434,7 @@ function crossContext(tid) {
         return room.eligible.filter(x=>!room.chosen.includes(x.m)&&
             (tail.has(x)||!x.m.s||!room.summaryIncluded||!x.known.every(id=>room.summaryKnown.includes(id))))
             .map(x=>({...x,room,priority:tail.has(x)?10:crossEventPriority(x.m)}));
-    }).sort((a,b)=>b.priority-a.priority||String(b.m.time||'').localeCompare(String(a.m.time||'')));
+    }).sort((a,b)=>b.priority-a.priority||comparePhoneMessages(b.m,a.m));
     for(const x of candidates){
         if(count>=CROSS_RECENT_LIMIT)break;
         addMessage(x.room,x,CROSS_TOKEN_LIMIT);
@@ -1388,6 +1451,14 @@ function crossContext(tid) {
 /** 프롬프트용 시간 안내: 이 방 마지막 문자 시각 + 이야기 추정 시각 */
 function timeContext(tid, now) {
     const last = lastMessageTime();
+    if(!mainLinkEnabled()){
+        const changed=(store()?.clockRevision||0)>0;
+        let tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{}
+        return 'Time: actual device clock'+(tz?' ('+tz+')':'')+': '+fmtForPrompt(now)+'.'
+            +(last?' Latest text in the current clock period: '+fmtForPrompt(last)+'.':'')
+            +(changed?' Older messages may have a different clock basis; retain their conversation order and do not use old timestamps to override the current clock.':'')
+            +' This is the message timestamp, not evidence of anyone’s location. Use a character’s own local day/time for availability if established. Do not fast-forward or invent events.';
+    }
     return `Time: story time is about ${fmtForPrompt(now)}` + (last ? `; the last text on ${userName()}'s phone was at ${fmtForPrompt(last)} (the clock can't go back)` : '') + '.';
 }
 
@@ -1410,7 +1481,7 @@ function buildQuietPrompt(tid, task, sections=[]) {
             ...(en ? [KOREAN_LAUGH_RULE] : []),
             '- Keep every number, in order. No names, no narration, no extra lines.',
             '- ' + timeContext(tid, storyNow()),
-            TIME_RULE,
+            phoneTimeRule(),
             '- OUTPUT FORMAT: output NOTHING except the numbered lines wrapped in <sms> and </sms>.',
             ']',
         ].join('\n');
@@ -1432,8 +1503,9 @@ function buildQuietPrompt(tid, task, sections=[]) {
     sections.push(['현재 대화방',history],...cross.map(s=>['다른 대화방',s]));
     const lines = [];
     const common = [
+        ...(!mainLinkEnabled()?['- '+detachedMessengerRule()]:[]),
         tc?.type==='group' ? '- Only messages visible to the user as a member of this group; members may address each other.' : `- It's ${user}'s phone: only this private conversation, never messages between other people.`,
-        TIME_RULE,
+        phoneTimeRule(),
         '- History headings identify recipients; time-only stamps inherit that block’s preceding date. Respect exact IDs and Known only labels.',
         ...langRules(tc?.type === 'group'),
         ...(msgs.some(m=>m.sender==='user') ? [reactRule(tid, tc?.type === 'group')] : []),
@@ -1610,6 +1682,8 @@ async function callQuiet(prompt, forceChId, image, meta={type:'이미지 설명'
 async function callQuietUntracked(prompt, forceChId, image, rec) {
     if (settings().connectionProfile) return callConnectionProfile(prompt, image, rec);
     const c = ctx();
+    // Quiet generation can silently include the whole main RP; never use it in isolated mode.
+    if (!mainLinkEnabled()) throw new Error('메인 연동 OFF: 메인 채팅을 포함하는 요청을 사용하지 않아요.');
     const fn = c.generateQuietPrompt;
     if (typeof fn !== 'function') throw new Error('generateQuietPrompt not available');
     const src = Function.prototype.toString.call(fn);
@@ -1914,7 +1988,7 @@ function smsCardStatus(person,card) {
 function smsCardForSmallTask(person,limit=850) {
     const raw=smsCardSource(person);
     if(!raw)return '';
-    const cached=getCachedSmsCard(store(),person,raw);
+    const cached=getCachedSmsCard(store(),person,raw)||getCachedSmsCard(otherMailbox(),person,raw);
     return cached?compactSmsCardLocal(cached,limit):renderSmsCard(person,compactSmsCardLocal(raw,limit));
 }
 /** Only factual material is optionally compressed; protected source is never sent through an AI rewrite. */
@@ -1926,7 +2000,7 @@ async function smsCardForGeneration(person,tid) {
     if(!plan.length)return fallback();
     const st=store();
     if(!st)return fallback();
-    const cached=getCachedSmsCard(st,person,raw);
+    const cached=getCachedSmsCard(st,person,raw)||getCachedSmsCard(otherMailbox(),person,raw);
     if(cached)return cached;
     const sig=smsCardSignature(person,raw);
     let failures=smsCardFailures.get(st);
@@ -2016,7 +2090,7 @@ async function smsPersonaForGeneration(raw,tid) {
     const st=store();
     if(!st)return fallback();
     const sig=smsPersonaSignature(raw);
-    const cached=st.smsPersonaProfiles?.[sig];
+    const cached=st.smsPersonaProfiles?.[sig]||otherMailbox()?.smsPersonaProfiles?.[sig];
     if(cached?.text&&estimateTokens(cached.text)<=SMS_PERSONA_MAX)
         return {text:smsSub(cached.text),status:cached.method==='ai-bounded'?'AI 압축·길이 보정':'AI 압축'};
     if(apiPaused()||Date.now()-(cached?.failedAt||0)<30*60*1000)return fallback();
@@ -2084,7 +2158,7 @@ function routineHintsForCandidates(candidates) {
         lines.push(label+hint);
         remaining-=estimateTokens(label+hint)+2;
     }
-    return lines.length?'Routine/availability hints (flexible defaults; latest story overrides):\n'+lines.join('\n'):'';
+    return lines.length?'Routine/availability hints (flexible defaults; '+(mainLinkEnabled()?'latest story':'current phone conversations')+' override):\n'+lines.join('\n'):'';
 }
 function visibleStoryBubbleRecords(tid,sections) {
     const history=sections.filter(([label])=>label==='현재 대화방').map(([,body])=>body).join('\n');
@@ -2128,7 +2202,8 @@ function removeVisibleStoryBubbles(body,msg,idx,records) {
     }).join('\n').trim();
 }
 function storyForMembers(members,{count=6,maxChars=2500,source='',scanCount=30,npcBudget=2400,compactOlder=false,visibleBubbles=[],latestStatusOnly=false}={}) {
-    const fullChat=ctx().chat||[];
+    if(!mainLinkEnabled())return [];
+    const fullChat=linkedMainChat();
     const chat=fullChat.filter(m=>!m.is_system&&m.mes);
     const main=members.some(m=>m.type==='char');
     const who=members.filter(m=>m.type==='npc');
@@ -2165,7 +2240,8 @@ function storyForMembers(members,{count=6,maxChars=2500,source='',scanCount=30,n
     return entries;
 }
 async function storyContext(tid, sections=[],task='') {
-    const c = ctx();
+    const c = ctx(), st=store(), epoch=mainLinkEpoch;
+    const valid=()=>store()===st&&epoch===mainLinkEpoch;
     const sub = t => { try { return typeof c.substituteParams === 'function' ? c.substituteParams(String(t || '')) : String(t || ''); } catch { return String(t || ''); } };
     const tc = contactById(tid);
     const members = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
@@ -2176,6 +2252,7 @@ async function storyContext(tid, sections=[],task='') {
         const ch = c.characters?.[m.chId];
         if (!ch) continue;
         const card = await smsCardForGeneration(m,tid);
+        if(!valid())return '';
         if (card) add('캐릭터 카드 ('+smsCardStatus(m,card)+')','[Character card: '+m.name+(m.origName && m.origName !== m.name ? ' ('+m.origName+')' : '')+']\n'+card);
     }
     // NPCs already have their own description/voice/relationship in buildQuietPrompt.
@@ -2187,14 +2264,15 @@ async function storyContext(tid, sections=[],task='') {
     const persona = c.powerUserSettings?.persona_description;
     if (persona) {
         const profile=await smsPersonaForGeneration(persona,tid);
+        if(!valid())return '';
         add('유저 페르소나 ('+profile.status+')','['+userName()+' (the user)]\n'+profile.text);
     }
-    const source=sourceSceneFromTask(task);
+    const source=mainLinkEnabled()?sourceSceneFromTask(task):'';
     // Story source in a transfer task is already present; keep only nonduplicate context.
     const story=storyForMembers(members,{source,compactOlder:true,visibleBubbles:visibleStoryBubbleRecords(tid,sections),latestStatusOnly:true}).join('\n\n');
     // Lorebook scan: NPC-only threads scan only their own story references and current messages.
     try {
-        if (typeof c.getWorldInfoPrompt === 'function') {
+        if (phoneLorebookEnabled() && typeof c.getWorldInfoPrompt === 'function') {
             const scan = [
                 ...storyForMembers(members,{count:10,maxChars:2500,npcBudget:2400}),
                 ...(source?[source]:[]),
@@ -2205,11 +2283,13 @@ async function storyContext(tid, sections=[],task='') {
                 personaDescription: persona || '', characterDescription: ch0?.description || '', characterPersonality: ch0?.personality || '',
                 characterDepthPrompt: '', scenario: ch0?.scenario || '', creatorNotes: '', trigger: 'quiet',
             });
+            if(!valid())return '';
             const lore = [wi?.worldInfoBefore, ...(wi?.anBefore || []), ...(wi?.worldInfoDepth || []).flatMap(d => d.entries || []), ...(wi?.anAfter || []), wi?.worldInfoAfter]
                 .map(x => String(x || '').trim()).filter(Boolean).join('\n');
-            if (lore) add('로어북','[Lorebook]\n'+sub(lore));
+            if (lore && phoneLorebookEnabled()) add('로어북','[Lorebook]\n'+sub(lore));
         }
     } catch (e) { dlog('lorebook fail', String(e?.message || e).slice(0, 120)); }
+    if(!valid())return '';
     if (story) {
         const label=chars.length?'Latest story (older excerpts then two latest messages; chronological, excerpts are incomplete)':'Story references related to the current NPCs (most recent last)';
         add('메인 스토리','['+label+']\nA mention is not proof of presence. Each writer knows only what they witnessed or were told; do not share unseen private scenes.\n'+story);
@@ -2243,16 +2323,18 @@ function fixedTransferContext(tid, fixedLines, sections=[]) {
     return parts.join('\n\n');
 }
 
-async function callTexts(tid, prompt, image, promptSections=[], fixedLines=null, task='') {
+async function callTexts(tid, prompt, image, promptSections=[], fixedLines=null, task='', job=null) {
+    if(job&&!mainLinkJobValid(job))return '';
     const sections=[...promptSections];
     const meta={type:currentJobFixed?'스토리 문자 옮기기':'문자 생성',tid,sections};
-    if (image && settings().connectionProfile) {const full=`${await storyContext(tid,sections,task)}\n\n${prompt}`;return trackTokenRequest(full,meta,image,rec=>callConnectionProfile(full,image,rec),'profile');}
+    if (image && settings().connectionProfile) {const full=`${await storyContext(tid,sections,task)}\n\n${prompt}`;if(job&&!mainLinkJobValid(job))return '';return trackTokenRequest(full,meta,image,rec=>callConnectionProfile(full,image,rec),'profile');}
     if (image) {
         // 사진을 직접 보내는 옛 방식만 메인 프롬프트를 거침 → 그동안만 중복 방지로 비움
         updateInjection(true);
         try { return await callQuiet(prompt, forceChIdFor(tid), image,meta); } finally { updateInjection(); }
     }
     const context = fixedLines?.length ? fixedTransferContext(tid,fixedLines,sections) : await storyContext(tid,sections,task);
+    if(job&&!mainLinkJobValid(job))return '';
     const raw = String(await callRaw(`${context}\n\n${prompt}`,meta) || '');
     return raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
 }
@@ -2445,9 +2527,11 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null, fromMainLink = false } = {}) {
+    const linked = !retryCheck?.detached && (fromMainLink || storyTransferActive || currentOrigin != null || Number.isInteger(fromUserIdx));
+    if (linked && !mainLinkEnabled()) return;
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -2786,7 +2870,8 @@ const picRunning = new Set();
 async function generatePic(tid, id) {
     if (picRunning.has(id)) return;
     picRunning.add(id);
-    const find = () => threadMessages(tid).find(x => x.id === id);
+    const expectedStore=store();
+    const find = () => store()===expectedStore?threadMessages(tid).find(x => x.id === id):null;
     try {
         const m = find();
         if (!m?.pic || m.img) return;
@@ -2796,9 +2881,11 @@ async function generatePic(tid, id) {
         const errors = [];
         // 초기 플러그인 검사 중이라면 먼저 결과를 기다림 (Codex 우선 유지).
         if (picPluginCheck) await picPluginCheck;
+        if(!find())return;
         if (picPlugin) {
             let refs = [];
             try { refs = await picRefs(tid, m.sender, m.pic); } catch { /* ignore */ }
+            if(!find())return;
             dlog('pic refs', refs.map(r => r.name).join(', ') || 'none');
             try {
                 p = await picViaPlugin(balancedPrompt + '\n\nNo noise.', refs);
@@ -2836,9 +2923,14 @@ async function generatePic(tid, id) {
         dlog('pic fail', String(e?.message || e).slice(0, 200));
         const m2 = find();
         if (m2) { m2.picFail = true; await persist(); rerender(); }
-        window.toastr?.error?.('사진 생성 실패: ' + String(e?.message || e).slice(0, 240), 'iMessage');
+        if(find())window.toastr?.error?.('사진 생성 실패: ' + String(e?.message || e).slice(0, 240), 'iMessage');
     } finally {
         picRunning.delete(id);
+        // A mailbox switch may have interrupted an unfinished photo. If this inbox
+        // is active again, resume any pending photo not saved by the old request.
+        if(store()===expectedStore&&find()?.pic&&!find()?.img&&!find()?.picFail) {
+            setTimeout(()=>{if(store()===expectedStore&&!picRunning.has(id))void generatePic(tid,id);},0);
+        }
     }
 }
 
@@ -2907,18 +2999,20 @@ async function sendUserPhoto(tid, file) {
     const msg = { id: uid(), sender: 'user', text: '', img: p.src, iw: p.w, ih: p.h, time: nextStamp(tid, 'user'), read: false };
     attachReply(tid,msg,replyTo);
     if(!activeReplyFocus(tid)&&replyDrafts.get(tid)===replyTo)replyDrafts.delete(tid);
-    th.messages.push(msg);
+    pushPhoneMessage(th,msg);
+    if(!mainLinkEnabled())armDetachedReply(th,msg);
     delete th.seenAt; delete th.seenId;
     forceBottom = true;
     rerender();
     setTimeout(() => scrollBottom(true), 60);
     await persist();
-    scheduleReply(tid);
+    if(store()===st0&&st0?.threads?.[tid]===th)scheduleReply(tid);
 }
 
 /** NPC 말투 한 줄 (화면엔 안 보이고 안에서만 씀): 없으면 스토리 속 대사를 보고 한 번 만들어 둠 */
 const voiceTried = {};
 async function ensureVoices(tid) {
+    const linkEpoch=mainLinkEpoch;
     const tc = contactById(tid);
     const members = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
     const s = settings();
@@ -2931,7 +3025,7 @@ async function ensureVoices(tid) {
         const story=storyForMembers([person],{count:6,npcBudget:1600}).join('\n\n');
         const texts=Object.keys(store()?.threads || {}).filter(id=>contactById(id))
             .flatMap(id=>threadMessages(id).filter(m=>m.sender==='npc:'+n.id).slice(-8))
-            .sort((a,b)=>String(a.time||'').localeCompare(String(b.time||''))).slice(-8)
+            .sort((a,b)=>comparePhoneMessages(a,b)).slice(-8)
             .map(m=>String(m.text||'').slice(0,300)).filter(Boolean).join('\n');
         return [n.name+':',n.desc||'',npcCardExcerpt(person,600),story,texts].filter(Boolean).join('\n');
     }).join('\n\n');
@@ -2943,6 +3037,7 @@ async function ensureVoices(tid) {
     ].filter(Boolean).join('\n');
     try {
         const r = String(await callRaw(prompt,{type:"말투 분석",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        if(linkEpoch!==mainLinkEpoch)return;
         let changed = false;
         for (const n of need) {
             const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(n.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
@@ -2954,22 +3049,60 @@ async function ensureVoices(tid) {
 
 /** 사람마다 나와의 관계 한 줄 (연인/친구/썸/혐관 등, 화면엔 안 보임): 없거나 스토리가 20개 넘게 진행되면 갱신 */
 const relTried = {};
-function relOf(id) { return store()?.rel?.[id]?.text || ''; }
+// Keep the main relationship cache untouched while detached. Without inheritance,
+// relationships can still develop from the character card and existing phone chats.
+function relationshipStoreKey() {
+    const s=settings();
+    return s.injectToMain ? 'rel' : s.detachedKeepRelation ? 'phoneRelInherited' : 'phoneRelIndependent';
+}
+function relationshipRecord(st,id,key=relationshipStoreKey()) {
+    const own=st?.[key]?.[id];
+    if(key!=='phoneRelInherited')return own;
+    const base=mainRelationRecord(id);
+    // If the main relationship changed since the last detached session, use the new baseline.
+    return own && (own.baseText||'')===(base?.text||'') && (own.baseDistance||'')===(base?.distance||'') ? own : base;
+}
+function relOf(id) {
+    const r=relationshipRecord(store(),id);
+    return [r?.text,!mainLinkEnabled()&&r?.distance?'Ongoing separation: '+r.distance:''].filter(Boolean).join('; ');
+}
+function parseRelationshipLine(raw, prior) {
+    const [rawText,...rest]=String(raw||'').split('|||');
+    const text=rawText.trim().slice(0,160);
+    if(!text)return null;
+    const field=rest.join('|||').trim();
+    const distance=field ? (/^(?:none|unknown|n\/a|없음|미상)[.!]?$/i.test(field)?'':field.slice(0,180)) : (prior?.distance||'');
+    return {text,distance};
+}
 async function ensureRelations(tid) {
+    const linkEpoch=mainLinkEpoch;
     const st = store();
     if (!st || apiPaused()) return;
-    st.rel ||= {};
+    const key=relationshipStoreKey();
+    const relations=st[key] ||= {};
     const c = ctx();
-    const n = (c.chat || []).length;
+    const linked=key==='rel';
+    const n = linked ? (c.chat||[]).length : allMessages().length;
     const tc = contactById(tid);
     const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
-    const stale = (key) => { const r = st.rel[key]; return (!r || n - (r.at || 0) >= 20) && Date.now() - (relTried[key] || 0) > 10 * 60 * 1000; };
-    const need = people.filter(p => stale(p.id));
+    const triedKey=id=>key+':'+id;
+    const stale = (id,person=false) => { const r = relations[id]; return (!r || (linked&&person&&!Object.hasOwn(r,'distance')) || n - (linked?r.at||0:r.phoneAt??n) >= 20) && Date.now() - (relTried[triedKey(id)] || 0) > 10 * 60 * 1000; };
+    let seeded=false;
+    if(!linked)for(const id of [...people.map(p=>p.id),tid]){
+        const prior=relationshipRecord(st,id,key);
+        if(prior && (relations[id]!==prior || prior.phoneAt==null)){
+            relations[id]={...prior,phoneAt:n,...(key==='phoneRelInherited'?{baseText:mainRelationRecord(id)?.text||'',baseDistance:mainRelationRecord(id)?.distance||''}:{})};
+            seeded=true;
+        }
+    }
+    const need = people.filter(p => stale(p.id,true));
     // 단톡: 멤버끼리 관계 (누가 누굴 좋아함, 싸움 등)
     const needGroup = tc?.type === 'group' && people.length >= 2 && stale(tid);
+    if(seeded)await persist();
+    if(linkEpoch!==mainLinkEpoch||store()!==st||relationshipStoreKey()!==key)return;
     if (!need.length && !needGroup) return;
-    need.forEach(p => { relTried[p.id] = Date.now(); });
-    if (needGroup) relTried[tid] = Date.now();
+    need.forEach(p => { relTried[triedKey(p.id)] = Date.now(); });
+    if (needGroup) relTried[triedKey(tid)] = Date.now();
     const user = userName();
     const cards = need.filter(p => p.type === 'char').map(p => { const profile=smsCardForSmallTask(p);return profile?`[${p.name}]\n${profile}`:''; }).filter(Boolean).join('\n\n');
     const relevant=needGroup ? people : need;
@@ -2982,21 +3115,25 @@ async function ensureRelations(tid) {
         story ? 'Relevant story (only facts actually involving each person):\n'+story : '',
         relevantTexts ? 'Recent conversation (respect Known only labels):\n'+relevantTexts : '',
         'Do not invent relationships or assume that a mentioned person witnessed a scene; retain prior relationship when evidence is unchanged.',
-        `For each person below, write ONE short line (max 15 words, English) describing their CURRENT relationship with ${user} as of the latest story: what they are to each other (e.g. dating, married, crush, situationship, best friends, siblings, rivals, enemies, coworkers, strangers) and the current mood/dynamic between them. Use the latest story; if it changed, describe how it is now.`,
-        ...need.map(p => `- ${p.name}${st.rel[p.id]?.text ? ` (before: ${st.rel[p.id].text})` : ''}`),
-        needGroup ? `Also write ONE line starting with "GROUP:" (max 40 words) about how ${people.map(p => p.name).join(', ')} relate to EACH OTHER right now (not to ${user}) — who likes/has a crush on whom, couples, rivals, fights, grudges, siblings, inside jokes. Only what the card/story actually shows.${st.rel[tid]?.text ? ` (before: ${st.rel[tid].text})` : ''}` : '',
-        'Output ONLY lines in the form "Name: relationship", one per person' + (needGroup ? ', plus the GROUP: line.' : '.'),
+        `For each person below, write ONE short line (max 15 words, English) describing their CURRENT relationship with ${user} based on the latest available evidence: what they are to each other (e.g. dating, married, crush, situationship, best friends, siblings, rivals, enemies, coworkers, strangers) and the current mood/dynamic between them. Use the latest available story or phone conversations; if it changed, describe how it is now.`,
+        'Separately record any confirmed ongoing distance relevant to texting (e.g. overseas work/training/travel or living in different places; include destination if established), max 18 words. Omit momentary whereabouts, old story dates, short tasks and future speculation. Retain a prior ongoing separation unless evidence establishes it ended. Use only facts known to the person and user; never infer a location or return date. Use NONE only if no such constraint is known or evidence confirms it ended; uncertainty alone is not a return.',
+        ...(!linked?[detachedMessengerRule()]:[]),
+        ...need.map(p => `- ${p.name}${relations[p.id]?.text ? ` (before: ${relations[p.id].text}${relations[p.id].distance?' | ongoing separation: '+relations[p.id].distance:''})` : ''}`),
+        needGroup ? `Also write ONE line starting with "GROUP:" (max 40 words) about how ${people.map(p => p.name).join(', ')} relate to EACH OTHER right now (not to ${user}) — who likes/has a crush on whom, couples, rivals, fights, grudges, siblings, inside jokes. Only what the card, available story or phone conversations actually show.${relations[tid]?.text ? ` (before: ${relations[tid].text})` : ''}` : '',
+        'Output ONLY lines in the form "Name: relationship ||| ongoing separation or NONE", one per person' + (needGroup ? ', plus the GROUP: line (no separation field).' : '.'),
     ].filter(Boolean).join('\n');
     try {
         const r = String(await callRaw(prompt,{type:"관계 분석",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        if(linkEpoch!==mainLinkEpoch||store()!==st||relationshipStoreKey()!==key)return;
         let changed = false;
         for (const p of need) {
             const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(p.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
-            if (m && m[1].trim()) { st.rel[p.id] = { text: m[1].trim().slice(0, 160), at: n }; changed = true; dlog('relation', p.name, st.rel[p.id].text.slice(0, 60)); }
+            const parsed=m&&parseRelationshipLine(m[1],relations[p.id]);
+            if (parsed) { relations[p.id] = { ...relations[p.id], ...parsed, ...(linked?{at:n}:{phoneAt:n,...(key==='phoneRelInherited'?{baseText:mainRelationRecord(p.id)?.text||'',baseDistance:mainRelationRecord(p.id)?.distance||''}:{})}) }; changed = true; dlog('relation', p.name, relations[p.id].text.slice(0, 60)); }
         }
         if (needGroup) {
             const g = r.match(/^\s*[-*]?\s*\**GROUP\**\s*[:：]\s*(.+)$/im);
-            if (g && g[1].trim()) { st.rel[tid] = { text: g[1].trim().slice(0, 300), at: n }; changed = true; dlog('group relation', g[1].trim().slice(0, 60)); }
+            if (g && g[1].trim()) { relations[tid] = { ...relations[tid], text: g[1].trim().slice(0, 300), ...(linked?{at:n}:{phoneAt:n,...(key==='phoneRelInherited'?{baseText:mainRelationRecord(tid)?.text||''}:{})}) }; changed = true; dlog('group relation', g[1].trim().slice(0, 60)); }
         }
         if (changed) await persist();
     } catch (e) { noteApiError(e); }
@@ -3008,10 +3145,9 @@ async function runQueue() {
         while (queue.length) {
             const job = queue.shift();
             await waitMainIdle();
-            if(!pfpJobValid(job))continue;
-            // Only automatic pending-reply retries receive a cheap availability check.
-            // No typing indicator or full-card/profile analysis when the recipient is still unavailable.
-            if(job.retryCheck && !await checkPendingReply(job))continue;
+            if(!mainLinkJobValid(job)||!pfpJobValid(job))continue;
+            // Linked replies are retried after story events. Detached replies already have a one-shot real-time reservation.
+            if(job.retryCheck && !(job.retryCheck.detached?pendingRetryValid(job):await checkPendingReply(job)))continue;
             const groupJob = contactById(job.tid)?.type === 'group';
             const initialMembers = groupJob ? new Set(threadPeople(job.tid)) : null;
             if (groupJob && !initialMembers.size) continue;
@@ -3030,20 +3166,27 @@ async function runQueue() {
                 const photo = job.fixedLines ? null : pendingPhoto(job.tid);
                 let photoData = null;
                 if (photo) { try { photoData = await imageAsDataUrl(photo.img); } catch (e) { dlog('photo load fail', String(e?.message || e)); } }
+                if(!mainLinkJobValid(job))continue;
                 if (!job.fixedLines) {
                     // 내 문자 번역이 끝난 뒤에 답장 (번역 전 한국어를 보고 "번역해줘" 같은 반응 방지)
                     let w = 0;
-                    while (pendingTranslations > 0 && w++ < 120) await sleep(500);
+                    while (pendingTranslations > 0 && w++ < 120 && mainLinkJobValid(job)) await sleep(500);
+                    if(!mainLinkJobValid(job))continue;
                     // 그래도 번역 안 된 내 한국어 문자가 남아 있으면 여기서 한 번 더 번역 (실패했거나 건너뛴 경우)
                     if (settings().outputLang === 'en') {
                         const left = threadMessages(job.tid).slice(-10).filter(m => m.sender === 'user' && !m.tr && HANGUL.test(m.text || ''));
                         try { await translateUserMessages(job.tid,left.filter(m=>!userTranslationActive.has(m)).slice(-4)); } catch { /* ignore */ }
                     }
+                    if(!mainLinkJobValid(job))continue;
                     try { await ensureVoices(job.tid); } catch { /* ignore */ }
+                    if(!mainLinkJobValid(job))continue;
                     try { await ensureRelations(job.tid); } catch { /* ignore */ }
+                    if(!mainLinkJobValid(job))continue;
                     if (groupJob) { try { await ensureGroupPhotoDescription(job.tid,true); } catch (e) { dlog('group photo analysis fail', String(e?.message||e)); } }
+                    if(!mainLinkJobValid(job))continue;
                     try { await ensureWallpaperDescription(job.tid,true); } catch (e) { dlog('wallpaper analysis fail',String(e?.message||e)); }
                 }
+                if(!mainLinkJobValid(job)||(job.retryCheck&&!pendingRetryValid(job))){setTyping(job.tid,false);continue;}
                 const promptSections=[];
                 let prompt = buildQuietPrompt(job.tid, job.task,promptSections);
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
@@ -3051,28 +3194,30 @@ async function runQueue() {
                 try {
                     // 사진: 프리셋 없는 생성은 이미지를 못 붙이니 Codex 플러그인이 있으면 Codex가 보고 설명 → 글로 넘김
                     // (플러그인이 없을 때만 기존 방식으로 사진을 직접 보냄. 그 API가 거부한 적 있으면 바로 대신 보기로)
-                    if (photoData && (picPlugin || apiNoVisionGet())) throw new Error('describe photo instead');
-                    raw = String(await callTexts(job.tid, prompt, photoData,promptSections,job.fixedLines,job.task) || '');
+                    if (photoData && (picPlugin || apiNoVisionGet() || (!mainLinkEnabled()&&!settings().connectionProfile))) throw new Error('describe photo instead');
+                    raw = String(await callTexts(job.tid, prompt, photoData,promptSections,job.fixedLines,job.task,job) || '');
                 } catch (e) {
+                    if(!mainLinkJobValid(job))continue;
                     if (!photoData) throw e;
-                    if (!picPlugin) apiNoVisionSet();
+                    if (!picPlugin&&(mainLinkEnabled()||settings().connectionProfile)) apiNoVisionSet();
                     // 연결된 API가 사진을 못 받음 (프록시가 이미지 거부 등) → 사진 빼고 다시. 이 사진은 다음부터 안 보냄
                     dlog('photo rejected by API, retry without image', String(e?.message || e).slice(0, 100));
-                    photo.noVision = true;
+                    if(mainLinkEnabled()||settings().connectionProfile||picPlugin)photo.noVision = true;
                     let seen = '';
                     if (picPlugin) {
                         // Codex가 대신 사진을 보고 설명 → 글로 넘김
                         try { seen = await describeViaPlugin(photoData); dlog('photo described by codex', seen.slice(0, 80)); } catch (e2) { dlog('describe fail', String(e2?.message || e2).slice(0, 120)); }
                     }
                     if (seen) photo.cap = seen.slice(0, 300);
-                    else window.toastr?.warning?.('지금 연결된 API가 사진을 못 받아서 사진 없이 답장을 받아요. (사진 플러그인을 깔면 Codex가 대신 사진을 봐줘요)', 'iMessage');
+                    else window.toastr?.warning?.(!mainLinkEnabled()&&!settings().connectionProfile?'메인 연동 OFF에서 사진을 읽으려면 이미지 지원 연결 프로필 또는 사진 플러그인이 필요해요. 사진 없이 답장합니다.':'지금 연결된 API가 사진을 못 받아서 사진 없이 답장을 받아요. (사진 플러그인을 깔면 Codex가 대신 사진을 봐줘요)', 'iMessage');
+                    if(!mainLinkJobValid(job))continue;
                     photoData = null;
                     const retrySections=[];
                     let p2 = buildQuietPrompt(job.tid, job.task,retrySections);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
-                    raw = String(await callTexts(job.tid, p2, null,retrySections,job.fixedLines,job.task) || '');
+                    raw = String(await callTexts(job.tid, p2, null,retrySections,job.fixedLines,job.task,job) || '');
                 }
-                if(!pfpJobValid(job)){setTyping(job.tid,false);continue;}
+                if(!mainLinkJobValid(job)||!pfpJobValid(job)||(job.retryCheck&&!pendingRetryValid(job))){setTyping(job.tid,false);continue;}
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
                 if (!job.fixedLines) {
                     const tcx = contactById(job.tid);
@@ -3127,19 +3272,20 @@ async function runQueue() {
                 } else if ((job.allowNoReply || job.allowUserLines) && nr && !others.length && th0) {
                     // 메인 채팅에서 내가 보낸 문자는 먼저 넣고
                     for (const it of items) {
-                        th0.messages.push({ id: uid(), sender: 'user', text: it.text, ...(it.tr ? { tr: it.tr } : {}), time: nextStamp(job.tid, 'user'), read: false });
+                        pushPhoneMessage(th0,{ id: uid(), sender: 'user', text: it.text, ...(it.tr ? { tr: it.tr } : {}), time: nextStamp(job.tid, 'user'), read: false });
                     }
                     items = [];
-                    // 답장 안 함: 메인 스토리가 진행되면 다시 시도
-                    if(!job.pfpSenders)th0.pending = true;
+                    // The detached model has already chosen its reply time; no repeated availability checks.
+                    if(!job.pfpSenders&&mainLinkEnabled())th0.pending=true;
                     const lastUser = [...th0.messages].reverse().find(m => m.sender === 'user');
                     if (nr[1].toUpperCase() === 'SEEN' && lastUser) { th0.seenAt = nextStamp(job.tid, '__seen'); th0.seenId = lastUser.id; }
-                    else { delete th0.seenAt; delete th0.seenId; }
+                    else if(th0.seenId!==lastUser?.id){ delete th0.seenAt; delete th0.seenId; }
                     await persist();
-                } else if (th0 && !job.pfpSenders) {
-                    delete th0.pending;
+                } else if (th0 && !job.pfpSenders && (mainLinkEnabled()||(!job.retryCheck&&!th0.detachedReply))) {
+                    clearPendingReply(th0);
                 }
             } catch (e) {
+                if(!mainLinkJobValid(job))continue;
                 console.error('[iMessage] generation failed', e);
                 dlog('gen error', String(e?.message || e).slice(0, 120));
                 noteApiError(e);
@@ -3147,10 +3293,14 @@ async function runQueue() {
             } finally {
                 updateInjection();
             }
+            if(job.retryCheck?.detached&&pendingRetryValid(job)){
+                clearPendingReply(job.retryCheck.thread);
+                await persist();
+            }
             dlog('job', threadName(job.tid), job.fixedLines ? 'fixed' : 'gen', 'items:', items.length);
             // 이야기에서 가져온 문장은 생성이 실패해도 원문 그대로 넣음
             if (job.fixedLines && !items.length) items = job.fixedLines.map(f => ({ sender: f.sender, text: f.text, tr: '', src: hash(normText(f.text)) }));
-            if(!pfpJobValid(job)){setTyping(job.tid,false);continue;}
+            if(!mainLinkJobValid(job)||!pfpJobValid(job)){setTyping(job.tid,false);continue;}
             const th = thread(job.tid);
             if (job.reacted) { await persist(); rerender(); }
             if (!th || !items.length) {
@@ -3169,7 +3319,7 @@ async function runQueue() {
             // (초 단위로 쌓다가 분이 넘어가면 시간이 바뀜 → 같은 분에 몰리기도, 1~2분씩 벌어지기도 함)
             let baseMs = null, accSec = 0, burstSender = null;
             for (let i = 0; i < items.length; i++) {
-                if(!pfpJobValid(job))break;
+                if(!mainLinkJobValid(job)||!pfpJobValid(job))break;
                 const isUser = items[i].sender === 'user';
                 if (groupJob && !isUser && (!initialMembers.has(items[i].sender) || !threadPeople(job.tid).includes(items[i].sender))) continue;
                 if (items[i].wallpaperAction) {
@@ -3200,7 +3350,7 @@ async function runQueue() {
                         : 10 + len * 0.3 + Math.random() * 35;
                 }
                 burstSender = items[i].sender;
-                const burstTime = toStamp(new Date(baseMs + accSec * 1000));
+                let burstTime = toStamp(new Date(baseMs + accSec * 1000));
                 // 실제 표시 간격: 첫 답장 3~4.5초, 짧은 문자 2~3초, 일반 2.5~4초, 긴 문자 4~6초. 단톡 발신자 변경 시 1~1.5초 추가.
                 if (!isUser) {
                     setTyping(job.tid, true);
@@ -3216,7 +3366,8 @@ async function runQueue() {
                         + (switched ? 1000 + Math.random() * 500 : 0);
                     await sleep(wait);
                 }
-                if(!pfpJobValid(job)){setTyping(job.tid,false);break;}
+                if(!mainLinkJobValid(job)||!pfpJobValid(job)){setTyping(job.tid,false);break;}
+                if(!mainLinkEnabled()&&effectiveTimeMode()==='real')burstTime=toStamp(new Date());
                 if (groupJob && !isUser && !threadPeople(job.tid).includes(items[i].sender)) continue;
                 // 캐릭터가 보낸 사진
                 const pk = items[i].text.match(/§P(\d+)§/);
@@ -3225,7 +3376,7 @@ async function runQueue() {
                     if (job.origin !== null && job.origin !== undefined) pmsg.origin = job.origin;
                     if (job.originKey) pmsg.originKey = job.originKey;
                     attachReply(job.tid,pmsg,items[i].replyTo);
-                    th.messages.push(pmsg);
+                    pushPhoneMessage(th,pmsg);
                     setTyping(job.tid, false);
                     rerender();
                     notifyIncoming(job, pmsg);
@@ -3246,18 +3397,20 @@ async function runQueue() {
                 if (items[i].tr) msg.tr = items[i].tr;
                 attachReply(job.tid,msg,items[i].replyTo);
                 recordMentions(job.tid,msg);
-                th.messages.push(msg);
+                pushPhoneMessage(th,msg);
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
                 setTyping(job.tid, false);
                 rerender();
                 if (!isUser) notifyIncoming(job, msg);
             }
             await persist();
+            flushDevicePush(job);
+            if(!mainLinkJobValid(job))continue;
             renderBadge();
             summaryPending.add(job.tid);
             fillMissingTr(job.tid); // 모델이 " ||| 번역"을 빼먹은 말풍선은 따로 번역
             // 단톡 등에서 방금 문자한 사람 = 지금 폰 보는 중 → 그 사람과의 개인 대화에 내 문자가 답 없이 남아 있으면 답장하게
-            if (contactById(job.tid)?.type === 'group') {
+            if (mainLinkJobValid(job)&&contactById(job.tid)?.type === 'group') {
                 const active = [...new Set(items.filter(x => x.sender !== 'user' && !x.leave && !x.groupAction && !x.wallpaperAction && threadPeople(job.tid).includes(x.sender)).map(x => x.sender))];
                 for (const who of active) nudgeUnansweredDm(who, job.tid);
             }
@@ -3267,7 +3420,7 @@ async function runQueue() {
         typingThread = null;
         rerender();
     }
-    runSummaries();
+    void runSummaries().finally(()=>{if(!mainLinkEnabled())processDetachedReplies();});
 }
 
 /* ------------------------------------------------------------ summaries */
@@ -3351,6 +3504,7 @@ async function summarizeThread(tid, force = false) {
 async function runSummaries() {
     if (!settings().summaryEnabled || summarizing || apiPaused()) return;
     summarizing = true;
+    const expectedStore=store(),epoch=mainLinkEpoch;
     try {
         // A new message in one room can push messages in a different room out of the global window.
         // Queue eligible rooms, without lowering the existing per-room auto-summary batch threshold.
@@ -3361,6 +3515,7 @@ async function runSummaries() {
         while (summaryPending.size) {
             if (ourGenerating || queue.length) break;
             await waitMainIdle();
+            if(store()!==expectedStore||mainLinkEpoch!==epoch||!summaryPending.size)break;
             const tid = summaryPending.values().next().value;
             summaryPending.delete(tid);
             await summarizeThread(tid);
@@ -3374,6 +3529,7 @@ function scheduleReply(tid) {
     currentOrigin = null;
     const s = settings();
     if (!s.autoReply) return;
+    if(!mainLinkEnabled()){processDetachedReplies();return;}
     clearTimeout(replyTimers[tid]);
     const expectedStore=store(), expectedThread=expectedStore?.threads?.[tid];
     const timer=replyTimers[tid] = setTimeout(async () => {
@@ -3385,8 +3541,8 @@ function scheduleReply(tid) {
         if (!msgs.length || msgs[msgs.length - 1].sender !== 'user') return;
         const tc = contactById(tid);
         const task = tc?.type === 'group'
-            ? `${userName()} just sent message(s) to the group chat (the last line(s) above). Write the members' replies.`
-            : `${userName()} just texted ${tc?.name} (the last message(s) in the thread). Write ${tc?.name}'s reply.`;
+            ? `${userName()} just sent message(s) to the group (last line(s) above). Write replies only from members who would actually check and reply now; otherwise [NO_REPLY].`
+            : `${userName()} just texted ${tc?.name} (last message(s)). If they would actually check and reply now, write their reply; otherwise [NO_REPLY] or [SEEN].`;
         generateTexts(tid, task, { allowNoReply: true });
     }, Math.max(300, +s.replyDelay || 1500));
 }
@@ -3400,7 +3556,8 @@ async function sendUserText(tid, text, replyTo = null) {
     const msg = { id: uid(), sender: 'user', text, time: nextStamp(tid, 'user'), read: false };
     attachReply(tid,msg,replyTo);
     recordMentions(tid,msg);
-    th.messages.push(msg);
+    pushPhoneMessage(th,msg);
+    if(!mainLinkEnabled())armDetachedReply(th,msg);
     clearTimeout(replyTimers[tid]);delete replyTimers[tid];
     delete th.seenAt; delete th.seenId;
     lastUserTextAt = Date.now();
@@ -3411,8 +3568,9 @@ async function sendUserText(tid, text, replyTo = null) {
     // Same-thread sends within the debounce window share a translation request.
     if(settings().outputLang==='en'&&HANGUL.test(text))queueUserTranslation(tid,st,th,msg);
     await persist();
-    // Only the newest send schedules a reply; translation must finish before generation.
-    if(store()===st&&st?.threads?.[tid]===th&&th.messages.at(-1)===msg)scheduleReply(tid);
+    // Detached: the first send owns the reservation; subsequent sends share it.
+    // Linked: preserve the existing last-message debounce.
+    if(store()===st&&st?.threads?.[tid]===th&&(!mainLinkEnabled()||th.messages.at(-1)===msg))scheduleReply(tid);
 }
 
 let pendingTranslations = 0;
@@ -3445,6 +3603,7 @@ async function flushUserTranslation(batch){
     finally{
         for(const msg of messages){userTranslationActive.delete(msg);pendingTranslations=Math.max(0,pendingTranslations-1);}
         batch.running=false;
+        if(!pendingTranslations&&!mainLinkEnabled())processDetachedReplies();
         if(batch.waiting.length)armUserTranslation(batch);
         else userTranslationBatches.delete(batch.th);
         if(store()===batch.st&&batch.st.threads?.[batch.tid]===batch.th)rerender();
@@ -3514,9 +3673,11 @@ async function fillMissingTr(tid) {
     const todo = threadMessages(tid).slice(-30).filter(m => m.sender !== 'user' && !m.tr && m.text && !HANGUL.test(m.text) && /[a-z]/i.test(m.text));
     if (!todo.length) return;
     trFilling = true;
+    const expectedStore=store(),epoch=mainLinkEpoch;
     try {
         let n = 0;
         while (mainBusy() && n++ < 120) await sleep(500);
+        if(store()!==expectedStore||epoch!==mainLinkEpoch)return;
         const c = ctx();
         const sub = t => { try { return typeof c.substituteParams === 'function' ? c.substituteParams(String(t || '')) : String(t || ''); } catch { return String(t || ''); } };
         const speakers = [...new Set(todo.map(m => m.sender))].map(contactById).filter(Boolean);
@@ -3537,6 +3698,7 @@ async function fillMissingTr(tid) {
             'Output ONLY lines in the form <number>. <Korean>, one per message. Do not include speaker labels or anything else.',
         ].join('\n');
         const r = String(await callRaw(prompt,{type:"누락 번역",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+        if(store()!==expectedStore||epoch!==mainLinkEpoch)return;
         let got = 0;
         for (const line of r.split(/\n/)) {
             const mm = line.match(/^\s*(\d+)[.):]\s*(.+)$/);
@@ -3566,6 +3728,8 @@ function nudgeUnansweredDm(who, fromTid) {
     const msgs = threadMessages(who);
     const last = msgs[msgs.length - 1];
     if (!last || last.sender !== 'user') return;
+    // Detached unanswered texts are retried by their real-time reservation, not immediately by another room.
+    if(!mainLinkEnabled()&&store()?.threads?.[who]?.pending)return;
     if (queue.some(j => j.tid === who)) return;
     if (dmNudged[who] === last.id) return; // 같은 문자로 계속 재촉하지 않음
     dmNudged[who] = last.id;
@@ -3581,8 +3745,9 @@ function nudgeUnansweredDm(who, fromTid) {
 function pendingRetryValid(job) {
     const retry=job.retryCheck,st=store();
     const th=st?.threads?.[job.tid],last=th?.messages?.at(-1);
-    return !!(retry&&settings().enabled&&st===retry.store&&th===retry.thread&&th.pending&&
-        contactById(job.tid)&&last?.sender==='user'&&last===retry.last);
+    return !!(retry&&mainLinkJobValid(job)&&settings().enabled&&st===retry.store&&th===retry.thread&&th.pending&&
+        contactById(job.tid)&&last?.sender==='user'&&
+        (retry.detached?(!mainLinkEnabled()&&settings().autoReply&&th.detachedReply===retry.reservation&&retry.reservation.state==='sending'):last===retry.last));
 }
 function pendingRetryPrompt(tid) {
     const tc=contactById(tid);
@@ -3597,6 +3762,7 @@ function pendingRetryPrompt(tid) {
     const people=members.map(p=>p.name+(relOf(p.id)?': '+fitEstimatedTokens(relOf(p.id),32):'')).join('; ');
     return [
         'Availability check only: '+(threadLabel(tid)||threadName(tid))+'. The last user text is still unanswered.',
+        LIFE_RULE,
         timeContext(tid,storyNow()),
         people?'Current recipients: '+fitEstimatedTokens(people,85):'',
         story?'Recent story evidence (may be incomplete):\n'+story:'',
@@ -3638,13 +3804,181 @@ async function checkPendingReply(job) {
     return false;
 }
 
+// Detached inbox: one availability decision for the first unanswered message, one actual reply at the chosen time.
+let detachedReplyPreparing=false;
+let detachedReplyWake=null;
+function clearPendingReply(th){
+    if(!th)return;
+    delete th.pending;delete th.detachedReply;
+}
+function armDetachedReply(th,first,now=Date.now()){
+    if(!settings().enabled||!settings().autoReply||!th||first?.sender!=='user'||!first.id)return false;
+    const prior=th.detachedReply;
+    if(th.pending&&prior?.id&&['plan','waiting','sending'].includes(prior.state))return false;
+    th.pending=true;
+    th.detachedReply={id:first.id,state:'plan',sinceAt:now};
+    return true;
+}
+function parseDetachedReplyPlan(raw,reference=Date.now()){
+    const value=String(raw||'').replace(/<(think|thinking|reasoning)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi,'').trim();
+    if(/^\[(NO_REPLY|SEEN)\]$/i.test(value))return {silent:true,seen:/^\[SEEN\]$/i.test(value)};
+    if(/^\[REPLY_NOW\]$/i.test(value))return {dueAt:reference};
+    const hit=value.match(/^\[REPLY_AT:\s*(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})\]$/i);
+    if(!hit)return null;
+    const [year,month,day,hour,minute]=hit.slice(1).map(Number);
+    const date=new Date(year,month-1,day,hour,minute,0,0);
+    // Local device calendar time, not UTC. Reject invalid/normalized dates (including nonexistent DST times).
+    if(!Number.isFinite(date.getTime())||date.getFullYear()!==year||date.getMonth()!==month-1||date.getDate()!==day||date.getHours()!==hour||date.getMinutes()!==minute)return null;
+    const at=date.getTime();
+    // A timestamp in the current minute is equivalent to replying now. Reject older dates and keep the existing seven-day scheduling horizon.
+    if(at<Math.floor(reference/60000)*60000||at>reference+7*86400000)return null;
+    return {dueAt:Math.max(at,reference)};
+}
+function detachedReplyPlanPrompt(tid,reference=Date.now()){
+    const tc=contactById(tid),viewers=threadPeople(tid);
+    const members=tc?.type==='group'?groupMembers(tc):(tc?[tc]:[]);
+    const recent=scopedLines(tid,threadMessages(tid).slice(-6),viewers,{compact:true});
+    const texts=recent.map((line,i)=>fitEstimatedTokens(line,i>=recent.length-2?65:32)).join('\n');
+    // Small cross-room sample, with explicit knowledge boundaries; do not read main RP.
+    const other=[];
+    for(const [oid,th] of Object.entries(store()?.threads||{})){
+        if(oid===tid||!contactById(oid))continue;
+        for(const m of (th.messages||[]).slice(-4)){
+            const known=viewers.filter(id=>messageAudience(oid,m).includes(id));
+            if(known.length)other.push({m,oid,known});
+        }
+    }
+    const cross=other.sort((a,b)=>comparePhoneMessages(a.m,b.m)).slice(-4).map(({m,oid,known})=>
+        '[Known only to '+known.map(threadName).join(', ')+'] '+threadName(oid)+': '+fitEstimatedTokens(lineForPrompt(m,oid),45)).join('\n');
+    const people=members.map(p=>p.name+(relOf(p.id)?': '+fitEstimatedTokens(relOf(p.id),35):'')).join('; ');
+    return [
+        'Decide ONCE when the first unanswered user text in '+(threadLabel(tid)||threadName(tid))+' will receive a reply. This is a scheduling decision, not a request to write texts.',
+        LIFE_RULE,detachedMessengerRule(),timeContext(tid,new Date(reference)),
+        people?'Recipients: '+fitEstimatedTokens(people,100):'',
+        routineHintsForCandidates(tc?[tc]:[]),
+        texts?'Recent messages in this room:\n'+texts:'',
+        cross?'Recent messages from connected rooms (obey knowledge labels):\n'+cross:'',
+        'Choose when at least one recipient would realistically check and answer, based on their own routine, obligations, local time and texting habits. If available now, output [REPLY_NOW]. Otherwise output [REPLY_AT: YYYY-MM-DD HH:mm] with the exact future date and 24-hour time on the DEVICE CLOCK shown above (convert from the character’s local time if different), within the next seven days. Choose a natural moment for them to check their phone, not automatically the start or end of a scheduled activity or a round clock time. Natural timing may vary with breaks, transitions, travel and mood; round times are fine when appropriate. Do not force delays, invent exact appointments or assume a task finishes on time. If they would not reply at all, output [NO_REPLY], or [SEEN] only if deliberately left unanswered after reading. Never write any messages or explanations.',
+    ].filter(Boolean).join('\n');
+}
+function detachedReservationValid(st,tid,th,r,epoch){
+    return !mainLinkEnabled()&&settings().enabled&&settings().autoReply&&store()===st&&mainLinkEpoch===epoch&&
+        st?.threads?.[tid]===th&&th.pending&&th.detachedReply===r&&th.messages?.at(-1)?.sender==='user'&&!!contactById(tid);
+}
+function nextDetachedReply(st,now=Date.now()){
+    let picked=null,changed=false,nextAt=Infinity;
+    for(const [tid,th] of Object.entries(st?.threads||{})){
+        if(!th.pending){if(th.detachedReply){delete th.detachedReply;changed=true;}continue;}
+        const last=th.messages?.at(-1),tc=contactById(tid);
+        if(last?.sender!=='user'||!tc||(tc.type==='group'&&!threadPeople(tid).length)){
+            clearPendingReply(th);changed=true;continue;
+        }
+        // Migrate an old backoff reservation to a single fresh planning decision.
+        if(armDetachedReply(th,last,now))changed=true;
+        const r=th.detachedReply;
+        if(!r)continue;
+        // A refresh or mode change may interrupt a dispatch. Resume its existing time, never re-plan it.
+        if(r.state==='sending'){r.state='waiting';changed=true;}
+        if(r.serverOwned||r.serverAttempted){
+            if(backgroundReady()&&r.serverOwned&&r.serverLastId!==last.id&&!pendingPhoto(tid)&&!r.backgroundUnavailable&&(!r.backgroundRetryAt||r.backgroundRetryAt<=now)){
+                if(!picked||now<picked.due)picked={tid,th,r,due:now,background:true};
+            }
+            continue;
+        }
+        if(r.state==='waiting'&&backgroundReady()&&!pendingPhoto(tid)&&!r.backgroundUnavailable){
+            if(!picked||now<picked.due)picked={tid,th,r,due:now,background:true};
+            continue;
+        }
+        const due=r.state==='plan'?now:r.dueAt;
+        if(!Number.isFinite(due)){clearPendingReply(th);changed=true;continue;}
+        if(due>now){nextAt=Math.min(nextAt,due);continue;}
+        if(!picked||due<picked.due)picked={tid,th,r,due};
+    }
+    return {picked,changed,nextAt};
+}
+function processDetachedReplies(){
+    clearTimeout(detachedReplyWake);detachedReplyWake=null;
+    if(mainLinkEnabled()||!settings().enabled||!settings().autoReply||!available()||apiPaused()||document.visibilityState!=='visible')return false;
+    if(detachedReplyPreparing||backgroundSyncBusy)return true;
+    if(mainBusy()||ourGenerating||queue.length||autoBusy||summarizing||trFilling||pendingTranslations||npcScanning||pfpBusy)return false;
+    const st=store(),epoch=mainLinkEpoch;
+    if(!st)return false;
+    const {picked,changed,nextAt}=nextDetachedReply(st);
+    if(!picked){
+        if(changed)void persist();
+        if(Number.isFinite(nextAt))detachedReplyWake=setTimeout(processDetachedReplies,Math.max(0,nextAt-Date.now()));
+        return false;
+    }
+    detachedReplyPreparing=true;
+    const {tid,th,r,background}=picked;
+    void (async()=>{
+        try{
+            if(background){
+                try{
+                    if(!await reserveBackgroundReply(st,tid,th,r,epoch)){
+                        if(th.detachedReply===r){if(r.serverOwned)r.backgroundRetryAt=Date.now()+30000;else if(!r.serverAttempted)r.backgroundUnavailable=true;await persist();}
+                    }
+                }catch(e){
+                    dlog('background reservation error',String(e?.message||e));
+                    if(th.detachedReply===r){
+                        if(r.serverOwned)r.backgroundRetryAt=Date.now()+30000;
+                        else if(!r.serverAttempted||/^HTTP (?:400|403|409|429)$/.test(String(e?.message||e)))r.backgroundUnavailable=true;
+                        await persist();
+                    }
+                }
+                return;
+            }
+            if(r.state==='plan'){
+                await persist();
+                if(!detachedReservationValid(st,tid,th,r,epoch))return;
+                const plannedAt=Date.now();
+                let plan=null;
+                try{plan=parseDetachedReplyPlan(await callRaw(detachedReplyPlanPrompt(tid,plannedAt),{type:'답장 시각 판단',tid}),plannedAt);}
+                catch(e){noteApiError(e);dlog('detached reply planning error',String(e?.message||e));}
+                if(!detachedReservationValid(st,tid,th,r,epoch))return;
+                if(!plan||plan.silent){
+                    if(plan?.seen&&contactById(tid)?.type!=='group'){
+                        th.seenAt=nextStamp(tid,'__seen');th.seenId=th.messages.at(-1).id;
+                    }
+                    clearPendingReply(th);
+                    if(!plan)window.toastr?.warning?.('답장 시각을 정하지 못했어요. 새 문자를 보내면 다시 판단합니다.','iMessage');
+                    await persist();rerender();return;
+                }
+                r.state='waiting';r.dueAt=Math.max(plan.dueAt,r.sinceAt+Math.max(300,+settings().replyDelay||1500));
+                dlog('detached reply scheduled',threadName(tid),toStamp(new Date(r.dueAt)));
+                await persist();
+                return;
+            }
+            // Reaching the reserved time sends exactly one generation job, not a second availability call.
+            r.state='sending';
+            await persist();
+            if(!detachedReservationValid(st,tid,th,r,epoch)||apiPaused()||document.visibilityState!=='visible'){
+                if(th.detachedReply===r){r.state='waiting';}
+                return;
+            }
+            const elapsed=Math.max(0,Math.floor((Date.now()-r.sinceAt)/60000));
+            currentOrigin=null;currentOriginKey=null;
+            generateTexts(tid,
+                `Reply to the user's unanswered messages in this chat, including any additional messages received while waiting. This reply window was scheduled earlier; ${elapsed} actual minutes have passed since the first message. Write the natural replies now, using the latest conversation and current device time. If a recipient genuinely would not reply in the current circumstances, output ONLY [NO_REPLY] or [SEEN]; do not invent completed events.`,
+                {allowNoReply:true,retryCheck:{store:st,thread:th,reservation:r,detached:true}});
+        }catch(e){dlog('detached reply scheduling error',String(e?.message||e));}
+        finally{
+            detachedReplyPreparing=false;
+            // No additional API call until a new plan or the actual reserved due time.
+            if(store()===st&&mainLinkEpoch===epoch&&!mainLinkEnabled())processDetachedReplies();
+        }
+    })();
+    return true;
+}
+
 /** 답장 안 했던 대화: 메인 스토리가 진행되면 가볍게 답장 가능 여부를 다시 확인 */
 let retryTimer = null;
 function retryPending() {
     clearTimeout(retryTimer);
-    const expectedStore=store();
+    if(!mainLinkEnabled())return;
+    const epoch=mainLinkEpoch,expectedStore=store();
     retryTimer = setTimeout(() => {
-        if (apiPaused()) return;
+        if (apiPaused()||!mainLinkEnabled()||epoch!==mainLinkEpoch) return;
         const st = store();
         if (!st||st!==expectedStore) return;
         for (const [tid, t] of Object.entries(st.threads)) {
@@ -3656,7 +3990,7 @@ function retryPending() {
             generateTexts(tid,
                 `Earlier, ${userName()} texted ${tc.name} (last message(s) in the thread) and ${tc.name} hasn't replied yet. The story has moved on since. ` +
                 `If ${tc.name} would now be able to reply, write the reply (it can naturally acknowledge the late reply if it fits). If they still wouldn't, output ONLY [NO_REPLY] or [SEEN].`,
-                { allowNoReply: true, retryCheck:{store:st,thread:t,last} });
+                { allowNoReply: true, fromMainLink:true, retryCheck:{store:st,thread:t,last} });
         }
     }, 1500);
 }
@@ -3694,6 +4028,8 @@ async function checkPfps() {
     const st = store();
     if (!st) return;
     pfpBusy = true;
+    const epoch=mainLinkEpoch;
+    const valid=()=>store()===st&&epoch===mainLinkEpoch;
     try {
         st.pfpSig ||= {};
         // 페르소나를 바꾼 건 프사 변경이 아님 → 기준만 새로
@@ -3702,14 +4038,16 @@ async function checkPfps() {
         let changed = false;
         for (const p of people) {
             const sig = await pfpSig(p.avatar);
+            if(!valid())return;
             if (sig === null) continue;
             const old = st.pfpSig[p.id];
             st.pfpSig[p.id] = sig;
             if (old === undefined || old === sig) continue;
             let desc = '';
             if (sig !== 'none' && picPlugin) {
-                try { const img = await refImage(p.avatar); if (img) desc = (await describeViaPlugin(img)).replace(/\s+/g, ' ').slice(0, 240); } catch (e) { dlog('pfp describe fail', String(e?.message || e).slice(0, 80)); }
+                try { const img = await refImage(p.avatar); if(!valid())return; if (img) desc = (await describeViaPlugin(img)).replace(/\s+/g, ' ').slice(0, 240); } catch (e) { dlog('pfp describe fail', String(e?.message || e).slice(0, 80)); }
             }
+            if(!valid())return;
             st.pfpNews = (st.pfpNews || []).filter(x => x.id !== p.id);
             // 지금까지 방마다 문자 개수 → 이후 문자에서 프사 얘기가 나왔는지 확인용
             const base = Object.fromEntries(Object.entries(st.threads || {}).map(([tid, th]) => [tid, (th.messages || []).length]));
@@ -3719,7 +4057,7 @@ async function checkPfps() {
             dlog('pfp changed', p.name, desc || (sig === 'none' ? '(지움)' : '(설명 없음)'));
         }
         await persist();
-        if (changed) { updateInjection(); if(settings().autoFirst&&st.pfpPending)setTimeout(() => maybeInitiate('pfp'), 3000); }
+        if (changed&&valid()) { updateInjection(); if(settings().autoFirst&&st.pfpPending)setTimeout(() => {if(valid())maybeInitiate('pfp');}, 3000); }
     } finally { pfpBusy = false; }
 }
 const PFP_TALK = /프사|프로필\s*사진|프로필\s*바꿨|profile\s*(pic|picture|photo)|\bpfp\b|display\s*pic/i;
@@ -3746,22 +4084,24 @@ function pfpRule() {
 }
 
 function storyTick() {
+    if(!mainLinkEnabled())return;
     const st = store();
     if (!st) return;
     st.autoTick = (st.autoTick || 0) + 1;
-    if (st.autoTick >= 4) setTimeout(() => maybeInitiate('story'), 9000);
+    const epoch=mainLinkEpoch;
+    if (st.autoTick >= 4) setTimeout(() => {if(epoch===mainLinkEpoch&&mainLinkEnabled())maybeInitiate('story');}, 9000);
 }
 
 // 유휴 선톡: 채팅별 활동과 판단 이력을 메타데이터에 저장.
 const IDLE_AUTO_INTERVALS = [5, 10, 15, 30].map(m => m * 60 * 1000);
 function ensureIdleClock(st, at = Date.now()) {
-    if (!st || st.idleSince || st.lastRealAt || st.lastMainAt) return false;
+    if (!st || st.idleSince || st.lastRealAt || (mainLinkEnabled()&&st.lastMainAt)) return false;
     // 기존 버전 데이터 이관: 선톡 판단 이력이 있으면 재접속 시에도 중복하지 않음.
     st.idleSince = st.autoAt || at;
     return true;
 }
 function idleActivityAt(st) {
-    return Math.max(st?.idleSince || 0, st?.lastRealAt || 0, st?.lastMainAt || 0);
+    return Math.max(st?.idleSince || 0, st?.lastRealAt || 0, mainLinkEnabled()?(st?.lastMainAt || 0):0);
 }
 function idleCheckCount(st) {
     return st.idleCheckActivityAt === idleActivityAt(st) ? Math.max(0, Number(st.idleCheckCount) || 0) : 0;
@@ -3783,6 +4123,7 @@ function recordIdleCheck(st) {
     st.idleCheckCount = Math.min(count + 1, IDLE_AUTO_INTERVALS.length - 1);
 }
 function noteMainActivity() {
+    if(!mainLinkEnabled())return;
     const st = store();
     if (!st || !available()) return;
     st.lastMainAt = Date.now();
@@ -3792,12 +4133,14 @@ function initIdleClock() {
     if (!available()) return;
     const st = store();
     if (ensureIdleClock(st)) void persist();
+    if(processDetachedReplies())return;
     if (idleAutoReady(st)) maybeInitiate('return');
 }
 function idleStoryContext() {
     const now = displayNow();
-    const mode = settings().timeMode;
-    const timing = mode === 'auto'
+    if(!mainLinkEnabled())return timeContext('',now);
+    const mode = effectiveTimeMode();
+    const timing = mainLinkEnabled() && mode === 'auto'
         ? 'Choose a plausible current story time from the established schedule and situation, not from real-world elapsed time. Advance only as naturally justified; never go backward or invent major events.'
         : 'Respect the configured clock and established story; do not independently fast-forward.';
     return `Last established phone/story time: ${fmtForPrompt(now)}. ${timing}`;
@@ -3805,6 +4148,7 @@ function idleStoryContext() {
 
 let pfpTick = 0;
 setInterval(() => {
+    if(processDetachedReplies())return;
     if (store()?.pfpPending) {
         if (!settings().autoFirst) {delete store().pfpPending;void persist();} // 선톡 꺼져 있으면 프롬프트에만 반영
         else { maybeInitiate('pfp'); return; }
@@ -3838,15 +4182,15 @@ let pfpEpoch=0;
 async function initiatePfp(st) {
     if(!st.pfpPending||pfpBusy)return;
     const people=visibleContacts();
-    const rooms=[...people,...groupThreads().filter(g=>groupMembers(g).length)];
+    const rooms=[...people,...groupThreads().filter(g=>groupMembers(g).length)].filter(r=>mainLinkEnabled()||!st.threads?.[r.id]?.pending);
     const pending=st.pfpPending;
     const events=(st.pfpNews||[]).filter(x=>Date.now()-x.at<12*3600*1000&&(Array.isArray(pending)?pending.includes(x.eventId):!pfpTalked(x)));
     delete st.pfpPending;
-    const epoch=pfpEpoch;
+    const epoch=pfpEpoch,linkEpoch=mainLinkEpoch;
     autoBusy=true;
     try {
         await persist();
-        if(!events.length||!people.length||!settings().autoFirst||!settings().enabled||store()!==st||epoch!==pfpEpoch)return;
+        if(!events.length||!people.length||!rooms.length||!settings().autoFirst||!settings().enabled||store()!==st||epoch!==pfpEpoch||linkEpoch!==mainLinkEpoch)return;
         const choices=[];
         rooms.forEach((room,ri)=>people.forEach((p,pi)=>{
             if(room.type==='group'?!room.members.includes(p.id):room.id!==p.id)return;
@@ -3857,25 +4201,26 @@ async function initiatePfp(st) {
             return who?who+(x.removed?' removed their profile picture and now has the default initials avatar':' changed their profile picture'+(x.desc?' (new picture: '+x.desc+')':'')):'';
         }).filter(Boolean).join('; ');
         if(!eventText)return;
-        const story=(ctx().chat||[]).filter(m=>!m.is_system&&m.mes).slice(-4).map(m=>(m.is_user?userName():m.name||'')+': '+String(m.mes).slice(-2200)).join('\n\n');
+        const story=linkedMainChat().filter(m=>!m.is_system&&m.mes).slice(-4).map(m=>(m.is_user?userName():m.name||'')+': '+String(m.mes).slice(-2200)).join('\n\n');
         const peopleText=people.map((p,i)=>(i+1)+'. '+p.name+' — '+[p.desc,p.voice,relOf(p.id)].filter(Boolean).join(' / ')).join('\n');
         const roomText=rooms.map((r,i)=>(i+1)+'. '+r.name+(r.type==='group'?' (group; '+groupMembers(r).map(p=>p.name).join(', ')+')':' (private)')+'; allowed person numbers: '+choices.filter(c=>c.room===i+1).map(c=>c.person).join(', ')+(relOf(r.id)?'; relationship: '+relOf(r.id):'')+'; recent: '+threadMessages(r.id).slice(-3).map(m=>lineForPrompt(m,r.id)).join(' / ').slice(-550)).join('\n');
         const prompt=[
             'Decide whether anyone would spontaneously send a text specifically because of these profile picture changes. This is an optional event, not a request to produce messages.',
-            'Change: '+eventText,'Latest story: '+(story||'(none)'),'Story time: '+fmtForPrompt(storyNow()),
+            'Change: '+eventText,'Latest story: '+(story||'(none)'),timeContext('',storyNow()),detachedMessengerRule(),
             'People (numbered):\n'+peopleText,'Chat destinations (numbered):\n'+roomText,
             routineHintsForCandidates(people),
-            'Select zero, one or multiple individual people, including people who would start a topic in a group chat. Each selected person must be physically apart from the user, plausibly free to text, and have a genuinely natural reason to contact them about THIS change based on personality, current relationship, mood and circumstances. If separation or availability is unclear, do not select them.',
+            'Select zero, one or multiple individual people, including people who would start a topic in a group chat. Each selected person must be physically apart from the user, plausibly free to text, and have a genuinely natural reason to contact them about THIS change based on personality, current relationship, mood and circumstances. If availability is unclear, do not select them. In linked mode, also require evidence of physical separation.',
             'A distant acquaintance, awkward or strained relationship, conflict, indifference, being busy, asleep, in class, driving, or simply having no reason to comment can mean nobody texts. Do not force positive or negative reactions. A group being available does not mean its members would text. A person may show off their own new picture only if naturally motivated.',
             'Choose at most one destination per person. Use only the allowed person numbers in each room. Different people can choose the same group or different private/group chats. Do not create unrelated conversations or duplicate a reaction in multiple chats.',
             'Return ONLY <picks>[{"person":1,"room":2}]</picks> with the chosen number pairs, or <picks>[]</picks> if nobody would text.'
         ].join('\n');
         const raw=await callRaw(prompt,{type:"프로필 반응 판단"});
-        if(store()!==st||!settings().autoFirst||!settings().enabled||epoch!==pfpEpoch)return;
+        if(store()!==st||!settings().autoFirst||!settings().enabled||epoch!==pfpEpoch||linkEpoch!==mainLinkEpoch)return;
         const routes=parsePfpPicks(raw,choices);
         dlog('pfp picks',routes);
         const snapshot=events.map(({id,at,eventId})=>({id,at,eventId}));
         for(const route of routes){
+            if(!mainLinkEnabled()&&st.threads?.[route.tid]?.pending)continue;
             if(!contactById(route.tid)||!route.senders.every(id=>threadPeople(route.tid).includes(id)))continue;
             if(!pfpJobValid({pfpSenders:route.senders,pfpStore:st,pfpEpoch:epoch,pfpEvents:snapshot}))break;
             const task='Profile picture change: '+eventText+'. Only '+route.senders.map(threadName).join(', ')+' may send messages in this chat for this event. They may start a topic or react to each other naturally. Nobody else sends a message. Recheck the current story: only send if physically apart from '+userName()+', available, and genuinely motivated. A changed relationship, awkwardness, conflict, busyness or no natural reason can mean no messages at all. If nobody would text, output ONLY [NO_REPLY]. Do not force reactions or start unrelated topics.';
@@ -3887,7 +4232,9 @@ async function initiatePfp(st) {
 }
 
 async function maybeInitiate(reason) {
-    if (autoBusy || !settings().enabled || !settings().autoFirst || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
+    if(reason==='story'&&!mainLinkEnabled())return;
+    const linkEpoch=mainLinkEpoch;
+    if (detachedReplyPreparing || autoBusy || !settings().enabled || !settings().autoFirst || !available() || apiPaused() || mainBusy() || queue.length || ourGenerating) return;
     const st = store();
     if (!st) return;
     if (document.visibilityState !== 'visible') return;
@@ -3900,7 +4247,7 @@ async function maybeInitiate(reason) {
     if (!idle && Date.now() - (st.autoAt || 0) < gap) return;
     if (reason === 'texting' && Math.random() < 0.5) return; // 너무 자주 안 오게
     // 지금 보고 있는 방도 후보 (단톡은 내가 조용해도 멤버끼리 이어서 떠듦)
-    const cands = [...visibleContacts(), ...groupThreads().filter(g => groupMembers(g).length)];
+    const cands = [...visibleContacts(), ...groupThreads().filter(g => groupMembers(g).length)].filter(c=>mainLinkEnabled()||!st.threads?.[c.id]?.pending);
     const openTid = phoneOpen && view === 'thread' ? currentThread : null;
     if (!cands.length) return;
     autoBusy = true;
@@ -3908,25 +4255,26 @@ async function maybeInitiate(reason) {
     st.autoAt = Date.now();
     st.autoTick = 0;
     try {
-        const now = storyNow();
+        const now = mainLinkEnabled()?storyNow():displayNow();
         const timing = idle ? idleStoryContext() : '';
         const activityAt = idleActivityAt(st);
         const list = cands.map(c => {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
-            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? '; members may keep chatting' : ''}` : ''}`;
+            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}${!mainLinkEnabled()&&relOf(c.id)?' ('+fitEstimatedTokens(relOf(c.id),55)+')':''}: last text ${last ? fmtForPrompt(last) : 'never'}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? '; members may keep chatting' : ''}` : ''}`;
         }).join('\n');
         // 토큰 절약: 메인 대화 전체 대신 최근 스토리 몇 개 + 최근 문자만 짧게 보냄 (실제 선톡 문자는 전체 맥락으로 씀)
-        const story = (ctx().chat || []).filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
+        const story = linkedMainChat().filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
             .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(idle ? -800 : -1500)}`).join('\n\n');
         const texts = Object.keys(store()?.threads || {}).filter(id => contactById(id))
-            .flatMap(id => threadMessages(id).slice(-4).map(m => ({ t: String(m.time || ''), s: lineForPrompt(m, id) })))
-            .sort((a, b) => a.t.localeCompare(b.t)).slice(idle ? -6 : -12).map(x => idle ? x.s.slice(0, 200) : x.s).join('\n');
+            .flatMap(id => threadMessages(id).slice(-4).map(m => ({ m, s: lineForPrompt(m, id) })))
+            .sort((a,b)=>comparePhoneMessages(a.m,b.m)).slice(idle ? -6 : -12).map(x => idle ? x.s.slice(0, 200) : x.s).join('\n');
         const routineHints=routineHintsForCandidates(cands);
         const prompt = idle ? [
             `Who would naturally text ${userName()} now, if anyone?`,
             `Latest story: ${story || '(none)'}`,
             texts ? `Recent texts: ${texts}` : '',
             timing,
+            detachedMessengerRule(),
             `Candidates:\n${list}`,
             routineHints,
             'Pick only someone physically apart from the user, realistically available according to their own routine and current story, with a natural reason to text. Never assume a task finished or advance time merely to justify a text. If busy, asleep, together, or no reason, pick NONE. Do not repeat old messages.',
@@ -3935,8 +4283,9 @@ async function maybeInitiate(reason) {
             `A question about ${userName()}'s phone in an ongoing story.`,
             'Latest story:', story || '(none)', '',
             texts ? `Latest texts on ${userName()}'s phone:\n${texts}\n` : '',
-            `Story time is about ${fmtForPrompt(now)}.`,
-            `Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`,
+            timeContext('',now),
+            detachedMessengerRule(),
+            mainLinkEnabled()?`Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`:`Based on the phone conversations, relationships, routines and actual time, would anyone realistically text ${userName()} now?`,
             list,
             routineHints,
             'Consider each candidate’s own occupation, routine, day/time and texting habits; current scenes and plans override typical patterns. No invented completed events or forced check-ins.',
@@ -3950,15 +4299,16 @@ async function maybeInitiate(reason) {
             await persist();
             if (store() !== st || document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || idleActivityAt(st) > activityAt) return;
         }
+        if(linkEpoch!==mainLinkEpoch)return;
         const raw = String(await callRaw(prompt,{type:"선톡 판단"}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
-        if (store() !== st) return; // 판단 도중 다른 채팅으로 바뀌었으면 폐기
+        if (store() !== st||linkEpoch!==mainLinkEpoch) return; // 판단 도중 다른 채팅 또는 연동 모드로 바뀌었으면 폐기
         const pk = (raw.match(/<pick>([\s\S]*?)<\/pick>/i)?.[1] || '').trim();
         dlog('auto pick', reason, pk || '(none)');
         if (!pk || /^none$/i.test(pk)) { await persist(); return; }
         const c = cands.find(x => x.name.toLowerCase() === pk.toLowerCase()) || cands.find(x => nameMatches(x.name, pk));
-        if (!c) { await persist(); return; }
+        if (!c || (!mainLinkEnabled()&&st.threads?.[c.id]?.pending)) { await persist(); return; }
         await persist();
-        if (store() !== st || (idle && (document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || idleActivityAt(st) > activityAt))) return;
+        if (store() !== st || linkEpoch!==mainLinkEpoch || (idle && (document.visibilityState !== 'visible' || !settings().autoFirst || !settings().enabled || mainBusy() || queue.length || ourGenerating || idleActivityAt(st) > activityAt))) return;
         const task = c.id === openTid
             ? (c.type === 'group'
                 ? `${userName()} has not sent a new message in the group chat for a while. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output ONLY [NO_REPLY] if nobody has anything new.`
@@ -3966,7 +4316,7 @@ async function maybeInitiate(reason) {
             : initiateTask(c.id);
         generateTexts(c.id,
             task + (timing ? ` ${timing} Set [TIME] to the natural current in-story time.` : '') + ` They are not with ${userName()} right now. If, after all, they would not text now, output ONLY [NO_REPLY].`,
-            { notify: true, allowNoReply: true, contextualTime: idle });
+            { notify: true, allowNoReply: true, contextualTime: idle, fromMainLink:reason==='story' });
     } catch (e) {
         dlog('auto error', String(e?.message || e).slice(0, 120));
         noteApiError(e);
@@ -4144,9 +4494,9 @@ async function storeExplicitPrivateReply(st,chat,msg,idx,key,route) {
         if(row.pic)bubble.pic=explicitPhotoPrompt(row.pic,tid);
         else{bubble.src=hash(normText(row.text));if(row.tr)bubble.tr=row.tr;}
         recordMentions(tid,bubble);
-        th.messages.push(bubble);added.push(bubble);
+        pushPhoneMessage(th,bubble);added.push(bubble);
     }
-    delete th.pending;
+    clearPendingReply(th);
     st.seenMsg[idx]=key;st.byIdx[idx]=idx+':'+(msg.swipe_id??0)+':'+hash(String(msg.mes||''));
     if(!st.seenKeys.includes(key))st.seenKeys.push(key);
     if(st.seenKeys.length>400)st.seenKeys.splice(0,st.seenKeys.length-400);
@@ -4161,7 +4511,9 @@ async function storeExplicitPrivateReply(st,chat,msg,idx,key,route) {
         for(const bubble of added){
             if(bubble.pic)void generatePic(tid,bubble.id);
         }
-        notifyIncoming({tid,notify:true},added[added.length-1]);
+        const notifyJob = {tid,notify:true};
+        notifyIncoming(notifyJob,added[added.length-1]);
+        flushDevicePush(notifyJob);
         summaryPending.add(tid);
         void fillMissingTr(tid);
         if(!ourGenerating&&!queue.length)void runSummaries();
@@ -4520,7 +4872,8 @@ function looksLikeTexting(text) {
 
 async function checkMainChat(atIndex) {
     const s = settings();
-    if (!s.enabled || !s.autoDetect || !available()) return;
+    if (!s.enabled || !s.injectToMain || !s.autoDetect || !available()) return;
+    const epoch=mainLinkEpoch;
     const chat = ctx().chat || [];
     const idx = Number.isInteger(atIndex) ? atIndex : chat.length - 1;
     const msg = chat[idx];
@@ -4535,6 +4888,7 @@ async function checkMainChat(atIndex) {
     // 메시지 정체 = 그 답이 생성된 시각(send_date). 번역·요약·인라인 확장이 본문이나 스와이프 번호를
     // 건드려도 같은 답으로 봄. 다른 스와이프로 넘기거나 지우고 다시 생성하면 시각이 달라져 새 답으로 처리
     const key = String(msg.send_date || msg.gen_started || hash(text));
+    if(st.mainLinkSkipKeys?.includes(key))return;
     st.seenMsg ||= {};
     st.byIdx ||= {};
     st.seenKeys ||= [];
@@ -4557,7 +4911,7 @@ async function checkMainChat(atIndex) {
     }
     // Resolve after refreshing NPC contacts, before marking the scene as processed.
     await scanNpcs({ force: true });
-    if(store()!==st || (ctx().chat||[])[idx]!==msg)return;
+    if(!mainLinkEnabled()||epoch!==mainLinkEpoch||store()!==st || (ctx().chat||[])[idx]!==msg)return;
     const recentTexts=chat.slice(Math.max(0,idx-4),idx).reverse().filter(m=>!m.is_system&&m.mes).map(m=>String(m.mes));
     const parts=storyRouteParts(text,groupThreads(),peopleContacts(),userName());
     const routes=[];
@@ -4583,12 +4937,15 @@ async function checkMainChat(atIndex) {
     st.seenMsg[idx]=key;
     st.byIdx[idx]=`${idx}:${msg.swipe_id??0}:${hash(text)}`;
     persist();
-    for(const route of routes){
-        currentOrigin=idx;
-        currentOriginKey=key;
-        transferStoryPart(route.part.text,msg,idx,key,route.destination.tid,route.who,route.cue.hit||hit,st);
-    }
-    currentOrigin=null;
+    storyTransferActive=true;
+    try{
+        for(const route of routes){
+            currentOrigin=idx;
+            currentOriginKey=key;
+            transferStoryPart(route.part.text,msg,idx,key,route.destination.tid,route.who,route.cue.hit||hit,st);
+        }
+    }finally{storyTransferActive=false;currentOrigin=null;}
+
 }
 function transferStoryPart(text,msg,idx,key,gtid,who,hit,st){
     if (gtid) {
@@ -4709,10 +5066,12 @@ function npcScanDue(plan,force) {
 }
 
 async function scanNpcs({ force = false } = {}) {
-    if (npcScanning || !available() || apiPaused()) return;
+    if (!mainLinkEnabled() || npcScanning || !available() || apiPaused()) return;
+    const epoch=mainLinkEpoch;
     const st = store();
     const chat = ctx().chat || [];
     if (!st || !chat.length) return;
+    if(resumeMainLinkBoundary(st,chat))return;
     const initial=npcScanPlan(st,chat);
     if (!npcScanDue(initial,force)) {
         // Migrate an existing cursor without re-reading old messages; handle deletions too.
@@ -4725,7 +5084,7 @@ async function scanNpcs({ force = false } = {}) {
         await waitMainIdle();
         let n = 0;
         while ((ourGenerating || queue.length || summarizing) && n++ < 240) await sleep(500);
-        if(store()!==st||(ctx().chat||[])!==chat||mainBusy())return;
+        if(!mainLinkEnabled()||epoch!==mainLinkEpoch||store()!==st||(ctx().chat||[])!==chat||mainBusy())return;
         const plan=npcScanPlan(st,chat);
         if(!npcScanDue(plan,force))return;
         const selected=plan.indices.map(i=>chat[i]).filter(m=>m&&!m.is_system&&m.mes);
@@ -4747,7 +5106,7 @@ async function scanNpcs({ force = false } = {}) {
         let raw = '';
         try { raw = String(await callRaw(prompt,{type:"NPC 감지"}) || ''); } catch (e) { noteApiError(e); return; }
         if (!raw.trim()) { noteApiError('empty response'); return; }
-        if (store() !== st || (ctx().chat||[])!==chat) return; // 채팅이 바뀜
+        if (!mainLinkEnabled()||epoch!==mainLinkEpoch||store() !== st || (ctx().chat||[])!==chat) return; // 채팅 또는 연동 모드가 바뀜
         raw = raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
         const m = [...raw.matchAll(/<npcs>([\s\S]*?)<\/npcs>/gi)].pop()?.[1] ?? raw.replace(/<aliases>[\s\S]*?<\/aliases>/gi, '').match(/\[[\s\S]*\]/)?.[0];
         let list;
@@ -4801,22 +5160,81 @@ function dlog(...a) {
     console.log('[iMessage]', line);
 }
 
+// Record identities only, not message content. Re-enabling must not import the
+// old scenes the user intentionally kept disconnected while OFF.
+function snapshotMainLinkBoundary(st=store(),chat=ctx().chat||[]) {
+    if(!st)return;
+    const keys=[...new Set([...(st.mainLinkSkipKeys||[]),...chat.slice(-8).filter(m=>m&&!m.is_system).map(m=>String(m.send_date||m.gen_started||hash(String(m.mes||''))))])].slice(-24);
+    const tail=npcScanTail(chat);
+    const changed=JSON.stringify(keys)!==JSON.stringify(st.mainLinkSkipKeys||[])||st.npcScanAt!==chat.length||JSON.stringify(tail)!==JSON.stringify(st.npcScanTail||[]);
+    st.mainLinkSkipKeys=keys;
+    st.npcScanAt=chat.length;st.npcScanTail=tail;
+    st.detectFrom=chat.length;
+    if(changed)void persist();
+}
+function resumeMainLinkBoundary(st,chat,force=false) {
+    if(!mainLinkEnabled()||!st)return false;
+    const detached=ctx().chatMetadata?.[DETACHED_META_KEY];
+    if(!force&&!detached?.mainLinkSuspended&&!st.linkSuspended)return false;
+    if(detached)delete detached.mainLinkSuspended;
+    delete st.linkSuspended;
+    snapshotMainLinkBoundary(st,chat);
+    void persist();
+    return true;
+}
+function resetPhoneWork() {
+    mainLinkEpoch++;
+    clearTimeout(detectTimer);clearTimeout(retryTimer);clearTimeout(detachedReplyWake);detachedReplyWake=null;
+    for(const tid of Object.keys(replyTimers)){clearTimeout(replyTimers[tid]);delete replyTimers[tid];}
+    queue.length=0;summaryPending.clear();
+    currentOrigin=null;currentOriginKey=null;
+    typingThread=null;lastUserTextAt=0;
+    for(const tid of Object.keys(dmNudged))delete dmNudged[tid];
+    for(const batch of userTranslationBatches.values()){
+        clearTimeout(batch.timer);
+        for(const msg of batch.waiting){userTranslationActive.delete(msg);pendingTranslations=Math.max(0,pendingTranslations-1);}
+        batch.waiting.length=0;
+        if(!batch.running)userTranslationBatches.delete(batch.th);
+    }
+    pfpEpoch++;hideBanner();
+}
+function onMainLinkChanged() {
+    resetPhoneWork();
+    closePhone();resumeThread=null;currentThread=null;renderedTid=null;
+    replyDrafts.clear();inlineDrafts.clear();
+    for(const tid of Object.keys(drafts))delete drafts[tid];
+    searchQ='';listSel.clear();setListMode('normal');setView('list');
+    $('#ism_sumbox').empty();
+    const st=store();
+    if(!mainLinkEnabled()&&linkedMailbox())linkedMailbox().linkSuspended=true;
+    if(st){
+        st.autoTick=0;st.idleSince=Date.now();
+        if(mainLinkEnabled())resumeMainLinkBoundary(st,ctx().chat||[],true);
+        void persist();
+    }
+    dlog('main RP link',mainLinkEnabled()?'ON':'OFF');
+    updateInjection();resumePics();
+}
 let detectChain = Promise.resolve();
 function scheduleDetect() {
     clearTimeout(detectTimer);
+    if(!mainLinkEnabled())return;
     detectTimer = setTimeout(() => {
         // 메인이 아직 생성(스트리밍) 중이면 중간 글자로 처리하지 않음 → 생성 끝날 때 다시 불림
         if (mainBusy()) return;
         const chat = ctx().chat || [];
         const st = store();
         if (!st) return;
+        if(!mainLinkEnabled())return;
+        if(resumeMainLinkBoundary(st,chat))return;
         const last = chat.length - 1;
         if (st.detectFrom === undefined) st.detectFrom = Math.max(0, last - 1);
         // 채팅을 연 뒤 새로 생긴 메시지 + 항상 마지막 2개(다시 생성·스와이프 포함)를 순서대로 확인
         // (이미 처리한 건 기록으로 건너뜀)
         const from = Math.max(0, last - 8, Math.min(st.detectFrom, last - 1));
         dlog('scan', { from, last });
-        for (let i = from; i <= last; i++) detectChain = detectChain.then(() => checkMainChat(i)).catch(e => dlog('detect error', String(e?.message || e)));
+        const epoch=mainLinkEpoch;
+        for (let i = from; i <= last; i++) detectChain = detectChain.then(() => {if(epoch===mainLinkEpoch&&store()===st&&mainLinkEnabled())return checkMainChat(i);}).catch(e => dlog('detect error', String(e?.message || e)));
     }, 900);
 }
 
@@ -5034,7 +5452,8 @@ function openThread(tid) {
     currentThread = tid;
     markRead(tid);
     setView('thread');
-    setTimeout(() => fillMissingTr(tid), 1500); // 번역 빠진 말풍선이 있으면 채움
+    const st=store(),epoch=mainLinkEpoch;
+    setTimeout(() => {if(store()===st&&epoch===mainLinkEpoch)fillMissingTr(tid);}, 1500); // 번역 빠진 말풍선이 있으면 채움
 }
 
 
@@ -5420,7 +5839,7 @@ function bindUI() {
                 th.summary = '';
                 delete th.summaryAudience;
                 delete th.memberEvents;
-                delete th.pending; delete th.seenAt; delete th.seenId;
+                clearPendingReply(th); delete th.seenAt; delete th.seenId;
                 delete drafts?.[currentThread];
                 closeReplyFocus({restore:false});
                 replyDrafts.delete(currentThread);
@@ -6651,6 +7070,7 @@ function deleteThread(tid) {
     const isGroup = tc.type === 'group';
     if (!confirm(isGroup ? `그룹 "${tc.name}"을(를) 삭제할까요?` : `${tc.name}와(과)의 대화를 모두 삭제할까요?`)) return;
     const st = store();
+    if(!mainLinkEnabled()&&st.threads[tid]?.detachedReply?.id)void cancelBackgroundMailbox(st,st.threads[tid].detachedReply.id);
     delete st.threads[tid];
     if (isGroup) st.groups = st.groups.filter(g => 'grp:' + g.id !== tid);
     rerender();
@@ -6660,6 +7080,7 @@ function deleteThread(tid) {
 async function regenerateLast() {
     if (ourGenerating || !currentThread) return;
     const th = thread(currentThread);
+    if(!mainLinkEnabled()&&(th?.detachedReply?.serverOwned||th?.detachedReply?.serverAttempted)){await syncBackgroundReplies(true);if(th?.detachedReply?.serverOwned||th?.detachedReply?.serverAttempted){window.toastr?.info?.('서버 예약 답장을 기다리는 중이에요.','iMessage');return;}}
     let removed = 0;
     const boundary = Math.max(0, ...(th.memberEvents || []).map(ev => { const i = th.messages.findIndex(m => m.id === ev.after); return i >= 0 ? i + 1 : Math.min(th.messages.length, ev.index || 0); }));
     while (th.messages.length > boundary && th.messages[th.messages.length - 1].sender !== 'user') { th.messages.pop(); removed++; }
@@ -6783,6 +7204,7 @@ function openPhone(tid) {
     else if (resume) openThread(resume);
     else setView('list');
     fitRootToViewport();
+    processDetachedReplies();
     setTimeout(() => {
         fitRootToViewport();
         const ph = $root.find('.ism-phone')[0];
@@ -6934,7 +7356,7 @@ function renderList() {
         || (e.c.type === 'group' && groupMembers(e.c).some(m => String(m.name).toLowerCase().includes(searchQ))))
         .filter(e => searchQ || listMode === 'select' || !pins.includes(e.c.id));
     entries.sort((a, b) => {
-        if (a.last && b.last) return String(b.last.time).localeCompare(String(a.last.time));
+        if (a.last && b.last) return comparePhoneMessages(b.last,a.last);
         if (a.last) return -1;
         if (b.last) return 1;
         return 0;
@@ -6999,6 +7421,7 @@ function deleteThreads(ids) {
     if (!confirm(`대화 ${ids.length}개를 삭제할까요?\n(${names.join(', ')})`)) return;
     const st = store();
     for (const id of ids) {
+        if(!mainLinkEnabled()&&st.threads[id]?.detachedReply?.id)void cancelBackgroundMailbox(st,st.threads[id].detachedReply.id);
         delete st.threads[id];
         if (id.startsWith('grp:')) st.groups = st.groups.filter(g => 'grp:' + g.id !== id);
         const pi = (st.pins || []).indexOf(id);
@@ -7060,7 +7483,8 @@ function threadContentHtml(tid,msgs,capture=false) {
     msgs.forEach((m, i) => {
         if (memberNotices.has(i)) html += memberNotices.get(i);
         const d = fromStamp(m.time) || now;
-        const sepBefore = !prevTime || (d - prevTime) > 60 * 60 * 1000 || !sameDay(d, prevTime);
+        const changedClock=i>0&&(msgs[i-1].clockRevision||0)!==(m.clockRevision||0);
+        const sepBefore = !prevTime || changedClock || (d - prevTime) > 60 * 60 * 1000 || !sameDay(d, prevTime);
         if (sepBefore) html += `<div class="ism-sep">${fmtSeparator(d, now)}</div>`;
         const next = msgs[i + 1];
         const nextD = next ? fromStamp(next.time) : null;
@@ -7171,12 +7595,18 @@ let bannerTimer = null;
 let bannerSerial = 0;
 
 function notifyIncoming(job, msg) {
-    if (msg.sender === 'user') return;
+    if (!mainLinkJobValid(job)||msg.sender === 'user') return;
     const visible = isThreadVisible(job.tid);
     dlog('notify incoming', { thread: threadName(job.tid), visible, requested: job.notify !== false });
     // 수동 생성/재생성/재초대 요청이어도, 기다리는 중 방을 나갔다면 새 문자는 알림을 띄움.
     if (visible) return;
-    showBanner(job.tid, msg);
+    const nativeOnly = devicePushEnabled();
+    noteDevicePush(job, msg);
+    if (!nativeOnly) {
+        // Remember that this device already showed an in-app alert for this burst.
+        job.systemPushHadBanner = true;
+        showBanner(job.tid, msg);
+    }
 }
 
 function showBanner(tid, msg) {
@@ -7270,6 +7700,334 @@ async function playChime() {
     } catch (e) { dlog('notify sound error', String(e?.message || e)); }
 }
 
+/* -------------------------------------------------- optional device push (iMessage only) */
+const ISM_PUSH_API = '/api/plugins/imessage-push/';
+let pushConfig = null, pushCheckedAt = 0, pushProbe = null;
+let pushReg = null, pushSub = null, pushEnrolled = false, pushBusy = false;
+
+async function pushRequest(path, data) {
+    const options = { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(20000) };
+    if (data !== undefined) {
+        options.method = 'POST';
+        options.headers = { ...(ctx().getRequestHeaders?.() || {}), 'Content-Type': 'application/json' };
+        options.body = JSON.stringify(data);
+        options.keepalive = !path.startsWith('background/');
+    }
+    const r = await fetch(ISM_PUSH_API + path, options);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+}
+/* Background replies: one durable reservation, using the existing ST chat completion connection.
+   No main-story data is added in detached mode; no second availability request. */
+let backgroundSyncBusy=false, backgroundSyncAt=0;
+function backgroundReady(){
+    return !!pushConfig?.background && devicePushEnabled();
+}
+function backgroundMailbox(st){
+    // Chat metadata is the scope, not the character name (same character can have multiple stories).
+    st.backgroundMailbox ||= 'box:'+uid()+uid();
+    return st.backgroundMailbox;
+}
+async function backgroundPayload(prompt){
+    const c=ctx(),profileId=settings().connectionProfile,svc=c.ChatCompletionService;
+    if(!svc)throw Error('Chat completion service unavailable');
+    const messages=[{role:'user',content:prompt}];
+    const oai=await import('/scripts/openai.js');
+    if(profileId){
+        const service=c.ConnectionManagerRequestService;
+        const profile=connectionProfiles().find(p=>p.id===profileId);
+        const map=profile&&service?.validateProfile?.(profile);
+        if(!profile||map?.selected!=='openai'||!map.source)throw Error('Background replies require a chat completion connection profile');
+        const preset=c.getPresetManager?.('openai')?.getCompletionPresetByName?.(profile.preset);
+        const max=Number(preset?.openai_max_tokens??preset?.max_tokens??4096);
+        const proxy=oai.proxies?.find(p=>p.name===profile.proxy);
+        const base={stream:false,messages,max_tokens:Number.isFinite(max)&&max>0?Math.floor(max):4096,model:profile.model,
+            chat_completion_source:map.source,secret_id:profile['secret-id'],custom_url:profile['api-url'],
+            vertexai_region:profile['api-url'],zai_endpoint:profile['api-url'],siliconflow_endpoint:profile['api-url'],
+            minimax_endpoint:profile['api-url'],pollinations_endpoint:profile['api-url'],
+            reverse_proxy:proxy?.url,proxy_password:proxy?.password,custom_prompt_post_processing:profile['prompt-post-processing']};
+        return preset?await svc.presetToGeneratePayload(preset,{},base):svc.createRequestData(base);
+    }
+    if(c.mainApi!=='openai'||!c.chatCompletionSettings)throw Error('Background replies require chat completion');
+    const data=await oai.createGenerationParameters(c.chatCompletionSettings,c.getChatCompletionModel(),'quiet',messages);
+    return {...data.generate_data,messages,stream:false};
+}
+async function reserveBackgroundReply(st,tid,th,r,epoch){
+    if(!backgroundReady()||pendingPhoto(tid))return false;
+    const valid=()=>detachedReservationValid(st,tid,th,r,epoch);
+    const last=th.messages.at(-1),revision=Date.now();
+    if(!valid())return false;
+    const task="Reply to the user's unanswered messages, including any additional messages below. The reply window was scheduled earlier. Write naturally at the actual device time shown; do not invent completed events. For this server delivery write text bubbles only (inline replies allowed), no photo, wallpaper, group change or reaction directives. Use the exact speaker names in group chats. Output only <sms> messages </sms>, or [NO_REPLY] / [SEEN].";
+    const sections=[];
+    const previousNoReply=currentJobNoReply,previousFixed=currentJobFixed;
+    let prompt;
+    try{currentJobNoReply=true;currentJobFixed=false;prompt=buildQuietPrompt(tid,task,sections);}
+    finally{currentJobNoReply=previousNoReply;currentJobFixed=previousFixed;}
+    prompt=prompt.replace(/(Time: actual device clock(?: \([^\n)]*\))?: )[^.\n]+\./g,'$1[[ISM_SERVER_DEVICE_TIME]].');
+    if(!prompt.includes('[[ISM_SERVER_DEVICE_TIME]]'))return false;
+    const context=await storyContext(tid,sections,task);
+    if(!valid()||th.messages.at(-1)!==last)return false;
+    const payload=await backgroundPayload(context+'\n\n'+prompt);
+    if(!valid()||th.messages.at(-1)!==last)return false;
+    if(!payload?.model||!payload?.chat_completion_source)return false;
+    const tc=contactById(tid),members=(tc?.type==='group'?groupMembers(tc):[tc]).map(m=>({id:m.id,name:m.name}));
+    r.serverAttempted=true;
+    r.serverRevision=revision;
+    const mailbox=backgroundMailbox(st);
+    await persist();
+    if(!valid())return false;
+    // The request is idempotent, so a lost HTTP response doesn't create a second generation.
+    const j=await pushRequest('background/reserve',{mailbox,reservation:r.id,tid,lastId:last.id,dueAt:r.dueAt,revision,
+      endpoint:pushSub.endpoint,tz:Intl.DateTimeFormat().resolvedOptions().timeZone||'UTC',lang:settings().outputLang,
+      chatRef:{chat:String(ctx().getCurrentChatId?.()??ctx().chatId??''),avatar:ctx().groupId?'':String(ctx().characters?.[ctx().characterId]?.avatar||''),group:!!ctx().groupId},
+      clockRevision:st.clockRevision||0,group:tc.type==='group',title:tc.name,members,replyIds:th.messages.slice(-100).map(m=>m.id),payload});
+    if(!valid())return true;
+    r.serverOwned=true;r.serverLastId=j.lastId;if(j.lastId!==last.id)r.backgroundRetryAt=Date.now()+30000;
+    await persist();
+    if(j.state==='done'||j.state==='failed'||j.state==='cancelled')await mergeBackgroundJobs(st,[j]);
+    return true;
+}
+async function mergeBackgroundJobs(st,jobs){
+    if(mainLinkEnabled()||store()!==st)return;
+    let changed=false;
+    for(const j of jobs){
+        const th=st.threads?.[j.tid],r=th?.detachedReply;
+        if(!th||!r||r.id!==j.reservation)continue;
+        if(j.state==='waiting'||j.state==='running'){
+            if(!r.serverOwned||r.serverLastId!==j.lastId){r.serverOwned=true;r.serverLastId=j.lastId;changed=true;}
+            continue;
+        }
+        if(j.state==='done'){
+            const visible=isThreadVisible(j.tid);
+            if(j.seen&&th.messages.at(-1)?.id===j.lastId){th.seenAt=toStamp(new Date());th.seenId=j.lastId;}
+            let latest=null;
+            for(const item of j.messages||[]){
+                if(th.messages.some(m=>m.id===item.id)||!threadPeople(j.tid).includes(item.sender))continue;
+                const msg={...item,read:visible};delete msg.replyTo;
+                attachReply(j.tid,msg,item.replyTo);if(membershipTracked(j.tid))msg.audience=[...threadPeople(j.tid)];recordMentions(j.tid,msg);pushPhoneMessage(th,msg);latest=msg;
+            }
+            if(latest&&!visible&&!devicePushEnabled())showBanner(j.tid,latest);
+            clearPendingReply(th);changed=true;summaryPending.add(j.tid);
+        }else if(j.state==='cancelled'){
+            if(th.messages.at(-1)?.sender==='user'&&settings().enabled&&settings().autoReply){delete r.serverOwned;delete r.serverAttempted;r.backgroundUnavailable=true;r.state='waiting';}
+            else clearPendingReply(th);changed=true;
+        }else if(j.state==='failed'){
+            clearPendingReply(th);changed=true;
+            if(j.state==='failed')window.toastr?.warning?.('서버 예약 답장 생성에 실패했어요. 새 문자를 보내면 다시 시도합니다.','iMessage');
+        }
+    }
+    if(changed){await persist();rerender();renderBadge();}
+}
+async function syncBackgroundReplies(force=false){
+    if(backgroundSyncBusy||mainLinkEnabled()||!available()||document.visibilityState!=='visible')return;
+    const st=store();
+    if(!st?.backgroundMailbox||!Object.values(st.threads||{}).some(t=>t.detachedReply?.serverAttempted||t.detachedReply?.serverOwned))return;
+    if(!force&&Date.now()-backgroundSyncAt<3500)return;
+    backgroundSyncBusy=true;backgroundSyncAt=Date.now();
+    try{
+        if(!await probeDevicePush()||!pushConfig.background)return;
+        const {jobs=[]}=await pushRequest('background/status',{mailbox:st.backgroundMailbox});
+        if(mainLinkEnabled()||store()!==st)return;
+        await mergeBackgroundJobs(st,jobs);
+        // Only a successful server status can confirm a lost reservation never arrived.
+        const existing=new Set(jobs.map(j=>j.reservation));let changed=false;
+        for(const th of Object.values(st.threads||{})){
+            const r=th.detachedReply;
+            if(r?.serverAttempted&&!existing.has(r.id)&&!r.serverOwned&&Date.now()-(r.serverRevision||0)>20000){delete r.serverAttempted;changed=true;}
+        }
+        if(changed)await persist();
+    }catch(e){dlog('background sync',String(e?.message||e));}
+    finally{backgroundSyncBusy=false;}
+}
+async function cancelBackgroundMailbox(st,reservation){
+    if(!st?.backgroundMailbox||!pushConfig?.background)return;
+    try{await pushRequest('background/cancel',{mailbox:st.backgroundMailbox,...(reservation?{reservation}:{})});}
+    catch(e){dlog('background cancel failed',String(e?.message||e));}
+}
+function probeDevicePush(force = false) {
+    if (pushProbe) return pushProbe;
+    if (!force && Date.now() - pushCheckedAt < (pushConfig ? 60000 : 300000)) return Promise.resolve(pushConfig);
+    pushProbe = (async () => {
+        try {
+            const config = await pushRequest('ping');
+            pushConfig = config?.ok && config.publicKey ? config : null;
+        } catch { pushConfig = null; }
+        pushCheckedAt = Date.now();
+        return pushConfig;
+    })().finally(() => { pushProbe = null; });
+    return pushProbe;
+}
+function devicePushSupported() {
+    return window.isSecureContext && !!navigator.serviceWorker && 'PushManager' in window && 'Notification' in window;
+}
+function devicePushEnabled() {
+    return !!(pushEnrolled && pushSub && devicePushSupported() && Notification.permission === 'granted');
+}
+function pushKeyBytes(key) {
+    const b64 = key.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - key.length % 4) % 4);
+    return Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+}
+async function getDevicePushRegistration() {
+    if (pushReg?.active) return pushReg;
+    // Keep this worker away from SillyTavern's root service-worker scope and main fetches.
+    const reg = await navigator.serviceWorker.register(ISM_PUSH_API + 'sw.js', { scope: ISM_PUSH_API });
+    if (!reg.active || reg.active.state !== 'activated') {
+        await new Promise((resolve, reject) => {
+            const start = Date.now();
+            const timer = setInterval(() => {
+                if (reg.active?.state === 'activated') { clearInterval(timer); resolve(); }
+                else if (Date.now() - start > 10000) { clearInterval(timer); reject(new Error('Service worker activation timed out')); }
+            }, 150);
+        });
+    }
+    return (pushReg = reg);
+}
+function paintDevicePushSettings(status, enabled, available = true) {
+    $('#ism_push_status').text(status);
+    $('#ism_push_toggle').prop('checked', !!enabled).prop('disabled', !available || pushBusy);
+    $('#ism_push_test').toggle(!!enabled).prop('disabled', pushBusy);
+}
+async function refreshDevicePushSettings(force = false) {
+    if (pushBusy) return;
+    const config = await probeDevicePush(force);
+    if (pushBusy) return;
+    // Keep the setting visible even without the optional server plugin; disable its checkbox.
+    if (!config) { pushEnrolled = false; paintDevicePushSettings('푸시 서버 플러그인 미설치', false, false); return; }
+    if (!window.isSecureContext) { pushEnrolled = false; paintDevicePushSettings('HTTPS 접속이 필요해요', false, false); return; }
+    if (!devicePushSupported()) { pushEnrolled = false; paintDevicePushSettings('iPhone은 홈 화면에 추가한 뒤 열어주세요', false, false); return; }
+    if (Notification.permission === 'denied') { pushEnrolled = false; paintDevicePushSettings('기기 설정에서 알림을 허용해 주세요', false, false); return; }
+    try {
+        const reg = await getDevicePushRegistration();
+        const sub = await reg.pushManager.getSubscription();
+        const enabled = sub && !!(await pushRequest('status', { endpoint: sub.endpoint })).enabled;
+        // Never reset the active mode during an asynchronous status refresh.
+        if (pushBusy) return;
+        pushSub = sub;
+        pushEnrolled = !!enabled;
+        paintDevicePushSettings(pushEnrolled ? (config.background?'이 기기로 iMessage 알림 및 예약 답장 받는 중':'이 기기로 iMessage 알림 받는 중') : '이 기기에서만 알림을 허용해요', pushEnrolled);
+    } catch {
+        pushEnrolled = false;
+        paintDevicePushSettings('푸시 초기화 실패 · 다시 시도해 주세요', false);
+    }
+}
+async function toggleDevicePush() {
+    if (pushBusy || !pushConfig || !devicePushSupported()) return;
+    pushBusy = true;
+    $('#ism_push_toggle, #ism_push_test').prop('disabled', true);
+    try {
+        if (pushEnrolled && pushSub) {
+            await pushRequest('unsubscribe', { endpoint: pushSub.endpoint });
+            // Only tear down this extension's isolated push subscription.
+            await pushSub.unsubscribe().catch(() => {});
+            pushSub = null; pushEnrolled = false;
+            paintDevicePushSettings('이 기기에서만 알림을 허용해요', false);
+        } else {
+            // Permission request must run directly from the user's button tap.
+            const permission = await Notification.requestPermission();
+            if (permission !== 'granted') throw new Error('알림 권한을 허용하지 않았어요.');
+            const reg = await getDevicePushRegistration();
+            let sub = await reg.pushManager.getSubscription();
+            const key = pushKeyBytes(pushConfig.publicKey);
+            if (sub?.options?.applicationServerKey) {
+                const old = new Uint8Array(sub.options.applicationServerKey);
+                if (old.length !== key.length || old.some((x, i) => x !== key[i])) {
+                    await sub.unsubscribe(); sub = null;
+                }
+            }
+            sub ||= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+            await pushRequest('subscribe', { subscription: sub.toJSON() });
+            pushSub = sub; pushEnrolled = true;
+            hideBanner(); clearTimeout(bannerTimer);
+        }
+    } catch (e) {
+        window.toastr?.warning?.(String(e?.message || '푸시 설정 실패'), 'iMessage');
+    } finally {
+        pushBusy = false;
+        await refreshDevicePushSettings(true);
+    }
+}
+async function testDevicePush() {
+    if (pushBusy || !pushSub || !pushEnrolled) return;
+    pushBusy = true;
+    $('#ism_push_toggle, #ism_push_test').prop('disabled', true);
+    try {
+        const result = await pushRequest('test', { endpoint: pushSub.endpoint });
+        if (!result.sent) throw new Error('알림 전송에 실패했어요. 기기 알림 설정을 확인해 주세요.');
+        window.toastr?.success?.('iMessage 테스트 알림을 전송했어요.', 'iMessage');
+    } catch (e) {
+        window.toastr?.warning?.(String(e?.message || '전송 실패'), 'iMessage');
+    } finally {
+        pushBusy = false;
+        await refreshDevicePushSettings(true);
+    }
+}
+// Capture real, newly inserted phone messages only. No main-chat event listeners or extra AI calls.
+// A reply burst is coalesced to one notification after the messages have been saved.
+function noteDevicePush(job, msg) {
+    if (!msg.id || msg.sender === 'user' || msg.groupNotice || !job.tid) return;
+    const tc = contactById(job.tid), sender = contactById(msg.sender) || tc;
+    const from = sender?.name || 'iMessage';
+    const title = tc?.type === 'group' ? tc.name + ' · ' + from : from;
+    const body = msg.img || msg.pic ? '사진' : String(msg.text || msg.tr || '');
+    if (!body.trim()) return;
+    job.systemPush = { title, body, route: { tid: job.tid, id: msg.id, linked: mainLinkEnabled() } };
+}
+function flushDevicePush(job) {
+    const payload = job.systemPush;
+    const hadBanner = !!job.systemPushHadBanner;
+    delete job.systemPush;
+    delete job.systemPushHadBanner;
+    if (!payload || !mainLinkJobValid(job) || !settings().enabled) return;
+    // The sender need not be subscribed: another device on the same account may be.
+    void (async () => {
+        try {
+            if (!await probeDevicePush()) return;
+            // Push ON is native-only, even in the foreground. OFF stays on the existing banner.
+            // If a banner already appeared (e.g. mode changed mid-burst), exclude this device.
+            let exclude;
+            if (hadBanner || !devicePushEnabled()) {
+                exclude = pushSub?.endpoint;
+                if (!exclude && navigator.serviceWorker) {
+                    try {
+                        const reg = await navigator.serviceWorker.getRegistration(ISM_PUSH_API);
+                        if (reg?.scope === location.origin + ISM_PUSH_API) exclude = (await reg.pushManager.getSubscription())?.endpoint;
+                    } catch {}
+                }
+            }
+            await pushRequest('message', { ...payload, ...(exclude ? { exclude } : {}) });
+        } catch { /* optional plugin: never interrupt messages or existing alerts */ }
+    })();
+}
+async function openDevicePushRoute(route) {
+    if(route?.linked===false&&!mainLinkEnabled())await syncBackgroundReplies(true);
+    if (!settings().enabled) return;
+    if (!available()) { window.toastr?.info?.('캐릭터 채팅을 연 뒤 iMessage를 확인해 주세요.', 'iMessage'); return; }
+    // Don't silently switch the user's active story or detached/linked mode. Only open the exact saved message.
+    const match = route && route.linked === mainLinkEnabled() && contactById(route.tid) &&
+      store()?.threads?.[route.tid]?.messages?.some(m => m.id === route.id);
+    if (match) { openPhone(route.tid); return; }
+    openPhone(); setView('list');
+    if (route) window.toastr?.info?.('알림을 받은 캐릭터 채팅과 메시지함에서 확인해 주세요.', 'iMessage');
+}
+function initDevicePush() {
+    void refreshDevicePushSettings().then(()=>{void syncBackgroundReplies(true);processDetachedReplies();});
+    setInterval(()=>{void syncBackgroundReplies().then(()=>processDetachedReplies());},5000);
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')void syncBackgroundReplies(true).then(()=>processDetachedReplies());});
+
+    window.addEventListener('focus', () => void refreshDevicePushSettings(true).then(()=>syncBackgroundReplies(true)).then(()=>processDetachedReplies()));
+    navigator.serviceWorker?.addEventListener('message', e => {
+        if (e.data?.type !== 'ISM_PUSH_OPEN' || !e.source?.scriptURL?.startsWith(location.origin + ISM_PUSH_API)) return;
+        openDevicePushRoute(e.data.route);
+    });
+    const prefix = '#ism-push=';
+    if (location.hash.startsWith(prefix)) {
+        let route = null;
+        try { route = JSON.parse(decodeURIComponent(location.hash.slice(prefix.length))); } catch {}
+        history.replaceState(history.state, '', location.pathname + location.search);
+        setTimeout(() => openDevicePushRoute(route), 1500);
+    }
+}
+
 /* ------------------------------------------------------------ settings */
 
 function buildSettings() {
@@ -7284,6 +8042,11 @@ function buildSettings() {
     <div class="ism-set-group">
       <label class="ism-set-toggle"><span>iMessage 사용</span><input type="checkbox" data-k="enabled"></label>
       <label class="ism-set-toggle"><span>선톡 받기 <small>캐릭터가 먼저 문자</small></span><input type="checkbox" data-k="autoFirst"></label>
+      <label class="ism-set-toggle"><span>메인채팅 서사 반영 <small id="ism_timePreview">메인 채팅 날짜 및 시간 반영</small></span><input type="checkbox" data-k="injectToMain"></label>
+      <div id="ism_main_off_options" style="padding-left:12px">
+        <label class="ism-set-toggle"><span>관계성 유지</span><input type="checkbox" data-k="detachedKeepRelation"></label>
+        <label class="ism-set-toggle"><span>로어북 반영</span><input type="checkbox" data-k="detachedLorebook"></label>
+      </div>
     </div>
     <div class="ism-set-group">
       <label class="ism-set-row"><span>연결 프로필</span>
@@ -7298,6 +8061,10 @@ function buildSettings() {
           <option value="floating">떠 있는 버튼</option>
           <option value="input">입력창 아이콘</option>
         </select></label>
+    </div>
+    <div class="ism-set-group" id="ism_push_settings">
+      <label class="ism-set-toggle"><span>기기 푸시 알림 <small>푸시 알림 해제 시 기존 알림 배너 노출</small><small id="ism_push_status">연결 확인 중…</small></span><input type="checkbox" id="ism_push_toggle" disabled></label>
+      <button type="button" id="ism_push_test" class="ism-npc-btn" style="display:none">알림 테스트</button>
     </div>
 
     <div class="ism-sec">인물 <small>이름·사진은 iMessage 안에서만 바뀌어요</small></div>
@@ -7314,23 +8081,37 @@ function buildSettings() {
     $('#ism_ver').text('v' + ISM_VERSION);
     const s = settings();
     const $s = $('#ism-settings');
+    $s.on('change', '#ism_push_toggle', toggleDevicePush);
+    $s.on('click', '#ism_push_test', testDevicePush);
 
     refreshConnectionProfiles();
     $s.on('focus', '[data-k="connectionProfile"]', refreshConnectionProfiles);
     $s.find('[data-k]').each(function () {
         const k = this.dataset.k;
         if (this.type === 'checkbox') this.checked = !!s[k];
+        else if(this.type==='radio')this.checked=this.value===s[k];
         else $(this).val(s[k] ?? '');
     });
+    $s.find('#ism_main_off_options').toggle(!s.injectToMain);
     $s.on('input change', '[data-k]', function () {
         const k = this.dataset.k;
+        const before=s[k];
+        if(this.type==='radio'&&!this.checked)return;
         if (this.type === 'checkbox') s[k] = this.checked;
         else if (this.type === 'number') s[k] = Number(this.value);
         else s[k] = this.value;
         save();
+        if(k==='injectToMain'&&before!==s[k]){
+            $s.find('#ism_main_off_options').toggle(!s.injectToMain);
+            onMainLinkChanged();
+        }
+        if((k==='detachedKeepRelation'||k==='detachedLorebook')&&before!==s[k]&&!s.injectToMain){
+            resetPhoneWork();$root?.find('.ism-typing-row').remove();
+            void persist();resumePics();
+        }
         if(k==='connectionProfile') { const profile=connectionProfiles().find(p=>p.id===s[k]); dlog('connection profile selected', profile?.name || (s[k]?'unavailable':'main chat'), profile?.model || ''); }
         if((k==='autoFirst'||k==='enabled')&&!s[k]){pfpEpoch++;const st=store();if(st?.pfpPending){delete st.pfpPending;void persist();}}
-        if (k === 'enabled' && !s[k]) closePhone();
+        if (k === 'enabled' && !s[k]) { closePhone(); void cancelBackgroundMailbox(ctx().chatMetadata?.[DETACHED_META_KEY]); }
         rerender();
         applyLauncher();
         updateInjection();
@@ -7341,12 +8122,13 @@ function buildSettings() {
     $('#ism_test').on('click', () => {
         const c = mainContact();
         if (!c) return window.toastr?.info?.('캐릭터 채팅을 먼저 열어주세요.', 'iMessage');
+        if (devicePushEnabled()) { void testDevicePush(); return; }
         showBanner(c.id, { sender: c.id, text: '테스트 알림이에요 👋' });
     });
     $('#ism_clear').on('click', async () => {
         if (!confirm('현재 채팅의 문자 내역(그룹 포함)을 전부 지울까요?')) return;
         const st = store();
-        if (st) { st.threads = {}; st.groups = []; st.processed = []; }
+        if (st) { if(!mainLinkEnabled())await cancelBackgroundMailbox(st); st.threads = {}; st.groups = []; st.processed = []; }
         await persist();
         rerender();
     });
@@ -7591,13 +8373,9 @@ function readImage(file, S = 256, square = true) {
 }
 
 function updateTimePreview() {
-    const s = settings();
-    $('#ism_manualTime').toggle(s.timeMode === 'manual');
-    const d = storyNow();
-    const detected = s.timeMode === 'auto' ? detectStoryTime() : null;
-    $('#ism_timePreview').text(
-        `현재 기준 시간: ${fmtForPrompt(d)}` + (s.timeMode === 'auto' && !detected ? ' (채팅에서 못 찾음 → 마지막 문자/실제 시간 사용)' : ''),
-    );
+    $('#ism_timePreview').text(mainLinkEnabled()
+        ? '메인 채팅 날짜 및 시간 반영'
+        : '현재 기기 날짜 및 시간 반영');
 }
 
 /* ------------------------------------------------------- wand menu item */
@@ -7674,6 +8452,7 @@ jQuery(async () => {
     settings();
     buildSettings();
     buildUI();
+    initDevicePush();
     addInputButton();
     checkPicPlugin().then(resumePics);
     setTimeout(() => {
@@ -7691,6 +8470,7 @@ jQuery(async () => {
     }
 
     ev.on(T.CHAT_CHANGED, () => {
+        resetPhoneWork();
         setTimeout(() => checkPfps(), 5000);
         closePhone();
         resumeThread = null;
@@ -7700,7 +8480,7 @@ jQuery(async () => {
         summaryPending.clear();
         closeReplyFocus({restore:false});
         replyDrafts.clear();inlineDrafts.clear();
-        setTimeout(() => { const st = store(); const n = (ctx().chat || []).length; if (st) st.detectFrom = Math.max(0, n - 2); }, 30);
+        setTimeout(() => { if(!mainLinkEnabled())return; const st = store(); const n = (ctx().chat || []).length; if (st) st.detectFrom = Math.max(0, n - 2); }, 30);
         setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); $('#ism_sumbox').empty(); }, 50);
         setTimeout(() => scanNpcs(), 3000); // 처음 여는 채팅이면 바로 인물 수집
         setTimeout(resumePics, 500);
@@ -7745,7 +8525,15 @@ jQuery(async () => {
         const form = document.querySelector('#send_form') || document.querySelector('#form_sheld');
         if (form && window.ResizeObserver) new ResizeObserver(() => applyLauncher()).observe(form);
     } catch { /* ignore */ }
-    setInterval(() => { if (!phoneOpen && !drag) applyLauncher(); }, 1000);
+    let lastDeviceClockMinute='';
+    setInterval(() => {
+        if (!phoneOpen && !drag) applyLauncher();
+        if(mainLinkEnabled()){lastDeviceClockMinute='';return;}
+        const d=new Date(), stamp=toStamp(d);
+        if(stamp===lastDeviceClockMinute)return;
+        lastDeviceClockMinute=stamp;
+        if(phoneOpen)$root?.find('.ism-clock').text(`${d.getHours()%12||12}:${pad(d.getMinutes())}`);
+    },1000);
     window.visualViewport?.addEventListener('resize', updateViewport);
     window.visualViewport?.addEventListener('scroll', updateViewport);
     let scrollRaf = 0;

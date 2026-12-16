@@ -83,5 +83,29 @@
 
 사진 한 장에 수십 초 걸릴 수 있어요.
 
+## 기기 푸시 알림 (선택 설치, 서버 플러그인 1.1.0)
+
+메인채팅 서사 반영 ON/OFF의 메시지함은 별도로 관리됩니다. OFF에서는 실제 기기 시간으로 문자를 주고받으며 관계성 유지와 로어북 반영을 선택할 수 있습니다.
+
+푸시 플러그인을 설치하면 iMessage에서 수신한 실제 문자만 기기에 알립니다. 플러그인이 없으면 푸시 설정은 비활성화되며 기존 배너를 사용합니다. 푸시를 켜면 기존 배너 대신 시스템 알림을 사용합니다.
+
+실리태번 서버의 폴더에서 터미널로 설치하거나 업데이트합니다.
+
+```sh
+mkdir -p plugins/imessage-push && (
+  cd plugins/imessage-push &&
+  for file in index.js package.json sw.js background.mjs st-backend.mjs; do
+    curl -fsSLO "https://raw.githubusercontent.com/chatcity-world/iMessage/main/server-plugin/imessage-push/$file" || exit 1
+  done &&
+  npm install --omit=dev
+)
+```
+
+`config.yaml`의 `enableServerPlugins: true`를 확인하고 실리태번 서버를 재시작한 뒤 iMessage 확장을 업데이트합니다. iPhone은 HTTPS 접속 주소를 Safari에서 홈 화면에 추가한 뒤 확장 탭에서 기기 푸시 알림을 활성화하고 권한을 허용합니다.
+
+서사 반영 OFF 및 기기 푸시 ON인 경우 서버에 전달된 텍스트 답장 예약은 웹 앱을 닫아도 실행됩니다. 실리태번 서버는 켜져 있어야 합니다. 선톡·사진 생성 등의 백그라운드 실행과 모든 연결 유형을 지원하는 것은 아닙니다. 실제 기기에서 알림 테스트를 진행하세요.
+
+[전체 설정 및 제한 사항](server-plugin/imessage-push/README.md)
+
 ## 설치
 SillyTavern → Extensions → **Install extension** → 이 저장소 URL 입력
