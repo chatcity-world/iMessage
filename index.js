@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.160';
+const ISM_VERSION = '3.34.161';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -115,6 +115,7 @@ function mainLinkEnabled() { return !!settings().injectToMain; }
 function phoneLorebookEnabled() { const s=settings(); return !!(s.injectToMain || s.detachedLorebook); }
 function linkedMainChat() { return mainLinkEnabled() ? (ctx().chat || []) : []; }
 function mainLinkJobValid(job) {
+    if(job.offline&&(!settings().enabled||!(job.offline.reply?settings().autoReply:settings().autoFirst)||mainLinkEnabled()||document.visibilityState!=='visible'||(!job.offlineStarted&&((threadMessages(job.tid).at(-1)?.id||null)!==job.offline.lastId))))return false;
     return (job.phoneStore===undefined || (job.phoneStore===store() && job.phoneEpoch===mainLinkEpoch))
         && (job.mainLinkEpoch == null || (mainLinkEnabled() && job.mainLinkEpoch === mainLinkEpoch))
         && (job.phoneClearEpoch===undefined || job.phoneClearEpoch===threadClearEpoch(store(),job.tid));
@@ -133,7 +134,7 @@ function hash(str) {
     return String(h);
 }
 
-function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function uid(at=Date.now()) { return Math.floor(at).toString(36) + Math.random().toString(36).slice(2, 7); }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 function pad(n) { return String(n).padStart(2, '0'); }
 function reEsc(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
@@ -579,7 +580,7 @@ function pushPhoneMessage(th,m,tid,batchActivity=null) {
     const sameBatch=batchActivity&&m.sender!=='user'&&idleActivityMatches(st,m.sender,batchActivity);
     th.messages.push(m);
     if(tid&&st?.threads?.[tid]===th){
-        recordIdleMessage(st,tid,m);
+        recordIdleMessage(st,tid,m,m.offlineAt||Date.now());
         // Several destinations chosen in one decision can be sent in succession.
         // A real user message or unrelated job still invalidates the old snapshot.
         if(sameBatch){
@@ -1444,7 +1445,7 @@ function crossEventPriority(m) {
     if(m.replyTo||/\?|@/.test(text))return 3;
     return 0;
 }
-function crossContext(tid) {
+function crossContext(tid, before=null) {
     const st = store();
     const viewers = threadPeople(tid);
     if (!st || !viewers.length) return [];
@@ -1462,12 +1463,13 @@ function crossContext(tid) {
         const msgs = th.messages || [];
         for (let i=msgs.length-1;i>=0 && eligible.length<40;i--) {
             const m=msgs[i],audience=known(m);
+            if(before!==null&&(phoneMessageCreated(m)||fromStamp(m.time)?.getTime()||0)>before)continue;
             if(audience.length)eligible.push({m,known:audience});
         }
         eligible.reverse();
         const summaryKnown = tracked ? viewers.filter(id => (th.summaryAudience || current).includes(id)) : shared;
-        const summary = scopedSummary(oid,viewers);
-        const events = tc.type === 'group' ? membershipNotices(oid,viewers) : [];
+        const summary = before===null?scopedSummary(oid,viewers):'';
+        const events = before===null&&tc.type === 'group' ? membershipNotices(oid,viewers) : [];
         if (!eligible.length && !summary && !events.length) continue;
         const label = tc.type === 'group' ? 'group chat "' + tc.name + '"' : 'private chat between ' + userName() + ' and ' + tc.name;
         const scope = tracked ? 'Observe each Known only label; unmarked lines are known to all current writers.'
@@ -1541,8 +1543,9 @@ function crossContext(tid) {
 
 
 /** 프롬프트용 시간 안내: 이 방 마지막 문자 시각 + 이야기 추정 시각 */
-function timeContext(tid, now) {
+function timeContext(tid, now, historical=false) {
     const last = lastMessageTime();
+    if(historical)return 'Historical device time: '+fmtForPrompt(now)+'. The user was away. Write as at this exact time, not the actual return time. Disregard any evidence dated later; no knowledge of later events.';
     if(!mainLinkEnabled()){
         const changed=(store()?.clockRevision||0)>0;
         let tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch{}
@@ -1580,7 +1583,7 @@ function plannedGroupResponders(job){
     const r=job?.retryCheck?.detached?job.retryCheck.reservation:null;
     // Re-assess participation inside the existing generation call at a genuinely
     // later window or after new user messages. Immediate decisions remain consistent.
-    if(r?.reassessResponders||(Number.isFinite(r?.participationUntil)&&Date.now()>=r.participationUntil)||(r?.id&&job?.tid&&threadMessages(job.tid).at(-1)?.id!==r.id))return null;
+    if(r?.reassessResponders||(Number.isFinite(r?.participationUntil)&&(job?.offline?.at??Date.now())>=r.participationUntil)||(r?.id&&job?.tid&&threadMessages(job.tid).at(-1)?.id!==r.id))return null;
     return Array.isArray(r?.responders)?new Set(r.responders):null;
 }
 function plannedGroupReasons(job,roster,reasons){
@@ -1804,7 +1807,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
         ].join('\n');
     }
     const s = settings();
-    const now = storyNow();
+    const now = job?.offline ? new Date(job.offline.at) : storyNow();
     const tc = contactById(tid);
     const user = userName();
     const viewers = threadPeople(tid);
@@ -1816,7 +1819,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
     const recent=msgs.slice(-40);
     const recentHistory = scopedLines(tid,recent,viewers,{compact:true}).join('\n');
     const history = (sum ? `(Summary of earlier messages: ${sum})\n` : '') + (tracked ? (oldPics.length ? oldPics.join('\n') + '\n' : '') : earlierPhotos(tid, 40,true)) + (recentHistory || '(no messages yet)');
-    const cross = crossContext(tid);
+    const cross = crossContext(tid,job?.offline?.at);
     sections.push(['현재 대화방',history],...cross.map(s=>['다른 대화방',s]));
     const lines = [];
     const inheritedContexts=viewers.map(inheritedCharacterContext).filter(Boolean);
@@ -1831,13 +1834,13 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
         ]),
         ...(!mainLinkEnabled()?['- '+detachedMessengerRule()]:[]),
         tc?.type==='group' ? '- Only messages visible to the user as a member of this group; members may address each other.' : `- It's ${user}'s phone: only this private conversation, never messages between other people.`,
-        phoneTimeRule(),
+        job?.offline?'- Use [TIME: '+fmtClock(new Date(job.offline.at))+'] for this historical exchange. Text messages only; no photos, reactions or changes to the group.':phoneTimeRule(),
         '- History headings identify recipients; time-only stamps inherit that block’s preceding date. Respect exact IDs and Known only labels.',
         ...langRules(tc?.type === 'group'),
-        ...(msgs.some(m=>m.sender==='user') ? [reactRule(tid, tc?.type === 'group')] : []),
+        ...(!job?.offline&&msgs.some(m=>m.sender==='user') ? [reactRule(tid, tc?.type === 'group')] : []),
         ...(msgs.length ? [replyRule(tid)] : []),
-        wallpaperRule(tid),
-        ...(picReady() ? [
+        ...(job?.offline?[]:[wallpaperRule(tid)]),
+        ...(!job?.offline&&picReady() ? [
             `- Photos: requested and feasible → actual directive, not promise; unsolicited rare. Early separate line in <sms>: ${tc?.type === 'group' ? '<Name>: ' : ''}[PIC: WHO | English description]. WHO = visible names or "none". Scene, light, angle, clothes, natural pose/action/expression; no invented specifics. ${picAppearanceRule(tid)}`,
         ] : []),
         s.extraInstruction ? `- ${s.extraInstruction}` : '',
@@ -1858,7 +1861,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
                 : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`),
             ...(relOf(tid) ? [`Between the members right now: ${relOf(tid)}`] : []),
             ...HUMAN_RULES,
-            timeContext(tid, now),
+            timeContext(tid, now,!!job?.offline),
             stateContext,
             ...(groupRoutines?[groupRoutines]:[]),
             pfpRule(),
@@ -1900,7 +1903,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
         if (relOf(tc?.id)) lines.push(`${name}'s relationship with ${user} right now: ${relOf(tc.id)}`);
         lines.push(...HUMAN_RULES);
         lines.push(
-            timeContext(tid, now),
+            timeContext(tid, now,!!job?.offline),
             stateContext,
             pfpRule(),
             ...cross,
@@ -2985,11 +2988,11 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null, fromMainLink = false, idleStarters = null, idleActivity = null, idleBatch = false } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null, fromMainLink = false, idleStarters = null, idleActivity = null, idleBatch = false, offline = null } = {}) {
     const linked = !retryCheck?.detached && (fromMainLink || storyTransferActive || currentOrigin != null || Number.isInteger(fromUserIdx));
     if (linked && !mainLinkEnabled()) return;
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, idleStarters, idleActivity, idleBatch, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, phoneClearEpoch:threadClearEpoch(store(),tid), origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, idleStarters, idleActivity, idleBatch, offline, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, phoneClearEpoch:threadClearEpoch(store(),tid), origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     pumpPhoneQueue();
 }
@@ -3602,6 +3605,7 @@ async function uploadPreparedPhoto(photo) {
 }
 
 async function sendUserPhoto(tid, file) {
+    if(offlineRoomLoading(tid))return;
     const replyTo = replyDrafts.get(tid);
     const st0 = store();
     currentOrigin = null;
@@ -3612,7 +3616,7 @@ async function sendUserPhoto(tid, file) {
     await sendPreparedUserPhoto(tid,p,st0,th,replyTo);
 }
 async function sendPreparedUserPhoto(tid,p,st0,th,replyTo,onCommitted=null) {
-    if (!p?.src||store()!==st0||st0?.threads?.[tid]!==th) return false;
+    if (!p?.src||store()!==st0||st0?.threads?.[tid]!==th||offlineRoomLoading(tid)) return false;
     currentOrigin=null;
     th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
     const msg = { id: uid(), sender: 'user', text: '', img: p.src, iw: p.w, ih: p.h, time: nextStamp(tid, 'user'), read: false };
@@ -3986,7 +3990,7 @@ async function runPhoneJob(job) {
                 dlog('skip job (AI replied after my message)', threadName(job.tid));
                 continue;
             }
-            setTyping(job.tid, true);
+            if(!job.offline)setTyping(job.tid, true);
             // (문자 생성은 이제 메인 프롬프트를 안 써서 메인 채팅용 문자 내용을 비우지 않음 — 비우면 그 사이 메인 답이 문자 내용을 못 봄)
             let items = [];
             const reactionWriters=new Set();
@@ -4020,7 +4024,7 @@ async function runPhoneJob(job) {
                 if(groupJob&&replyMessageId&&!job.pfpSenders)groupResult={roster:replyRoster(job.tid),responders:new Set()};
                 const promptSections=[];
                 let prompt = buildQuietPrompt(job.tid, job.task,promptSections,job);
-                let stateSnapshot=!job.fixedLines&&job_allowsNoReply(job)?availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid):null;
+                let stateSnapshot=!job.offline&&!job.fixedLines&&job_allowsNoReply(job)?availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid):null;
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
                 try {
@@ -4063,7 +4067,8 @@ async function runPhoneJob(job) {
                 if(groupResult)groupResult.reasons=groupDecisionReasons(groupResult.roster,plannedGroupReasons(job,groupResult.roster,decision.memberReasons),decision.states,stateSnapshot?.people||groupResult.roster);
                 raw=decision.text;
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
-                if (!job.fixedLines) {
+                if(job.offline)raw=raw.replace(/^.*\[REACT:[^\]\n]*\].*$/gim,'');
+                if (!job.fixedLines&&!job.offline) {
                     const tcx = contactById(job.tid);
                     const run = myRecentRun(job.tid);
                     const lastAny = [...threadMessages(job.tid)].reverse().find(x => x.sender === 'user');
@@ -4108,11 +4113,12 @@ async function runPhoneJob(job) {
                     items = cleanReply(raw.replace(/\[(NO_REPLY|SEEN|NOT_FOR_USER)\]/gi, ''), job.tid, { allowUser: !!job.allowUserLines, strictGroup: !!job.pfpSenders||!!permitted||!!idleAllowed });
                     if(permitted)items=items.filter(it=>it.sender==='user'||permitted.has(it.sender));
                 }
+                if(job.offline)items=items.filter(it=>it.sender!=='user'&&!it.groupAction&&!it.wallpaperAction&&!it.leave&&!/§P\d+§/.test(it.text));
                 if(job.pfpSenders)items=items.filter(it=>job.pfpSenders.includes(it.sender)&&!it.groupAction&&!it.wallpaperAction&&!it.leave);
                 if(!validIdleOpening(items,idleAllowed))items=[];
                 const th0 = thread(job.tid);
                 const others = items.filter(x => x.sender !== 'user');
-                if(!notMine&&(others.length||nr||job.reacted)){
+                if(!job.offline&&!notMine&&(others.length||nr||job.reacted)){
                     // State assessment is independent of the preselected writers. Only profile-specific events narrow the assessment roster.
                     const allowed=job.pfpSenders?new Set(job.pfpSenders):null;
                     const states=allowed?new Map([...(decision.states||[])].filter(([n])=>allowed.has(stateSnapshot?.people?.[n-1]?.id))):decision.states;
@@ -4132,7 +4138,7 @@ async function runPhoneJob(job) {
                     if(!job.pfpSenders&&!job.idleStarters&&mainLinkEnabled())th0.pending=true;
                     const lastUser = [...th0.messages].reverse().find(m => m.sender === 'user');
                     if(!job.idleStarters){
-                        if (nr[1].toUpperCase() === 'SEEN' && lastUser) { th0.seenAt = nextStamp(job.tid, '__seen'); th0.seenId = lastUser.id; }
+                        if (nr[1].toUpperCase() === 'SEEN' && lastUser) { th0.seenAt = job.offline?toStamp(new Date(job.offline.at)):nextStamp(job.tid, '__seen'); th0.seenId = lastUser.id; }
                         else if(th0.seenId!==lastUser?.id){ delete th0.seenAt; delete th0.seenId; }
                     }
                     await persist();
@@ -4204,8 +4210,8 @@ async function runPhoneJob(job) {
                     continue;
                 }
                 if (baseMs === null) {
-                    baseMs = fromStamp(nextStamp(job.tid, items[i].sender, job.timeHint, job.contextualTime)).getTime();
-                    accSec = Math.floor(Math.random() * 20);
+                    baseMs = job.offline?job.offline.at:fromStamp(nextStamp(job.tid, items[i].sender, job.timeHint, job.contextualTime)).getTime();
+                    accSec = job.offline?0:Math.floor(Math.random() * 20);
                 } else {
                     const len = items[i].text.length;
                     accSec += items[i].sender === burstSender
@@ -4213,9 +4219,10 @@ async function runPhoneJob(job) {
                         : 10 + len * 0.3 + Math.random() * 35;
                 }
                 burstSender = items[i].sender;
-                let burstTime = toStamp(new Date(baseMs + accSec * 1000));
+                const offlineAt=job.offline?Math.min(job.offline.end,baseMs+accSec*1000):null;
+                let burstTime = toStamp(new Date(offlineAt??(baseMs + accSec * 1000)));
                 // 실제 표시 간격: 첫 답장 3~4.5초, 짧은 문자 2~3초, 일반 2.5~4초, 긴 문자 4~6초. 단톡 발신자 변경 시 1~1.5초 추가.
-                if (!isUser) {
+                if (!isUser&&!job.offline) {
                     setTyping(job.tid, true);
                     const len = Array.from(items[i].text.replace(/§P\d+§/g, '').trim()).length;
                     const firstReply = i === 0 || items.slice(0, i).every(it => it.sender === 'user');
@@ -4231,7 +4238,7 @@ async function runPhoneJob(job) {
                 }
                 if(!mainLinkJobValid(job)||!pfpJobValid(job)){setTyping(job.tid,false);break;}
                 if(job.idleStarters&&!idleOpened&&!idleJobStarters(job).includes(items[i].sender)){setTyping(job.tid,false);break;}
-                if(!mainLinkEnabled()&&effectiveTimeMode()==='real')burstTime=toStamp(new Date());
+                if(!job.offline&&!mainLinkEnabled()&&effectiveTimeMode()==='real')burstTime=toStamp(new Date());
                 if (groupJob && !isUser && !threadPeople(job.tid).includes(items[i].sender)) continue;
                 // 캐릭터가 보낸 사진
                 const pk = items[i].text.match(/§P(\d+)§/);
@@ -4256,7 +4263,8 @@ async function runPhoneJob(job) {
                 const recent = th.messages.slice(-25);
                 const nt = normText(items[i].text);
                 if (recent.some(m => m.sender === items[i].sender && (m.replyTo || null) === (items[i].replyTo || null) && ((items[i].src && m.src === items[i].src) || (nt && (normText(m.text) === nt || normText(m.tr) === nt))))) continue;
-                const msg = { id: uid(), sender: items[i].sender, text: items[i].text, time: burstTime, read: isUser ? false : isThreadVisible(job.tid) };
+                const msg = { id: uid(offlineAt??Date.now()), sender: items[i].sender, text: items[i].text, time: burstTime, read: isUser ? false : isThreadVisible(job.tid), ...(job.offline?{offlineAt}: {}) };
+                if(job.offline)job.offlineStarted=true;
                 if (items[i].src) msg.src = items[i].src;
                 if (job.origin !== null && job.origin !== undefined) msg.origin = job.origin;
                 if (job.originKey) msg.originKey = job.originKey;
@@ -4266,23 +4274,22 @@ async function runPhoneJob(job) {
                 pushPhoneMessage(th,msg,job.tid,job.idleBatch?job.idleActivity:null);idleOpened=true;
                 if(!isUser){
                     groupResult?.responders.add(msg.sender);
-                    if(!job.fixedLines)rememberAvailability(availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid),null,[msg.sender]);
+                    if(!job.offline&&!job.fixedLines)rememberAvailability(availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid),null,[msg.sender]);
                 }
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
-                setTyping(job.tid, false);
-                rerender();
-                if (!isUser) notifyIncoming(job, msg);
+                if(!job.offline){setTyping(job.tid, false);rerender();if (!isUser) notifyIncoming(job, msg);}
             }
             if(groupResult&&mainLinkJobValid(job)&&store()?.threads?.[job.tid]===th){
                 logReplyReason(job.tid,'silent','',null,replyMessageId,groupResult);
             }
             await persist();
             if(!mainLinkJobValid(job))continue;
+            if(job.offline)rerender();
             renderBadge();
             summaryPending.add(job.tid);
             fillMissingTr(job.tid); // 모델이 " ||| 번역"을 빼먹은 말풍선은 따로 번역
             // 단톡 등에서 방금 문자한 사람 = 지금 폰 보는 중 → 그 사람과의 개인 대화에 내 문자가 답 없이 남아 있으면 답장하게
-            if (mainLinkJobValid(job)&&contactById(job.tid)?.type === 'group') {
+            if (!job.offline&&mainLinkJobValid(job)&&contactById(job.tid)?.type === 'group') {
                 const active = [...new Set(items.filter(x => x.sender !== 'user' && !x.leave && !x.groupAction && !x.wallpaperAction && threadPeople(job.tid).includes(x.sender)).map(x => x.sender))];
                 for (const who of active) nudgeUnansweredDm(who, job.tid);
             }
@@ -4459,6 +4466,7 @@ function scheduleReply(tid) {
 }
 
 async function sendUserText(tid, text, replyTo = null) {
+    if(offlineRoomLoading(tid))return;
     currentOrigin = null;
     text = String(text || '').trim();
     const th = thread(tid);
@@ -4855,6 +4863,7 @@ function hasDueDetachedReply(st=store(),now=Date.now()){
 function processDetachedReplies(){
     clearTimeout(detachedReplyWake);detachedReplyWake=null;
     if(mainLinkEnabled()||!settings().enabled||!settings().autoReply||!available()||apiPaused()||document.visibilityState!=='visible')return false;
+    detachedForeground(store());
     // A free slot can serve another room even while an existing first text or
     // reply is being generated/delivered. Keep per-room translation ordering.
     if(mainBusy()||!phoneWorkAvailable()||summarizing||(!settings().connectionProfile&&trFilling)||npcScanning)return detachedReplyPreparing||hasDueDetachedReply();
@@ -4876,7 +4885,9 @@ function processDetachedReplies(){
             if(r.state==='plan'){
                 await persist();
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
-                const plannedAt=Date.now(),roster=replyRoster(tid);
+                const gap=st.offlineGap, last=th.messages.at(-1);
+                const historical=gap&&r.sinceAt<=gap.from&&(phoneMessageCreated(last)||0)<=gap.from;
+                const plannedAt=historical?Math.max(r.sinceAt,gap.from):Date.now(),roster=replyRoster(tid);
                 const stateSnapshot=availabilitySnapshot(availabilityRoster(tid),plannedAt,tid);
                 let plan=null,planFailure='';
                 try{
@@ -4886,12 +4897,12 @@ function processDetachedReplies(){
                 }
                 catch(e){noteApiError(e);planFailure='답장 시각을 판단하는 요청에 실패했어요.';dlog('detached reply planning error',String(e?.message||e));}
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
-                if(plan)rememberAvailability(stateSnapshot,plan.states);
+                if(plan&&!historical)rememberAvailability(stateSnapshot,plan.states);
                 const memberReasons=plan?groupDecisionReasons(roster,plan.memberReasons,plan.states,stateSnapshot.people):null;
                 if(!plan||plan.silent){
                     logReplyReason(tid,!plan?'failed':plan.seen?'seen':'silent',plan?.reason||(!plan?(planFailure||'모델이 유효한 답장 판단을 반환하지 않았어요.'):''),null,th.messages.at(-1)?.id,plan?{roster,reasons:memberReasons}:null);
                     if(plan?.seen&&contactById(tid)?.type!=='group'){
-                        th.seenAt=nextStamp(tid,'__seen');th.seenId=th.messages.at(-1).id;
+                        th.seenAt=historical?toStamp(new Date(plannedAt)):nextStamp(tid,'__seen');th.seenId=th.messages.at(-1).id;
                     }
                     clearPendingReply(th);
                     if(!plan)window.toastr?.warning?.('답장 시각을 정하지 못했어요. 새 문자를 보내면 다시 판단합니다.','iMessage');
@@ -4929,15 +4940,19 @@ function processDetachedReplies(){
                 if(th.detachedReply===r){r.state='waiting';}
                 return;
             }
-            const elapsed=Math.max(0,Math.floor((Date.now()-r.sinceAt)/60000));
+            const gap=st.offlineGap,last=th.messages.at(-1),lastAt=phoneMessageCreated(last)||0;
+            const at=gap&&r.dueAt<=gap.to&&lastAt<=gap.from?Math.max(gap.from,r.dueAt,lastAt):null;
+            const offline=at!==null&&at<=gap.to?{at,end:gap.to,lastId:last?.id||null,reply:true}:null;
+            const elapsed=Math.max(0,Math.floor(((offline?.at??Date.now())-r.sinceAt)/60000));
             currentOrigin=null;currentOriginKey=null;
             generateTexts(tid,
-                `Reply to the user's unanswered messages in this chat, including any additional messages received while waiting. This reply window was scheduled earlier; ${elapsed} actual minutes have passed since the first message. Write the natural replies now, using the latest conversation and current device time. Only if nobody would reply in the current circumstances, output [NO_REPLY] or [SEEN]; do not invent completed events.`,
-                {allowNoReply:true,retryCheck:{store:st,thread:th,reservation:r,detached:true}});
+                `Reply to the user's unanswered messages in this chat, including any additional messages received while waiting. This reply window was scheduled earlier; ${elapsed} actual minutes have passed since the first message. Write the natural replies ${offline?'at the historical device time '+toStamp(new Date(at))+' during the user’s absence, not at their return time. Treat later events as unknown. Text only, no reaction, photo or group changes.':'now, using the latest conversation and current device time.'} Only if nobody would reply in the circumstances at that time, output [NO_REPLY] or [SEEN]; do not invent completed events.`,
+                {allowNoReply:true,offline,retryCheck:{store:st,thread:th,reservation:r,detached:true}});
         }catch(e){dlog('detached reply scheduling error',String(e?.message||e));}
         finally{
             if(preparingReplyRooms.get(tid)===r)preparingReplyRooms.delete(tid);
             detachedReplyPreparing=preparingReplyRooms.size>0;
+            if(st.offlineGap)rerender();
             pumpPhoneQueue();
             // No additional API call until a new plan or the actual reserved due time.
             if(store()===st&&mainLinkEpoch===epoch&&!mainLinkEnabled())processDetachedReplies();
@@ -5084,6 +5099,7 @@ function recordIdleMessage(st,tid,m,at=Date.now()){
     for(const id of new Set(idleMessagePeople(tid,m))){
         const p=contactById(id);
         if(p?.type!=='char'&&p?.type!=='npc')continue;
+        if(m.offlineAt&&records[id]?.activityAt>at)continue;
         records[id]={activityAt:at,activityId:m.id,lastCheckAt:0,checkCount:0};
     }
 }
@@ -5169,11 +5185,124 @@ function noteMainActivity() {
     st.lastMainAt = Date.now();
     void persist();
 }
+// Independent mailbox catch-up: checkpoint the last foreground time, never
+// generate while hidden. One persisted window covers a return, not one call
+// per missed timer tick.
+let foregroundMailbox=null;
+const OFFLINE_MIN_MS=2*60*1000;
+function detachedForeground(st,now=Date.now()){
+    if(mainLinkEnabled()||!st||!settings().enabled||document.visibilityState!=='visible')return;
+    const fresh=foregroundMailbox!==st;
+    const last=Number(st.lastForegroundAt)||0;
+    if(fresh){
+        foregroundMailbox=st;
+        if(last>0&&now-last>=OFFLINE_MIN_MS){
+            const from=Math.min(last,st.offlineGap?.from||last);
+            st.offlineGap={from,to:now};
+        }
+    }
+    if(fresh||now-last>=60000){
+        st.lastForegroundAt=now;
+        void persist();
+        if(fresh&&st.offlineGap&&phoneOpen)rerender();
+    }
+}
+function detachedBackground(){
+    const st=foregroundMailbox;
+    foregroundMailbox=null;
+    if(!st||mainLinkEnabled()||!available()||store()!==st)return;
+    st.lastForegroundAt=Date.now();
+    void persist();
+}
+function parseOfflinePicks(raw,rooms,gap){
+    const body=String(raw||'').replace(/<(think|thinking|reasoning)[^>]*>[\s\S]*?<\/\1>/gi,'').match(/<picks>([\s\S]*?)<\/picks>/i)?.[1]?.trim();
+    if(!body)return null;
+    if(/^NONE$/i.test(body))return [];
+    const routes=[],seen=new Set();
+    for(const line of body.split(/\n|;/).map(x=>x.trim()).filter(Boolean)){
+        const hit=line.match(/^R(\d+)\s+(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})$/i);
+        if(!hit)return null;
+        const room=rooms[Number(hit[1])-1],stamp=hit[2]+'T'+hit[3],date=fromStamp(stamp);
+        if(!room||seen.has(room.c.id)||!date||toStamp(date)!==stamp)return null;
+        // Minutes are rounded for the model; clamp the starting minute and
+        // never write outside the real absence or before the room's last text.
+        const at=Math.max(room.earliest,date.getTime());
+        if(date.getTime()<Math.floor(room.earliest/60000)*60000||at>gap.to)return null;
+        seen.add(room.c.id);routes.push({...room,at});
+    }
+    return routes.sort((a,b)=>a.at-b.at);
+}
+async function maybeOfflineCatchup(st){
+    const gap=st?.offlineGap;
+    if(!gap||mainLinkEnabled()||document.visibilityState!=='visible')return;
+    if(autoBusy||ourGenerating||queue.length||detachedReplyPreparing||mainBusy()||summarizing||pendingTranslations||npcScanning||apiPaused())return;
+    if(hasDueDetachedReply(st)){processDetachedReplies();return;}
+    const epoch=mainLinkEpoch;
+    const valid=()=>store()===st&&epoch===mainLinkEpoch&&!mainLinkEnabled()&&settings().enabled&&document.visibilityState==='visible'&&st.offlineGap===gap;
+    if(!valid())return;
+    ensureIdleClock(st);
+    const people=idleDuePeople(st,idleCandidateRooms(st),gap.to);
+    const ids=new Set(people.map(p=>p.id));
+    const rooms=idleCandidateRooms(st).filter(c=>!roomHasWork(c.id)).map(c=>{
+        const last=threadMessages(c.id).at(-1);
+        const lastAt=phoneMessageCreated(last)||fromStamp(last?.time)?.getTime()||0;
+        const starters=threadPeople(c.id).filter(id=>ids.has(id)&&st.idlePeople?.[id]?.activityAt<=gap.to);
+        const earliest=Math.max(gap.from,lastAt,Math.min(Infinity,...starters.map(id=>idlePersonDueAt(st.idlePeople[id]))));
+        return {c,starters,earliest,lastId:last?.id||null};
+    }).filter(r=>r.starters.length&&r.earliest<=gap.to);
+    if(!settings().autoFirst||!rooms.length){delete st.offlineGap;await persist();rerender();return;}
+    const priorActivity=Object.fromEntries(people.map(p=>{const r=st.idlePeople[p.id];return [p.id,{activityAt:r.activityAt,activityId:r.activityId}];}));
+    autoBusy=true;
+    try{
+        const list=rooms.map((r,i)=>{
+            const hints=candidateRelationshipHints(r.c,new Set());
+            const recent=scopedLines(r.c.id,threadMessages(r.c.id).slice(-4),threadPeople(r.c.id),{compact:true}).map(x=>fitEstimatedTokens(x,50)).join('\n');
+            return 'R'+(i+1)+' '+(r.c.type==='group'?'GROUP':'PRIVATE')+' '+r.c.name+
+                '; eligible starters: '+r.starters.map(threadName).join(', ')+'; earliest '+toStamp(new Date(r.earliest))+
+                (hints?'; '+hints:'')+(recent?'\n'+recent:'');
+        }).join('\n');
+        const prompt=[
+            'Independent phone chats. The user did not access the app from '+toStamp(new Date(gap.from))+' to '+toStamp(new Date(gap.to))+' (device local time).',
+            'Select spontaneous text exchanges that would naturally have occurred DURING this past interval, not now. Respect individual local time, routines, sleep, work, personality and relationships. Ordinary silence is valid, even after hours away. Do not invent completed events or assume everyone wants to text.',
+            'Private rooms require a natural reason to contact the user and physical separation. Groups may have exchanges among members even without the user. Do not invent user responses or unestablished facts; ignore other rooms’ messages unless the writers know them.',
+            'Each selected room gets one natural exchange at a plausible timestamp within its listed earliest minute and the return minute. Do not force a message in every room. Select only listed eligible starters.',
+            detachedMessengerRule(),routineHintsForCandidates(rooms.map(r=>r.c)),list,
+            'Return only <picks>NONE</picks> if nobody would text; otherwise <picks> with one line per selected room: R1 YYYY-MM-DD HH:mm (actual local device date and time), then </picks>. Do not write messages yet.'
+        ].filter(Boolean).join('\n');
+        const raw=await callRaw(prompt,{type:'부재 중 선톡 판단'});
+        if(!valid()||!settings().autoFirst)return;
+        const picks=parseOfflinePicks(raw,rooms,gap);
+        // Consume the window once. Failed/malformed planning falls back to
+        // normal live checks rather than repeatedly replaying the same gap.
+        delete st.offlineGap;
+        if(picks!==null){
+            const checkedAt=gap.to;
+            const activity=recordIdleCheck(st,people.filter(p=>idleActivityMatches(st,p.id,priorActivity)),checkedAt);
+            st.autoAt=Math.max(st.autoAt||0,checkedAt);
+            for(const r of picks){
+                if(!contactById(r.c.id)||roomHasWork(r.c.id)||st.threads?.[r.c.id]?.pending||(threadMessages(r.c.id).at(-1)?.id||null)!==r.lastId)continue;
+                const starters=r.starters.filter(id=>idleActivityMatches(st,id,activity)&&threadPeople(r.c.id).includes(id));
+                if(!starters.length)continue;
+                generateTexts(r.c.id,initiateTask(r.c.id)+' This was a past exchange at '+toStamp(new Date(r.at))+' during the user’s absence. Write only what would have been sent AT THAT TIME. Only '+starters.map(threadName).join(', ')+' may start; available group members may join. No user replies, no pictures, reactions or group changes, no later knowledge. Ordinary silence is valid: [NO_REPLY].',
+                    {notify:false,allowNoReply:true,idleStarters:starters,idleActivity:activity,idleBatch:true,offline:{at:r.at,end:gap.to,lastId:r.lastId}});
+            }
+        }
+        logDecision(picks?.length?'부재 중 선톡 선택':picks?'부재 중 선톡 없음':'부재 중 선톡 판단 실패',picks?.map(r=>r.c.name).join(', ')||'','');
+        rerender();await persist();
+    }catch(e){
+        if(valid()){delete st.offlineGap;await persist();}
+        noteApiError(e);dlog('offline catchup error',String(e?.message||e));
+    }finally{
+        autoBusy=false;pumpPhoneQueue();rerender();
+    }
+}
 function initIdleClock() {
     if (!available()) return;
     const st = store();
+    detachedForeground(st);
     if (ensureIdleClock(st)) void persist();
     if(processDetachedReplies())return;
+    if(!mainLinkEnabled()&&st?.offlineGap){void maybeOfflineCatchup(st);return;}
     if (idleAutoReady(st)) maybeInitiate('return');
 }
 function idleStoryContext() {
@@ -5188,7 +5317,11 @@ function idleStoryContext() {
 
 let pfpTick = 0;
 setInterval(() => {
+    if(!mainLinkEnabled()&&document.visibilityState!=='visible')return;
+    const foreground=available()?store():null;
+    detachedForeground(foreground);
     if(processDetachedReplies())return;
+    if(!mainLinkEnabled()&&foreground?.offlineGap){void maybeOfflineCatchup(foreground);return;}
     if (store()?.pfpPending) {
         if (!settings().autoFirst) {delete store().pfpPending;void persist();} // 선톡 꺼져 있으면 프롬프트에만 반영
         else { maybeInitiate('pfp'); return; }
@@ -5301,6 +5434,7 @@ async function maybeInitiate(reason) {
     const st = store();
     if (!st) return;
     if (document.visibilityState !== 'visible') return;
+    if(!mainLinkEnabled()&&st.offlineGap){void maybeOfflineCatchup(st);return;}
     if(hasDueDetachedReply(st)){processDetachedReplies();return;}
     if(reason==='pfp')return initiatePfp(st);
     const idle = reason === 'idle' || reason === 'return';
@@ -6283,6 +6417,7 @@ function resumeMainLinkBoundary(st,chat,force=false) {
     return true;
 }
 function resetPhoneWork() {
+    foregroundMailbox=null;
     mainLinkEpoch++;
     clearTimeout(detectTimer);clearTimeout(retryTimer);clearTimeout(detachedReplyWake);detachedReplyWake=null;
     for(const tid of Object.keys(replyTimers)){clearTimeout(replyTimers[tid]);delete replyTimers[tid];}
@@ -6553,6 +6688,7 @@ function setView(v) {
 }
 
 function openThread(tid) {
+    if(!mainLinkEnabled()&&available())detachedForeground(store());
     closeCapture();
     closeReplyFocus();
     currentThread = tid;
@@ -6859,7 +6995,7 @@ function bindUI() {
     });
     $root.on('click', '.ism-sheet', function (e) { if (e.target === this) closeSheet(); });
     $root.on('click', '.ism-plus', () => {
-        if (!currentThread) return;
+        if (!currentThread||offlineRoomLoading(currentThread)) return;
         prepareBottomSheet();
         $root.find('.ism-screen').append(`
 <div class="ism-sheet ism-plusmenu">
@@ -7178,7 +7314,7 @@ function bindUI() {
         const id=mentionButton(e)?.dataset.mention;
         if(id)selectMention(id,$mentionPicker.data('mentionSnapshot'));
     });
-    const send = () => { mentionPress=null; $mentionPicker.hide().removeData('mentionSnapshot'); const v=$ta.val(),tid=currentThread; if(!String(v||'').trim()) return; const replyTo=replyDrafts.get(tid); if(!activeReplyFocus(tid))replyDrafts.delete(tid); $ta.val(''); if(tid)delete drafts[tid]; resize(); renderReplyComposer(tid); if(tid)sendUserText(tid,v,replyTo); };
+    const send = () => { if(offlineRoomLoading(currentThread))return;mentionPress=null; $mentionPicker.hide().removeData('mentionSnapshot'); const v=$ta.val(),tid=currentThread; if(!String(v||'').trim()) return; const replyTo=replyDrafts.get(tid); if(!activeReplyFocus(tid))replyDrafts.delete(tid); $ta.val(''); if(tid)delete drafts[tid]; resize(); renderReplyComposer(tid); if(tid)sendUserText(tid,v,replyTo); };
     $ta.on('input', () => {
         const value = String($ta.val() || '');
         if (currentThread && view === 'thread') drafts[currentThread] = value;
@@ -8477,7 +8613,7 @@ async function removeUnsentUpload(photo,meta) {
     }
 }
 async function sendUserPhotoDraft(s) {
-    if(!photoDraftVisible(s)||s.busy||s.sending)return;
+    if(!photoDraftVisible(s)||s.busy||s.sending||offlineRoomLoading(s.tid))return;
     const p=s.versions[s.selected];if(!p)return;
     s.sending=true;s.status='';refreshUserPhotoDraft(s);
     let uploaded=null,committed=false,finalized=false;
@@ -9494,8 +9630,46 @@ function threadContentHtml(tid,msgs,capture=false) {
     return html;
 }
 
+function offlineRoomLoading(tid){
+    if(!tid||mainLinkEnabled()||!settings().enabled)return false;
+    const job=activePhoneJobs.get(tid);
+    if(job?.offline&&mainLinkJobValid(job))return true;
+    if(queue.some(j=>j.tid===tid&&j.offline&&mainLinkJobValid(j)))return true;
+    const st=store(),gap=st?.offlineGap,th=st?.threads?.[tid],r=th?.detachedReply;
+    const last=th?.messages?.at(-1);
+    return !!(settings().autoReply&&gap&&th?.pending&&r&&last?.sender==='user'&&
+        (phoneMessageCreated(last)||0)<=gap.from&&r.sinceAt<=gap.from&&
+        (r.state==='plan'||r.dueAt<=gap.to));
+}
+function syncOfflineComposer(tid){
+    const $bar=$root.find('.ism-v-thread .ism-inputbar'),$ta=$bar.find('textarea');
+    const el=$ta[0];if(!el)return;
+    const locked=offlineRoomLoading(tid),wasLocked=!!el.dataset.offlineLocked;
+    if(locked){
+        // The actual draft stays in drafts[tid]. Clear only the displayed value
+        // so the disabled textarea shows its placeholder, never a fake message.
+        if(el.value)drafts[tid]=el.value;
+        el.dataset.offlineLocked=tid;
+        el.value='';
+        el.style.height='auto';
+        el.disabled=true;
+        el.placeholder=isEnUI()?'Reading messages from your absence…':'지난 시간 동안 쌓인 메시지 읽는 중…';
+        $bar.find('.ism-field').removeClass('has-text');
+        $bar.find('.ism-mention-picker').hide().removeData('mentionSnapshot');
+        $bar.find('.ism-plus,.ism-send,.ism-fmic').prop('disabled',true).attr('aria-disabled','true');
+        $bar.attr('aria-busy','true');
+    }else if(wasLocked){
+        delete el.dataset.offlineLocked;
+        el.disabled=false;el.placeholder='iMessage';
+        $bar.find('.ism-plus,.ism-send,.ism-fmic').prop('disabled',false).removeAttr('aria-disabled');
+        $bar.removeAttr('aria-busy');
+        el.value=drafts[tid]||'';
+        $ta.trigger('input');
+    }
+}
 function renderThread() {
     const tid = currentThread;
+    syncOfflineComposer(tid);
     const tc = contactById(tid);
     const $t = $root.find('.ism-v-thread > .ism-thread');
     if (!tc) { $t.html('<div class="ism-empty">대화를 찾을 수 없어요.</div>'); return; }
@@ -9556,7 +9730,7 @@ let bannerTimer = null;
 let bannerSerial = 0;
 
 function notifyIncoming(job, msg) {
-    if (!mainLinkJobValid(job)||msg.sender === 'user') return;
+    if (!mainLinkJobValid(job)||msg.sender === 'user'||job.offline) return;
     const visible = isThreadVisible(job.tid);
     dlog('notify incoming', { thread: threadName(job.tid), visible, requested: job.notify !== false });
     // 수동 생성/재생성/재초대 요청이어도, 기다리는 중 방을 나갔다면 새 문자는 알림을 띄움.
@@ -10153,7 +10327,10 @@ jQuery(async () => {
     document.addEventListener('visibilitychange', () => {
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
         if (document.visibilityState === 'visible') {initIdleClock();void sweepPhotoVersions();}
+        else detachedBackground();
     });
+    window.addEventListener('pagehide',detachedBackground);
+    window.addEventListener('pageshow',e=>{if(e.persisted&&!mainLinkEnabled())initIdleClock();});
     $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) { if(replyReasonPanel){closeReplyReasons(true);return;}if(captureState){closeCapture();return;}if($root?.find('.ism-sheet').length){closeSheet();return;}closePhone(); } });
     $(window).on('resize', () => { applyLauncher(); applyLook(); updateViewport(); });
     // 메인 입력창 크기가 바뀌면(여러 줄 입력 등) 아이콘도 따라 움직임
