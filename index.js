@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.136';
+const ISM_VERSION = '3.34.137';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -6621,7 +6621,7 @@ function bindUI() {
     $root.on('click', '.ism-dbg-close', () => $root.find('.ism-dbg').remove());
     $root.on('click', '.ism-dbg-tab', function(){switchDebugTab(this.dataset.tab);});
     $root.on('change', '.ism-token-select', function(){debugTokenId=Number(this.value);refreshTokenDebug();});
-    $root.on('click', '.ism-dbg-copy', () => { const value=debugTab==='tokens'?tokenRecords.map(tokenDebugText).join('\n\n---\n\n'):dbg.join('\n'); navigator.clipboard?.writeText(value).then(() => window.toastr?.info?.('복사됨', 'iMessage')).catch(() => {}); });
+    $root.on('click', '.ism-dbg-copy', () => { const value=debugTab==='tokens'?tokenRecords.map(tokenDebugText).join('\n\n---\n\n'):debugLogText(); navigator.clipboard?.writeText(value).then(() => window.toastr?.info?.('복사됨', 'iMessage')).catch(() => {}); });
     // 대화방 스크롤하면 헤더(프사·이름) 작게
     $root.find('.ism-v-thread > .ism-thread').on('scroll', function () {
         $root.find('.ism-header').toggleClass('compact', this.scrollTop > 40);
@@ -7648,6 +7648,31 @@ function shiftTimeFrom(id, newStamp) {
 }
 
 let debugTab='log', debugTokenId=null;
+// Read-only snapshot from the exact cache and clock used by availabilityHints.
+// Do not generate state, send requests, or expose estimated end times in chats.
+function debugAvailabilityText(){
+    const st=store();
+    const now=storyNow().getTime(),revision=availabilityRevision(st);
+    const records=st?.availabilityByMode?.[relationshipStoreKey()]||{};
+    const clock=mainLinkEnabled()?'서사 시각':'기기 시각';
+    const fmt=at=>{
+        if(!Number.isFinite(at))return '기록 없음';
+        const d=new Date(at);
+        return Number.isFinite(d.getTime())?toStamp(d).replace('T',' ')+':'+pad(d.getSeconds()):'기록 없음';
+    };
+    const people=availabilityPeople([...visibleContacts(),...groupThreads(),...Object.keys(records).map(contactById)]);
+    const rows=people.map(({id,name})=>{
+        const r=records[id];
+        if(!r?.state)return name+' · 저장된 상태 없음';
+        const hasEnd=Number.isFinite(r.until)&&Number.isFinite(r.at)&&r.until>r.at&&r.until-r.at<=AVAILABILITY_MAX_MIN*60000;
+        const status=availabilityActive(r,revision,now)?'유효':!hasEnd?'무효 · 종료 시각 없음':r.revision!==revision||now<r.at?'무효 · 기준 변경':'만료';
+        return name+' · '+r.state+' ['+status+']\n  예상 종료: '+(hasEnd?fmt(r.until):'기록 없음');
+    });
+    return '[캐릭터 상태 · '+clock+' '+fmt(now)+']\n'+(rows.join('\n')||'(연락처 없음)')+'\n';
+}
+function debugLogText(){
+    return debugAvailabilityText()+'\n[감지 기록]\n'+(dbg.join('\n')||'(기록 없음)');
+}
 function tokenDebugText(rec) {
     if(!rec)return '(아직 API 요청 기록이 없어요.)';
     return [
@@ -7696,7 +7721,7 @@ function switchDebugTab(tab){
     panel.find('.ism-dbg-tab').each(function(){$(this).css({fontWeight:this.dataset.tab===tab?'700':'400',opacity:this.dataset.tab===tab?1:.65});});
     panel.find('.ism-dbg-log').toggle(tab==='log');
     panel.find('.ism-token-panel').toggle(tab==='tokens');
-    if(tab==='log')panel.find('.ism-dbg-log').text(dbg.join('\n')||'(기록 없음)');
+    if(tab==='log')panel.find('.ism-dbg-log').text(debugLogText());
     else refreshTokenDebug();
 }
 const REPLY_REASON_STATUSES={deferred:'미응답',seen:'읽씹',silent:'미응답',failed:'판단 실패',reacted:'반응만 남김',unknown:'사유 미기록'};
@@ -7828,7 +7853,7 @@ function showDebug() {
 <div class="ism-dbg">
   <div class="ism-dbg-head"><b>감지 기록 v${ISM_VERSION}</b><span><button class="ism-dbg-copy ism-link">복사</button> <button class="ism-dbg-close ism-link">닫기</button></span></div>
   <div style="display:flex;gap:16px;padding:4px 4px 12px"><button class="ism-dbg-tab ism-link" data-tab="log">감지 기록</button><button class="ism-dbg-tab ism-link" data-tab="tokens">토큰 분석</button></div>
-  <pre class="ism-dbg-log">${esc(dbg.join('\n') || '(기록 없음)')}</pre>
+  <pre class="ism-dbg-log"></pre>
   <div class="ism-token-panel" style="display:none;flex:1;min-height:0;overflow:auto;padding:6px 4px;color:var(--ism-text)">
     <select class="ism-token-select text_pole" style="width:100%;margin-bottom:16px"></select>
     <div class="ism-token-summary" style="font-size:23px;font-weight:700"></div>
