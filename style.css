@@ -2344,21 +2344,22 @@ html.ism-open #slk-mobile-footer {
 
 /* Generated-photo versions: use the wallpaper sheet geometry and selection style. */
 #ism-root .ism-photo-picker .ism-pick-photo-preview{display:flex;align-items:center;justify-content:center;min-height:0;background:var(--ism-them);border-radius:18px;overflow:hidden}
-#ism-root .ism-photo-picker .ism-pick-photo-preview img{display:block;width:100%;height:auto;max-height:min(34vh,300px);object-fit:contain;border-radius:18px}
-#ism-root .ism-photo-picker .ism-pick-photo-nav{display:flex;align-items:center;justify-content:center;gap:18px;margin:10px 0 0;color:var(--ism-sub);font:500 13px/20px var(--ism-font);font-variant-numeric:tabular-nums}
-#ism-root .ism-photo-picker .ism-pick-photo-nav button{display:grid!important;place-items:center;width:32px!important;height:32px!important;min-height:0!important;padding:0!important;border:0!important;border-radius:50%;background:var(--ism-them)!important;color:var(--ism-text)!important}
-#ism-root .ism-photo-picker .ism-pick-photo-nav button:disabled{opacity:.32;pointer-events:none}
-#ism-root .ism-photo-picker .ism-wall-section-title{font-size:16px;line-height:22px;margin-bottom:8px}
-#ism-root .ism-photo-picker .ism-wall-grid{gap:8px}
-#ism-root .ism-photo-picker .ism-pick-photo-regenerate{display:flex!important;align-items:center;justify-content:center;gap:8px;width:100%!important;min-height:46px!important;margin:16px 0 0;padding:11px 14px!important;border:0!important;border-radius:16px;background:var(--ism-blue,#007aff)!important;color:white!important;font:600 16px/22px var(--ism-font)!important}
+#ism-root .ism-photo-picker .ism-pick-photo-preview img{display:block;width:100%;height:auto;max-height:min(28vh,235px);max-height:min(calc(var(--ism-vh,100dvh) * .28),235px);object-fit:contain;border-radius:18px}
+#ism-root .ism-photo-picker .ism-wall-section-title{font-size:14px;line-height:19px;margin-bottom:6px}
+#ism-root .ism-photo-picker .ism-wall-grid{display:flex;gap:6px;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;padding:2px 3px 5px;scrollbar-width:none;align-items:center}
+#ism-root .ism-photo-picker .ism-wall-grid::-webkit-scrollbar{display:none}
+#ism-root .ism-photo-picker .ism-wall-grid .ism-wall-tile{flex:0 0 58px;width:58px!important;min-width:58px!important}
+#ism-root .ism-photo-picker .ism-wall-swatch{border-radius:12px;padding:2px}
+#ism-root .ism-photo-picker .ism-wall-art{border-radius:8px}
+#ism-root .ism-photo-picker .ism-wall-check{width:16px;height:16px;line-height:14px;font-size:10px}
+#ism-root .ism-photo-picker .ism-pick-photo-regenerate{display:flex!important;align-items:center;justify-content:center;gap:8px;width:100%!important;min-height:46px!important;margin:10px 0 0;padding:11px 14px!important;border:0!important;border-radius:16px;background:var(--ism-blue,#007aff)!important;color:white!important;font:600 16px/22px var(--ism-font)!important}
 #ism-root .ism-photo-picker .ism-pick-photo-regenerate svg{width:19px;height:19px}
 #ism-root .ism-photo-picker .ism-pick-photo-regenerate:disabled{opacity:.55;cursor:default}
 #ism-root .ism-photo-picker .ism-pick-photo-regenerate .ism-spin{width:17px;height:17px;border-color:#fff5;border-top-color:#fff}
 #ism-root .ism-photo-picker .ism-pick-photo-status{color:var(--ism-sub);font:400 12px/17px var(--ism-font);text-align:center}
 #ism-root .ism-photo-picker .ism-pick-photo-status:not(:empty){margin-top:10px}
 
-#ism-root .ism-photo-picker .ism-pick-photo-nav:empty{display:none}
-#ism-root .ism-photo-picker .ism-pick-photo-history:not(:empty){margin-top:18px}
+#ism-root .ism-photo-picker .ism-pick-photo-history:not(:empty){margin-top:12px}
 
 #ism-root .ism-ctx-photo-versions .ism-ctx-lift .ism-bubble.ism-photo{max-width:100%!important}
 
@@ -2390,7 +2391,6 @@ html.ism-open #slk-mobile-footer {
 #ism-root .ism-user-photo-draft .ism-draft-add-person:disabled+.ism-draft-select-chevron{opacity:.48}
 #ism-root .ism-user-photo-draft .ism-draft-regenerate{background:var(--ism-them)!important;color:var(--ism-text)!important}
 #ism-root .ism-user-photo-draft .ism-draft-regenerate .ism-spin{border-color:var(--ism-line);border-top-color:var(--ism-sub)}
-#ism-root .ism-user-photo-draft .ism-pick-photo-nav button{font-size:25px!important;line-height:1!important}
 #ism-root .ism-user-photo-draft .ism-draft-actions{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:14px}
 #ism-root .ism-user-photo-draft .ism-draft-actions button{display:flex!important;align-items:center;justify-content:center;gap:6px;width:100%!important;min-height:46px!important;padding:10px 8px!important;border:0!important;border-radius:15px;background:var(--ism-them)!important;color:var(--ism-text)!important;font:600 15px/22px var(--ism-font)!important}
 #ism-root .ism-user-photo-draft .ism-draft-actions [data-draft-action="send"]{background:var(--ism-blue,#007aff)!important;color:#fff!important}
@@ -2404,3 +2404,18 @@ html.ism-open #slk-mobile-footer {
 #ism-root .ism-photo-picker .ism-photo-save .ism-spin{width:16px;height:16px;border-color:var(--ism-line);border-top-color:var(--ism-sub)}
 #ism-root .ism-photo-picker .ism-pick-photo-save-status{color:var(--ism-sub);font:400 12px/17px var(--ism-font);text-align:center}
 #ism-root .ism-photo-picker .ism-pick-photo-save-status:not(:empty){margin-top:8px}
+
+/* A sheet never creates scrollable overflow outside its own body. */
+#ism-root .ism-screen{overflow:hidden;overflow:clip}
+#ism-root .ism-sheet{overflow:hidden;overflow:clip;overscroll-behavior:contain}
+#ism-root.ism-sheet-open .ism-v-thread>.ism-thread{touch-action:none}
+#ism-root .ism-reasons-overlay{overflow:hidden;overflow:clip;overscroll-behavior:contain}
+/* Fixed actions, one horizontal strip of compact photo versions. Only the
+   content area scrolls vertically on unusually short screens. */
+#ism-root .ism-photo-picker .ism-sheet-box{display:flex;flex-direction:column;overflow:hidden;min-height:0;max-height:min(88%,760px)}
+#ism-root .ism-photo-picker .ism-wall-head{position:relative;flex:none}
+#ism-root .ism-photo-picker .ism-pick-photo-body{min-height:0;flex:0 1 auto;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:none}
+#ism-root .ism-photo-picker .ism-pick-photo-body::-webkit-scrollbar{display:none}
+#ism-root .ism-photo-picker .ism-pick-photo-footer{flex:none;background:var(--ism-bg);padding-top:12px}
+#ism-root .ism-photo-picker .ism-pick-photo-footer .ism-pick-photo-save,#ism-root .ism-photo-picker .ism-pick-photo-footer .ism-pick-photo-regenerate,#ism-root .ism-photo-picker .ism-pick-photo-footer .ism-draft-actions{margin-top:0}
+#ism-root .ism-photo-picker .ism-pick-photo-footer .ism-pick-photo-note{margin-top:8px}
