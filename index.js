@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.154';
+const ISM_VERSION = '3.34.155';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -7312,6 +7312,7 @@ function updateViewport() {
     $root[0].style.setProperty('--ism-vt', `${top}px`);
     const focused = document.activeElement && $root[0].contains(document.activeElement) && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName);
     $root.toggleClass('ism-kb', focused || (!!v && window.innerHeight - v.height > 150));
+    updateDraftKeyboardLayout(photoDraft,h);
     restoreBottomSheetScroll();
 }
 
@@ -8286,6 +8287,56 @@ async function requestDraftPhoto(s,people,alive=()=>photoDraftAlive(s)) {
     }
     return alive()?{photo,note}:null;
 }
+// Keep the form's normal height when the virtual keyboard takes over part
+// of the visual viewport. Only the sheet itself scrolls in that case; the
+// header/footer no longer squeeze the prompt and face references out of view.
+function revealDraftKeyboardPeople(s) {
+    const sheet=s?.$s?.[0];
+    if(!sheet?.classList?.contains('ism-draft-keyboard'))return;
+    const input=s.$s.find('.ism-draft-input')[0];
+    if(document.activeElement!==input)return;
+    const people=s.$s.find('.ism-draft-people')[0];
+    const target=s.mode==='portrait'&&people&&!people.hidden?people:input;
+    if(!target)return;
+    const bounds=sheet.getBoundingClientRect(),rect=target.getBoundingClientRect();
+    const scale=bounds.height/(sheet.clientHeight||bounds.height)||1;
+    const visibleBottom=bounds.top+sheet.clientHeight*scale;
+    const delta=rect.bottom-visibleBottom+8*scale;
+    if(delta>0)sheet.scrollTop+=delta/scale;
+    else if(rect.top<bounds.top)sheet.scrollTop+=(rect.top-bounds.top)/scale;
+}
+function updateDraftKeyboardLayout(s,h=Math.round(window.visualViewport?.height||window.innerHeight)) {
+    const sheet=s?.$s?.[0],box=s?.$s?.find('.ism-sheet-box')[0];
+    if(!sheet?.isConnected||!sheet.classList||!box||!h)return;
+    const input=s.$s.find('.ism-draft-input')[0];
+    const focused=document.activeElement===input;
+    const wasKeyboard=sheet.classList.contains('ism-draft-keyboard');
+    const formVisible=!s.versions.length&&!s.busy&&!s.sending;
+    // Some mobile browsers resize the layout viewport too; comparing with the
+    // last full viewport also covers those browsers.
+    const keyboard=formVisible&&(focused||wasKeyboard)&&(Math.max(s.fullDraftViewport||0,window.innerHeight||0)-h>90);
+    if(keyboard){
+        if(!wasKeyboard){
+            sheet.style.setProperty('--ism-draft-form-height',Math.max(s.fullDraftHeight||0,box.offsetHeight)+'px');
+            sheet.classList.add('ism-draft-keyboard');
+        }
+        if(!wasKeyboard||s.draftKeyboardViewport!==h)revealDraftKeyboardPeople(s);
+        s.draftKeyboardViewport=h;
+    }else{
+        if(wasKeyboard){
+            sheet.classList.remove('ism-draft-keyboard');
+            sheet.style.removeProperty('--ism-draft-form-height');
+            sheet.scrollTop=0;
+        }
+        s.draftKeyboardViewport=0;
+        // Do not overwrite the unoccluded measurements while the keyboard
+        // is being dismissed following a blur.
+        if(!focused&&!wasKeyboard||!s.fullDraftViewport||h>=s.fullDraftViewport-30){
+            s.fullDraftViewport=h;
+            s.fullDraftHeight=box.offsetHeight;
+        }
+    }
+}
 function refreshDraftPeople(s) {
     const people=selectedDraftPeople(s),portrait=s.mode==='portrait';
     s.$s.find('.ism-draft-people').prop('hidden',!portrait);
@@ -8301,6 +8352,12 @@ function refreshDraftPeople(s) {
     s.$s.find('[data-draft-remove]').prop('disabled',s.busy||s.sending);
     s.$s.find('.ism-draft-limit').text(people.length>USER_PHOTO_REF_LIMIT?'얼굴 레퍼런스는 최대 3명까지 첨부할 수 있어요.':'');
     s.$s.find('[data-draft-action="generate"]').prop('disabled',s.busy||!s.description.trim()||people.length>USER_PHOTO_REF_LIMIT);
+    // Reveal the references when a name is detected, not on every keystroke.
+    const signature=JSON.stringify([s.mode,people.map(p=>p.id)]);
+    if(signature!==s.draftPeopleSignature){
+        s.draftPeopleSignature=signature;
+        revealDraftKeyboardPeople(s);
+    }
 }
 function refreshUserPhotoDraft(s) {
     if(!photoDraftVisible(s))return;
@@ -8421,7 +8478,10 @@ function openUserPhotoDraft(tid) {
     </div></div>`);
     const s=previous||registerPhotoDraft({tid,st,th,meta:ctx().chatMetadata,replyTo:replyDrafts.get(tid),mode:'portrait',description:'',pool:draftPhotoPeople(tid),manual:new Set(),excluded:new Set(),versions:[],selected:-1,busy:false,sending:false,status:''});
     s.$s=$s;s.renderedResult=false;photoDraft=s;
+    s.fullDraftViewport=0;s.fullDraftHeight=0;s.draftKeyboardViewport=0;
     $s.find('.ism-draft-input').val(s.description);
+    $s.on('focusin','.ism-draft-input',()=>updateDraftKeyboardLayout(s));
+    $s.on('focusout','.ism-draft-input',()=>requestAnimationFrame(()=>updateDraftKeyboardLayout(s)));
     $s.on('click','[data-draft-mode]',function(){if(!(s.$s===$s&&photoDraftVisible(s))||s.busy||s.versions.length)return;s.mode=this.dataset.draftMode;refreshDraftPeople(s);});
     $s.on('input','.ism-draft-input',function(){if((s.$s===$s&&photoDraftVisible(s))&&!s.busy){s.description=this.value;refreshDraftPeople(s);}});
     $s.on('change','.ism-draft-add-person',function(){if((s.$s===$s&&photoDraftVisible(s))&&this.value){addDraftPerson(s,this.value);refreshDraftPeople(s);}});
@@ -8436,7 +8496,7 @@ function openUserPhotoDraft(tid) {
         if(action==='send'){void sendUserPhotoDraft(s);return;}
         if(action==='save'&&s.versions[s.selected]&&!s.sending)shareCapture(s.versions[s.selected].file);
     });
-    $root.find('.ism-screen').append($s);refreshUserPhotoDraft(s);requestAnimationFrame(()=>$s.addClass('show'));
+    $root.find('.ism-screen').append($s);refreshUserPhotoDraft(s);updateDraftKeyboardLayout(s);requestAnimationFrame(()=>$s.addClass('show'));
 }
 
 function openSheet(id) {
