@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.161';
+const ISM_VERSION = '3.34.162';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -115,7 +115,7 @@ function mainLinkEnabled() { return !!settings().injectToMain; }
 function phoneLorebookEnabled() { const s=settings(); return !!(s.injectToMain || s.detachedLorebook); }
 function linkedMainChat() { return mainLinkEnabled() ? (ctx().chat || []) : []; }
 function mainLinkJobValid(job) {
-    if(job.offline&&(!settings().enabled||!(job.offline.reply?settings().autoReply:settings().autoFirst)||mainLinkEnabled()||document.visibilityState!=='visible'||(!job.offlineStarted&&((threadMessages(job.tid).at(-1)?.id||null)!==job.offline.lastId))))return false;
+    if(job.offline&&(!settings().enabled||(job.offline.enabledSince||0)!==(Number(settings().offlineEnabledSince)||0)||!(job.offline.reply?settings().autoReply:settings().autoFirst)||mainLinkEnabled()||document.visibilityState!=='visible'||(!job.offlineStarted&&((threadMessages(job.tid).at(-1)?.id||null)!==job.offline.lastId))))return false;
     return (job.phoneStore===undefined || (job.phoneStore===store() && job.phoneEpoch===mainLinkEpoch))
         && (job.mainLinkEpoch == null || (mainLinkEnabled() && job.mainLinkEpoch === mainLinkEpoch))
         && (job.phoneClearEpoch===undefined || job.phoneClearEpoch===threadClearEpoch(store(),job.tid));
@@ -2992,6 +2992,7 @@ function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSk
     const linked = !retryCheck?.detached && (fromMainLink || storyTransferActive || currentOrigin != null || Number.isInteger(fromUserIdx));
     if (linked && !mainLinkEnabled()) return;
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
+    if(offline)offline={...offline,enabledSince:Number(settings().offlineEnabledSince)||0};
     queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, idleStarters, idleActivity, idleBatch, offline, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, phoneClearEpoch:threadClearEpoch(store(),tid), origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     pumpPhoneQueue();
@@ -5193,11 +5194,16 @@ const OFFLINE_MIN_MS=2*60*1000;
 function detachedForeground(st,now=Date.now()){
     if(mainLinkEnabled()||!st||!settings().enabled||document.visibilityState!=='visible')return;
     const fresh=foregroundMailbox!==st;
-    const last=Number(st.lastForegroundAt)||0;
+    const saved=Number(st.lastForegroundAt)||0;
+    // The extension's explicit OFF/ON boundary is global, but mailboxes are per chat.
+    // Never replay time before the latest enable, even from an older mailbox.
+    const enabledSince=Number(settings().offlineEnabledSince)||0;
+    const last=saved?Math.max(saved,enabledSince):0;
+    if(st.offlineGap&&st.offlineGap.from<enabledSince)delete st.offlineGap;
     if(fresh){
         foregroundMailbox=st;
         if(last>0&&now-last>=OFFLINE_MIN_MS){
-            const from=Math.min(last,st.offlineGap?.from||last);
+            const from=Math.max(enabledSince,Math.min(last,st.offlineGap?.from||last));
             st.offlineGap={from,to:now};
         }
     }
@@ -5210,9 +5216,17 @@ function detachedForeground(st,now=Date.now()){
 function detachedBackground(){
     const st=foregroundMailbox;
     foregroundMailbox=null;
-    if(!st||mainLinkEnabled()||!available()||store()!==st)return;
+    if(!st||!settings().enabled||mainLinkEnabled()||!available()||store()!==st)return;
     st.lastForegroundAt=Date.now();
     void persist();
+}
+function onIMessageEnabledChanged(s,now=Date.now()){
+    // OFF ends the independent simulation rather than starting an absence.
+    // ON starts a new boundary, including when enabled inside linked mode.
+    s.offlineEnabledSince=now;
+    foregroundMailbox=null;
+    const st=ctx().chatMetadata?.[DETACHED_META_KEY];
+    if(st){delete st.offlineGap;st.lastForegroundAt=now;void persist();}
 }
 function parseOfflinePicks(raw,rooms,gap){
     const body=String(raw||'').replace(/<(think|thinking|reasoning)[^>]*>[\s\S]*?<\/\1>/gi,'').match(/<picks>([\s\S]*?)<\/picks>/i)?.[1]?.trim();
@@ -6434,6 +6448,10 @@ function resetPhoneWork() {
     pfpEpoch++;hideBanner();
 }
 function onMainLinkChanged() {
+    // Entering linked mode while enabled begins a genuine independent absence.
+    // Record the exact switch instead of the last minute heartbeat.
+    const detached=ctx().chatMetadata?.[DETACHED_META_KEY];
+    if(mainLinkEnabled()&&settings().enabled&&detached)detached.lastForegroundAt=Date.now();
     resetPhoneWork();
     closePhone();resumeThread=null;currentThread=null;renderedTid=null;
     replyDrafts.clear();inlineDrafts.clear();
@@ -6449,6 +6467,7 @@ function onMainLinkChanged() {
     }
     dlog('main RP link',mainLinkEnabled()?'ON':'OFF');
     updateInjection();resumePics();
+    if(settings().enabled&&!mainLinkEnabled())initIdleClock();
 }
 let detectChain = Promise.resolve();
 function scheduleDetect() {
@@ -9908,6 +9927,7 @@ function buildSettings() {
         if (this.type === 'checkbox') s[k] = this.checked;
         else if (this.type === 'number') s[k] = Number(this.value);
         else s[k] = this.value;
+        if(k==='enabled'&&before!==s[k])onIMessageEnabledChanged(s);
         save();
         if(k==='injectToMain'&&before!==s[k]){
             $s.find('#ism_main_off_options').toggle(!s.injectToMain);
