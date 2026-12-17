@@ -3483,7 +3483,7 @@ async function generatePic(tid, id, {regenerate=false}={}) {
         let p = null;
         const errors = [];
         // 초기 플러그인 검사 중이라면 먼저 결과를 기다림 (Codex 우선 유지).
-        if (picPluginCheck) await picPluginCheck;
+        if (picPluginCheck || !picPlugin) await checkPicPlugin();
         if(!find())return;
         if (picPlugin) {
             let refs = [];
@@ -3500,6 +3500,7 @@ async function generatePic(tid, id, {regenerate=false}={}) {
         }
         // Codex 미연결/실패 → 무료 Classic. refs, API 키, ST 이미지 설정 불필요.
         if (!p && find()) {
+            dlog('pic fallback', picPlugin ? 'Codex generation failed' : 'Codex unavailable after probe');
             try { p = await picViaPollinations(prompt, m.pic); }
             catch (e) {
                 errors.push(String(e?.message || e));
@@ -8267,7 +8268,7 @@ async function requestDraftPhoto(s,people,alive=()=>photoDraftAlive(s)) {
     const raw=portrait?'people | '+description:'none | '+description;
     const selected=portrait?people:[];
     let refs=[],photo=null,note='';
-    if(picPluginCheck)await picPluginCheck;
+    if(picPluginCheck || !picPlugin)await checkPicPlugin();
     if(!alive())return null;
     if(picPlugin){
         for(const p of selected){
@@ -8285,6 +8286,7 @@ async function requestDraftPhoto(s,people,alive=()=>photoDraftAlive(s)) {
     // Classic supports text only. Do not use /sd here: it persists another
     // file before we have accepted a draft, so discard could not be guaranteed.
     if(!photo){
+        dlog('user photo fallback',picPlugin?'Codex generation failed':'Codex unavailable after probe');
         photo=await picViaPollinations(description,raw,{upload:false,alive});
         if(selected.length)note='무료 생성에서는 얼굴 레퍼런스가 적용되지 않아요.';
     }
