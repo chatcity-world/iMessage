@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.145';
+const ISM_VERSION = '3.34.146';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1564,16 +1564,16 @@ function plannedGroupReasons(job,roster,reasons){
     if(prior&&typeof prior==='object'){
         const planned=plannedGroupResponders(job);
         if(planned)roster.forEach((p,i)=>{
-            if(!planned.has(p.id)&&prior[p.id])merged.set(i+1,prior[p.id]);
+            if(!planned.has(p.id)&&prior[p.id]&&!merged.get(i+1)?.reason)merged.set(i+1,prior[p.id]);
         });
     }
     return merged;
 }
 
 const DECISION_REASON_RULE='After the decision tag, add <reason>brief factual reason in Korean (one short clause, max 60 characters)</reason>. No private message quotes, invented facts or extra explanation. If evidence is unclear, say so.';
-function groupReasonRule(members,conditions){
+function groupReasonRule(members,conditions,planning=false){
     const roster=members.map((p,i)=>(i+1)+'='+p.name).join(', ');
-    return 'Private diagnostics '+conditions+': append one <reason member="N" status="silent">brief reason in Korean</reason> per non-writing recipient, outside and after </sms> or the decision tag. N is the roster number ('+roster+'). Use status="seen" only for intentionally leaving it read. Explain each choice independently from current circumstances or conversational relevance, max 50 characters. No invented activities, private quotes or extra commentary. Omit writers. Never force a reply to avoid this field.';
+    return 'Private diagnostics '+conditions+': append one <reason member="N" status="silent">brief reason in Korean</reason> per non-writing recipient, outside and after </sms> or the decision tag. N is the roster number ('+roster+'). Use status="seen" only for intentionally leaving it read. Explain each choice independently from current circumstances or conversational relevance, max 50 characters. Use the same current provisional activity estimate as the <states> entry when relevant; do not invent a separate activity, private quotes or extra commentary. '+(planning?'For [REPLY_AT], explain why EVERY recipient is silent NOW, including anyone scheduled to write later; for [REPLY_NOW], omit current writers; for NO_REPLY or SEEN include everyone. The responder numbers refer to the selected reply window, not these present-time reasons.':'Omit writers.')+' Never force a reply to avoid this field.';
 }
 function replyRoster(tid){
     const tc=contactById(tid);
@@ -1592,6 +1592,18 @@ function groupNonWriters(tid,target,roster,reasons,responders=new Set()){
             reason:info?.reason||(reacted?'메시지에 반응만 남겼어요.':'')});
     }
     return rows;
+}
+// Recover a missing reason only from this very decision, never from a newer
+// state cache or a different room. Keep an inferred activity labeled as such.
+function groupDecisionReasons(roster,reasons,states,statePeople=roster){
+    const result=new Map(reasons||[]);
+    const stateById=new Map(statePeople.map((p,i)=>[p.id,states?.get(i+1)]));
+    for(const [i,p] of roster.entries()){
+        if(result.get(i+1)?.reason)continue;
+        const state=availabilityEstimate(stateById.get(p.id));
+        if(state)result.set(i+1,{status:'unknown',reason:'당시 추정 상태: '+state.state});
+    }
+    return result;
 }
 function availabilityPeople(contacts){
     return [...new Map((contacts||[]).flatMap(p=>p?.type==='group'?groupMembers(p):p?[p]:[])
@@ -1848,7 +1860,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
             knowCheckRule(tid),
             ...(job_allowsNoReply(tid)&&msgs.at(-1)?.sender==='user'&&!job?.idleStarters ? [
                 '- Output '+(replyDecision&&!planned?'the <responders> selection, then ':'')+'only messages inside <sms></sms> or [NO_REPLY] if nobody writes, followed by the required diagnostics.',
-                groupReasonRule(members,planned?'for permitted members who do not write (other members were already judged)':'even when some members reply'),
+                groupReasonRule(members,planned?'for EVERY non-writing member, including members outside the prior selected set; respect the earlier decision unless current evidence changes the reason':'even when some members reply'),
             ] : [job_allowsNoReply(tid)?'- Output only messages inside <sms></sms> or a decision tag with its diagnostic reason. '+DECISION_REASON_RULE:'- Output only messages inside <sms></sms>; no notes.']),
             ...(job_allowsNoReply(tid)?[availabilityStateRule(statePeople,job?.pfpSenders?new Set(job.pfpSenders):null)]:[]),
             ']',
@@ -3846,7 +3858,7 @@ async function runQueue() {
                 // Never let the writer add an unselected participant. A missing selection on an older
                 // response remains compatible, but the persisted planner restriction still applies.
                 const permitted=planned??(participation.selected===null?null:new Set(participation.selected));
-                if(groupResult)groupResult.reasons=plannedGroupReasons(job,groupResult.roster,decision.memberReasons);
+                if(groupResult)groupResult.reasons=groupDecisionReasons(groupResult.roster,plannedGroupReasons(job,groupResult.roster,decision.memberReasons),decision.states,stateSnapshot?.people||groupResult.roster);
                 raw=decision.text;
                 // 탭백 반응: [REACT: ❤️] → 내 마지막 문자에 붙임
                 if (!job.fixedLines) {
@@ -4459,7 +4471,7 @@ async function checkPendingReply(job) {
     }
     if(!pendingRetryValid(job))return false;
     const stateChanged=validDecision&&rememberAvailability(stateSnapshot,states);
-    if(logReplyReason(job.tid,({READY:'ready',WAIT:'silent',SEEN:'seen'}[outcome]),reason,null,job.retryCheck.last.id,{roster,reasons})||stateChanged)void persist();
+    if(logReplyReason(job.tid,({READY:'ready',WAIT:'silent',SEEN:'seen'}[outcome]),reason,null,job.retryCheck.last.id,{roster,reasons:validDecision?groupDecisionReasons(roster,reasons,states,stateSnapshot.people):reasons})||stateChanged)void persist();
     if(outcome==='READY'){
         // Independent API calls: use the unchanged generation prompt, not the preflight prompt or its evidence twice.
         await waitMainIdle();
@@ -4504,10 +4516,13 @@ function parseDetachedReplyPlan(raw,reference=Date.now(),roster=[]){
         // Older models may list the silent members but omit the selector. Use that evidence
         // if present; otherwise defer the per-member decision to the existing message call.
         const hasRosterReasons=roster.some((_,i)=>memberReasons.has(i+1));
-        const selected=participation.selected??(hasRosterReasons?roster.filter((_,i)=>!memberReasons.has(i+1)).map(p=>p.id):null);
+        // For a future window, present-time reasons may cover every member,
+        // including scheduled writers. They are not a responder selector.
+        const immediate=/^\[REPLY_NOW\]$/i.test(value);
+        const selected=participation.selected??(immediate&&hasRosterReasons?roster.filter((_,i)=>!memberReasons.has(i+1)).map(p=>p.id):null);
         if(selected!==null){
-            if(!selected.length)return {silent:true,seen:false,...detail};
-            detail.responders=selected;
+            if(!selected.length&&immediate)return {silent:true,seen:false,...detail};
+            if(selected.length)detail.responders=selected;
         }
     }
     if(/^\[REPLY_NOW\]$/i.test(value))return {dueAt:reference,...detail};
@@ -4549,7 +4564,7 @@ function detachedReplyPlanPrompt(tid,reference=Date.now()){
         cross?'Recent messages from connected rooms (obey knowledge labels):\n'+cross:'',
         ...(tc?.type==='group'?[GROUP_PARTICIPATION_RULE,groupSelectionRule(members),'Choose the earliest realistic reply window among individuals. Select only the members who would participate at that window, not everyone who might reply at a later time. The remaining members need individual non-response reasons even when some reply now.']:[]),
         'Choose when at least one recipient would realistically check and answer, based on their own routine, obligations, local time and texting habits. If available now, output [REPLY_NOW]. Otherwise output [REPLY_AT: YYYY-MM-DD HH:mm] with the exact future date and 24-hour time on the DEVICE CLOCK shown above (convert from the character’s local time if different), within the next seven days. Choose a natural moment for them to check their phone, not automatically the start or end of a scheduled activity or a round clock time. Natural timing may vary with breaks, transitions, travel and mood; round times are fine when appropriate. Do not force delays, invent exact appointments or assume a task finishes on time. Temporary sleep, work or other limited access is NOT a final non-response: if they would plausibly answer once available, choose [REPLY_AT] using the estimated end or a realistic break/transition. Reserve [NO_REPLY] for someone who would not answer even when available, or [SEEN] only if deliberately left unanswered after reading. Never write actual messages.',
-        tc?.type==='group'?groupReasonRule(members,'for every nonparticipant in the selected reply window (for NO_REPLY or SEEN, everyone)'):DECISION_REASON_RULE,
+        tc?.type==='group'?groupReasonRule(members,'for every recipient who will not write right now',true):DECISION_REASON_RULE,
         availabilityStateRule(members),
     ].filter(Boolean).join('\n');
 }
@@ -4626,8 +4641,9 @@ function processDetachedReplies(){
                 catch(e){noteApiError(e);planFailure='답장 시각을 판단하는 요청에 실패했어요.';dlog('detached reply planning error',String(e?.message||e));}
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
                 if(plan)rememberAvailability(stateSnapshot,plan.states);
+                const memberReasons=plan?groupDecisionReasons(roster,plan.memberReasons,plan.states,stateSnapshot.people):null;
                 if(!plan||plan.silent){
-                    logReplyReason(tid,!plan?'failed':plan.seen?'seen':'silent',plan?.reason||(!plan?(planFailure||'모델이 유효한 답장 판단을 반환하지 않았어요.'):''),null,th.messages.at(-1)?.id,plan?{roster,reasons:plan.memberReasons}:null);
+                    logReplyReason(tid,!plan?'failed':plan.seen?'seen':'silent',plan?.reason||(!plan?(planFailure||'모델이 유효한 답장 판단을 반환하지 않았어요.'):''),null,th.messages.at(-1)?.id,plan?{roster,reasons:memberReasons}:null);
                     if(plan?.seen&&contactById(tid)?.type!=='group'){
                         th.seenAt=nextStamp(tid,'__seen');th.seenId=th.messages.at(-1).id;
                     }
@@ -4647,10 +4663,16 @@ function processDetachedReplies(){
                     const records=st.availabilityByMode?.[stateSnapshot.key]||{};
                     const ends=stateSnapshot.people.map(p=>records[p.id]).filter(a=>availabilityActive(a,stateSnapshot.revision,plannedAt)).map(a=>a.until);
                     if(ends.length)r.participationUntil=Math.min(...ends);
-                    r.memberReasons=Object.fromEntries(roster.map((p,i)=>[p.id,plan.memberReasons?.get(i+1)]).filter(([,v])=>v));
                 }
-                if(plan.dueAt>plannedAt)logReplyReason(tid,'deferred',r.reason,null,r.id,{roster,reasons:plan.memberReasons});
-                else if(Array.isArray(plan.responders))logReplyReason(tid,'silent','',null,th.messages.at(-1)?.id,{roster,reasons:plan.memberReasons,responders:new Set(plan.responders)});
+                if(roster.length){
+                    r.reasonRoster=roster;
+                    r.memberReasons=Object.fromEntries(roster.map((p,i)=>[p.id,memberReasons?.get(i+1)]).filter(([,v])=>v));
+                }
+                // The original triggering text can be deleted while a reservation
+                // is alive. Associate the diagnostic with a surviving user text.
+                const related=th.messages.some(m=>m.sender==='user'&&m.id===r.id)?r.id:th.messages.at(-1)?.id;
+                if(plan.dueAt>plannedAt)logReplyReason(tid,'deferred',r.reason,null,related,{roster,reasons:memberReasons});
+                else if(Array.isArray(plan.responders))logReplyReason(tid,'silent','',null,th.messages.at(-1)?.id,{roster,reasons:memberReasons,responders:new Set(plan.responders)});
                 await persist();
                 return;
             }
@@ -7904,7 +7926,8 @@ function currentReplyReasonHistory(tid,st=store()){
     // reason (including an older version's last-message ID) for this entire pending run.
     const activeDeferredIds=new Set();
     if(last?.sender==='user'&&th.pending&&r&&['waiting','sending'].includes(r.state)){
-        const start=th.messages.findIndex(m=>m.id===r.id&&m.sender==='user');
+        const original=th.messages.findIndex(m=>m.id===r.id&&m.sender==='user');
+        const start=original>=0?original:th.messages.findLastIndex(m=>m.sender!=='user')+1;
         if(start>=0&&th.messages.slice(start).every(m=>m.sender==='user'))
             for(const m of th.messages.slice(start))activeDeferredIds.add(m.id);
     }
@@ -7914,6 +7937,34 @@ function currentReplyReasonHistory(tid,st=store()){
     }
     const at=phoneMessageCreated(last)||fromStamp(last.time)?.getTime();
     if(!Number.isFinite(at))return history;
+    if(contactById(tid)?.type==='group'&&activeDeferredIds.size&&['waiting','sending'].includes(r?.state)){
+        const active=history.filter(e=>activeDeferredIds.has(e.messageId));
+        const existing=active.findLast(e=>Array.isArray(e.members)&&e.members.length);
+        // A saved immediate partial reply already has its actual non-writers.
+        // For a delayed reservation, everyone is still silent in this room.
+        const delayed=r.reassessResponders||r.dueAt-(r.plannedAt||r.sinceAt||at)>60000||
+            active.some(e=>e.status==='deferred');
+        if(delayed){
+            const roster=Array.isArray(r.reasonRoster)&&r.reasonRoster.length?r.reasonRoster:replyRoster(tid);
+            const target=th.messages.find(m=>m.id===r.id&&m.sender==='user')||last;
+            const prior=new Map((existing?.members||[]).map(m=>[m.id,m]));
+            const cache=st.availabilityByMode?.[relationshipStoreKey()]||{};
+            const reasons=new Map();
+            roster.forEach((p,i)=>{
+                const saved=prior.get(p.id)?.reason?prior.get(p.id):r.memberReasons?.[p.id];
+                if(saved?.reason){reasons.set(i+1,saved);return;}
+                const rec=cache[p.id];
+                if(rec?.state&&rec.tid===tid&&Number.isFinite(r.plannedAt)&&rec.at===r.plannedAt)
+                    reasons.set(i+1,{status:'unknown',reason:'당시 추정 상태: '+rec.state});
+                else reasons.set(i+1,{status:'unknown',reason:'당시 미응답 사유가 기록되지 않았어요.'});
+            });
+            const members=groupNonWriters(tid,target,roster,reasons);
+            if(members.length){
+                const entry={at:existing?.at||r.plannedAt||r.sinceAt||at,status:'deferred',messageId:target.id,members};
+                return [...history.filter(e=>!activeDeferredIds.has(e.messageId)),entry];
+            }
+        }
+    }
     if(history.some(e=>e.messageId===last.id||(e.status==='deferred'&&activeDeferredIds.has(e.messageId))))return history;
     let status='unknown',reason='';
     if(!settings().enabled||!settings().autoReply)reason='자동 답장이 꺼져 있어요.';
