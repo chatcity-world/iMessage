@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.139';
+const ISM_VERSION = '3.34.140';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4995,12 +4995,11 @@ async function maybeInitiate(reason) {
     if (reason === 'texting' && Date.now() - lastUserTextAt < 60 * 1000) return;
     if (!idle && Date.now() - (st.autoAt || 0) < gap) return;
     if (reason === 'texting' && Math.random() < 0.5) return; // 너무 자주 안 오게
-    // 지금 보고 있는 방도 후보 (단톡은 내가 조용해도 멤버끼리 이어서 떠듦)
+    // 화면에 열려 있는 방과 무관하게 실제 대화 기록과 인물별 유휴 시각으로 후보를 구성.
     const rooms=idleCandidateRooms(st),checkedAt=Date.now();
     const duePeople=idleDuePeople(st,rooms,checkedAt);
     const dueIds=new Set(duePeople.map(p=>p.id));
     const cands=rooms.filter(c=>threadPeople(c.id).some(id=>dueIds.has(id)));
-    const openTid = phoneOpen && view === 'thread' ? currentThread : null;
     if (!cands.length) return;
     autoBusy = true;
     const activity=recordIdleCheck(st,duePeople,checkedAt);
@@ -5019,7 +5018,7 @@ async function maybeInitiate(reason) {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
             const hints=!mainLinkEnabled()?candidateRelationshipHints(c,seenRelationshipPeople):'';
             const candidates=threadPeople(c.id).filter(id=>dueIds.has(id)).map(id=>threadName(id)+' ('+Math.max(0,Math.floor((checkedAt-activity[id].activityAt)/60000))+'m quiet)').join(', ');
-            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}${hints?' ('+hints+')':''}: last text ${last ? fmtForPrompt(last) : 'never'}; eligible starters: ${candidates}${c.id === openTid ? ` — ${userName()} has this chat open right now${c.type === 'group' ? '; members may keep chatting' : ''}` : ''}`;
+            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}${hints?' ('+hints+')':''}: last text ${last ? fmtForPrompt(last) : 'never'}; eligible starters: ${candidates}`;
         }).join('\n');
         // 토큰 절약: 메인 대화 전체 대신 최근 스토리 몇 개 + 최근 문자만 짧게 보냄 (실제 선톡 문자는 전체 맥락으로 씀)
         const story = linkedMainChat().filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
@@ -5053,7 +5052,6 @@ async function maybeInitiate(reason) {
             stateContext,routineHints,
             'Consider each candidate’s own occupation, routine, day/time and texting habits; current scenes and plans override typical patterns. No invented completed events or forced check-ins.',
             reason === 'texting' ? `${userName()} recently sent a text.` : '',
-            reason === 'return' ? `${userName()} just picked up their phone again after a while of no texting. Time may have passed in the story since the last text — someone may text about what happened meanwhile (finished practice, got home, etc.), or nobody.` : '',
             `For a private chat, pick a starter who is physically apart from ${userName()} and has a natural reason to contact them right now (something to share/ask, a follow-up, or ordinary conversation). If no candidate would naturally text, say NONE.`,
             groupPickRule,
             'Pick a listed chat only if one of its eligible starters would text. Output <pick>exact chat name</pick> or <pick>NONE</pick>.',
@@ -5084,9 +5082,11 @@ async function maybeInitiate(reason) {
         const starters=threadPeople(c.id).filter(id=>dueIds.has(id)&&idleActivityMatches(st,id,activity));
         if(!starters.length)return;
         const group=c.type==='group';
-        const task = !group&&c.id === openTid
-            ? `${userName()} hasn't replied for a bit. ${c.name} sends a follow-up text on their own only if they have something NEW to say (add something, or bring up something new — not repeating anything already said or agreed). If not, output [NO_REPLY].`
-            : initiateTask(c.id);
+        // A private follow-up depends on the actual last sender, never the open UI.
+        const lastSender=threadMessages(c.id).at(-1)?.sender;
+        const task = initiateTask(c.id) + (!group&&lastSender===c.id
+            ? ' They may naturally follow up on their earlier text with something new, or bring up another topic, without repeating what was already said or agreed.'
+            : '');
         const spontaneous=group
             ? ' Only '+starters.map(threadName).join(', ')+' may start this spontaneous exchange. Once a starter texts, other available members can naturally join and respond to each other in successive turns. Busy members may be absent or read quietly. If none of the starters has a natural reason to text, output [NO_REPLY].'
             : ' Only '+starters.map(threadName).join(', ')+' may start this spontaneous exchange. They are not with '+userName()+' right now. If they would not naturally text now, output [NO_REPLY].';
