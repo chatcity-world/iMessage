@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.141';
+const ISM_VERSION = '3.34.142';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1629,7 +1629,7 @@ function availabilityActive(r,revision,reference){
 function availabilityStateRule(people,allowed=null){
     const roster=people.map((p,i)=>!allowed||allowed.has(p.id)?(i+1)+'='+p.name:'').filter(Boolean).join(', ');
     if(!roster)return '';
-    return 'After the normal output, append <states>N:short state | remaining minutes; N:unknown</states> using these person numbers: '+roster+'. Record physical activity/phone access NOW, max 6 words. Estimate remaining minutes until the activity or access likely changes (1–1440, ? if unclear), measured from the current clock; not the reply time. Use confirmed schedules, including upcoming shared commitments, and realistic transitions. Do not restart an earlier estimate without new evidence. An estimate expires at its end; do not carry old inferred sleep/busyness forward without current justification. Reassess availability then: either reply or initiate if natural, not automatically. Combine numbers only for supported shared activity AND end time; exceptions separate. New evidence overrides any estimate. Keep metadata and estimated end out of messages/reasons; brief current activity may explain silence.';
+    return 'After the normal output, append <states>N:short state | remaining minutes; N:unknown</states> using these person numbers: '+roster+'. Include an entry for every listed person, even non-writers, ineligible starters and when no room is selected. If current evidence is insufficient, use unknown; assessing a person does not imply participation. Record physical activity/phone access NOW, max 6 words. Estimate remaining minutes until the activity or access likely changes (1–1440, ? if unclear), measured from the current clock; not the reply time. Use confirmed schedules, including upcoming shared commitments, and realistic transitions. Do not restart an earlier estimate without new evidence. An estimate expires at its end; do not carry old inferred sleep/busyness forward without current justification. Reassess availability then: either reply or initiate if natural, not automatically. Combine numbers only for supported shared activity AND end time; exceptions separate. New evidence overrides any estimate. Keep metadata and estimated end out of messages/reasons; brief current activity may explain silence.';
 }
 function availabilityHints(people,reference=storyNow().getTime()){
     const st=store(),key=relationshipStoreKey(),revision=availabilityRevision(st),records=st?.availabilityByMode?.[key];
@@ -1670,7 +1670,10 @@ function rememberAvailability(snapshot,states,writers=[]){
         if(tid&&!threadPeople(tid).includes(id))continue;
         const estimate=availabilityEstimate(value);
         if(!estimate){
-            if(records[id]){delete records[id];changed=true;}
+            // An explicit unknown is an assessment, not an availability constraint.
+            if(/^unknown[.!]?$/i.test(String(value||'').split('|',1)[0].trim())){
+                records[id]={assessment:'unknown',at,wallAt,revision,tid};changed=true;
+            }else if(records[id]){delete records[id];changed=true;}
         }else{
             records[id]={state:estimate.state,at,until:at+estimate.minutes*60000,wallAt,revision,tid};changed=true;
         }
@@ -1678,7 +1681,7 @@ function rememberAvailability(snapshot,states,writers=[]){
     // Bounded per mailbox, no accumulated state history. Do not delete a record
     // from a newer overlapping request merely because the older snapshot arrived late.
     for(const [id,r] of Object.entries(records))if(!contactById(id)||r.revision!==revision||
-        (r.wallAt<=wallAt&&!availabilityActive(r,revision,at))){delete records[id];changed=true;}
+        (r.wallAt<=wallAt&&r.assessment!=='unknown'&&!availabilityActive(r,revision,at))){delete records[id];changed=true;}
     return changed;
 }
 function splitDecisionReason(raw) {
@@ -1847,7 +1850,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
                 '- Output '+(replyDecision&&!planned?'the <responders> selection, then ':'')+'only messages inside <sms></sms> or [NO_REPLY] if nobody writes, followed by the required diagnostics.',
                 groupReasonRule(members,planned?'for permitted members who do not write (other members were already judged)':'even when some members reply'),
             ] : [job_allowsNoReply(tid)?'- Output only messages inside <sms></sms> or a decision tag with its diagnostic reason. '+DECISION_REASON_RULE:'- Output only messages inside <sms></sms>; no notes.']),
-            ...(job_allowsNoReply(tid)?[availabilityStateRule(statePeople,planned|| (job?.pfpSenders?new Set(job.pfpSenders):null))]:[]),
+            ...(job_allowsNoReply(tid)?[availabilityStateRule(statePeople,job?.pfpSenders?new Set(job.pfpSenders):null)]:[]),
             ']',
         );
     } else {
@@ -3894,8 +3897,8 @@ async function runQueue() {
                 const th0 = thread(job.tid);
                 const others = items.filter(x => x.sender !== 'user');
                 if(!notMine&&(others.length||nr||job.reacted)){
-                    // Respect an immediate preselected set: do not overwrite prior states of unassessed group members.
-                    const allowed=planned||(job.pfpSenders?new Set(job.pfpSenders):null);
+                    // State assessment is independent of the preselected writers. Only profile-specific events narrow the assessment roster.
+                    const allowed=job.pfpSenders?new Set(job.pfpSenders):null;
                     const states=allowed?new Map([...(decision.states||[])].filter(([n])=>allowed.has(stateSnapshot?.people?.[n-1]?.id))):decision.states;
                     if(rememberAvailability(stateSnapshot,states,[...others.map(x=>x.sender),...reactionWriters]))await persist();
                 }
@@ -5040,7 +5043,13 @@ async function maybeInitiate(reason) {
         const now = mainLinkEnabled()?storyNow():displayNow();
         const timing = idle ? idleStoryContext() : '';
         const seenRelationshipPeople=inheritanceEnabled()?new Set():undefined;
-        const statePeople=duePeople;
+        // A candidate group carries its whole roster for assessment, not only due starters.
+        // Non-due members preserve their own idle timers and cannot initiate early.
+        const statePeople=availabilityPeople(cands);
+        const stateActivity=Object.fromEntries(statePeople.map(p=>{
+            const r=st.idlePeople?.[p.id];
+            return [p.id,activity[p.id]||(r?{activityAt:r.activityAt,activityId:r.activityId}:null)];
+        }));
         const stateContext=availabilityHints(statePeople,now.getTime());
         const list = cands.map((c,i) => {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
@@ -5094,7 +5103,7 @@ async function maybeInitiate(reason) {
         const decision=splitDecisionReason(await callRaw(prompt,{type:"선톡 판단"}));
         if (store() !== st||linkEpoch!==mainLinkEpoch) return; // 판단 도중 다른 채팅 또는 연동 모드로 바뀌었으면 폐기
         const picks=parseIdleRoomPicks(decision.text,cands);
-        if(picks!==null)rememberAvailability(stateSnapshot,new Map([...decision.states].filter(([n])=>idleActivityMatches(st,statePeople[n-1]?.id,activity))));
+        if(picks!==null)rememberAvailability(stateSnapshot,new Map([...decision.states].filter(([n])=>idleActivityMatches(st,statePeople[n-1]?.id,stateActivity))));
         if (!picks?.length) {
             logDecision(picks?'선톡 없음':'선톡 판단 실패','',picks?decision.reason:'유효한 방 번호 선택 없음');
             await persist(); return;
@@ -7785,6 +7794,7 @@ function debugAvailabilityText(){
     const people=availabilityPeople([...visibleContacts(),...groupThreads(),...Object.keys(records).map(contactById)]);
     const rows=people.map(({id,name})=>{
         const r=records[id];
+        if(r?.assessment==='unknown'&&r.revision===revision&&now>=r.at)return name+' · 상태 불명 [확인됨]';
         if(!r?.state)return name+' · 저장된 상태 없음';
         const hasEnd=Number.isFinite(r.until)&&Number.isFinite(r.at)&&r.until>r.at&&r.until-r.at<=AVAILABILITY_MAX_MIN*60000;
         const status=availabilityActive(r,revision,now)?'유효':!hasEnd?'무효 · 종료 시각 없음':r.revision!==revision||now<r.at?'무효 · 기준 변경':'만료';
