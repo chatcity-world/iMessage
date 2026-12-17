@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.149';
+const ISM_VERSION = '3.34.150';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -3322,15 +3322,143 @@ function photoVersions(m) {
     if (selected >= 0) versions.splice(selected, 0, {src:m.img,w:m.iw,h:m.ih});
     return {versions, selected};
 }
-function applyPhotoVersion(m, versions, selected) {
+const PHOTO_VERSION_TTL = 12*60*60*1000;
+const PHOTO_CLEANUP_KEY = META_KEY + '_photo_cleanup';
+function applyPhotoVersion(m, versions, selected, now=Date.now()) {
     const p = versions[selected];
     if (!p?.src) return false;
     m.img = p.src; m.iw = p.w; m.ih = p.h;
     if (versions.length > 1) {
-        m.picHistory = versions.filter((_,i) => i !== selected);
+        m.picHistory = versions.filter((_,i) => i !== selected).map(p=>({...p,expiresAt:Number.isFinite(p.expiresAt)&&p.expiresAt>0?p.expiresAt:now+PHOTO_VERSION_TTL}));
         m.picChoice = selected;
     } else { delete m.picHistory; delete m.picChoice; }
     return true;
+}
+
+// Only remove files that were uploaded to our own image folder. Never unlink
+// arbitrary URLs, user uploads in other folders, or external-image-provider files.
+function ownedPhotoPath(value) {
+    const match=String(value||'').match(/^\/?(user\/images\/iMessage\/ism_\d+(?:_[a-z0-9]+)?\.jpg)$/);
+    return match?match[1]:'';
+}
+function photoRefKey(value) { return ownedPhotoPath(value)||value; }
+// Scan only when there are expired variants or queued files. Include both inboxes,
+// current settings, and active references outside the phone metadata.
+function usedPhotoRefs(roots,targets,skipHistory=false) {
+    const found=new Set(),seen=new WeakSet(),stack=[...roots];
+    const paths=[...targets].filter(x=>!!ownedPhotoPath(x));
+    while(stack.length&&found.size<targets.size) {
+        const v=stack.pop();
+        if(typeof v==='string') {
+            const key=photoRefKey(v);
+            if(targets.has(key))found.add(key);
+            // Also recognize absolute URL or embedded HTML references to our files.
+            if(!v.startsWith('data:'))for(const path of paths)if(!found.has(path)&&v.includes(path))found.add(path);
+        } else if(v&&typeof v==='object'&&!seen.has(v)) {
+            seen.add(v);
+            for(const [k,item] of Object.entries(v))if(k!==PHOTO_CLEANUP_KEY&&(!skipHistory||k!=='picHistory'))stack.push(item);
+        }
+    }
+    return found;
+}
+function photoCleanupRoots(c,meta) {
+    return [meta,c.extensionSettings,c.chat,c.characters,c.groups,c.powerUserSettings];
+}
+// Mutate only loaded phone histories. Legacy variants receive a fresh 12-hour
+// grace period, since v3.34.149 did not record when they were deselected.
+function expirePhotoVersions(meta,roots,now=Date.now()) {
+    let changed=false;
+    const expired=[],targets=new Set();
+    for(const key of [META_KEY,DETACHED_META_KEY])for(const th of Object.values(meta[key]?.threads||{}))for(const m of th.messages||[]) {
+        if(!m.pic||!m.img||!Array.isArray(m.picHistory))continue;
+        for(const p of m.picHistory)if(p?.src) {
+            if(!Number.isFinite(p.expiresAt)||p.expiresAt<=0){p.expiresAt=now+PHOTO_VERSION_TTL;changed=true;}
+            if(p.expiresAt<=now)targets.add(photoRefKey(p.src));
+        }
+        if(m.picHistory.some(p=>p?.src&&p.expiresAt<=now))expired.push(m);
+    }
+    if(!expired.length)return changed;
+    const protectedRefs=usedPhotoRefs(roots,targets,true);
+    for(const m of expired) {
+        const {versions,selected}=photoVersions(m);
+        const kept=[];let nextSelected=-1;
+        for(const [i,p] of versions.entries()) {
+            if(i===selected){nextSelected=kept.length;kept.push(p);continue;}
+            if(p.expiresAt>now||protectedRefs.has(photoRefKey(p.src))){kept.push(p);continue;}
+            const path=ownedPhotoPath(p.src);
+            if(path){const queue=meta[PHOTO_CLEANUP_KEY]||=(Object.create(null));if(!Object.prototype.hasOwnProperty.call(queue,path))queue[path]=now;}
+        }
+        if(kept.length!==versions.length&&nextSelected>=0){applyPhotoVersion(m,kept,nextSelected,now);changed=true;}
+    }
+    return changed;
+}
+let photoCleanupRunning=false;
+const PHOTO_CLEANUP_RETRY=15*60*1000;
+async function sweepPhotoVersions() {
+    if(photoCleanupRunning||document.visibilityState!=='visible')return;
+    const c=ctx(),meta=c.chatMetadata;
+    if(!meta)return;
+    photoCleanupRunning=true;
+    const alive=()=>ctx().chatMetadata===meta&&document.visibilityState==='visible';
+    const headers=()=>typeof c.getRequestHeaders==='function'?c.getRequestHeaders():{'Content-Type':'application/json'};
+    const saveMetadata=async()=>{if(!alive())return false;await c.saveMetadata();return alive();};
+    const post=async(url,body)=>{
+        const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),30000);
+        try{return await fetch(url,{method:'POST',headers:headers(),body:JSON.stringify(body),signal:controller.signal});}
+        finally{clearTimeout(timeout);}
+    };
+    try{
+        const now=Date.now();
+        const changed=expirePhotoVersions(meta,photoCleanupRoots(c,meta),now);
+        if(changed){rerender();if(!await saveMetadata())return;}
+        const queue=meta[PHOTO_CLEANUP_KEY];
+        if(!queue)return;
+        const due=Object.keys(queue).filter(path=>ownedPhotoPath(path)===path&&Number(queue[path])<=now);
+        if(!due.length)return;
+        // Persist the removal and pending file deletions before touching any file.
+        if(!changed&&!await saveMetadata())return;
+        const targets=new Set(due);
+        const localUsed=usedPhotoRefs(photoCleanupRoots(c,meta),targets);
+        const unreferenced=due.filter(path=>!localUsed.has(path));
+        // Read saved chat metadata once per deletion batch so copied/branched chats
+        // cannot lose their selected photos or shared wallpapers/profile photos.
+        let savedUsed=new Set(),canDelete=false;
+        if(unreferenced.length) {
+            try{
+                const r=await post('/api/chats/recent',{metadata:true});
+                if(!r.ok)throw Error('HTTP '+r.status);
+                const chats=await r.json();
+                if(!Array.isArray(chats)||!chats.length||chats.some(x=>!x||typeof x!=='object'||!('file_name' in x)))throw Error('Chat metadata unavailable');
+                const roots=chats.map(x=>x.chat_metadata).filter(Boolean);
+                if(!roots.length)throw Error('Chat metadata unavailable');
+                savedUsed=usedPhotoRefs(roots,new Set(unreferenced));
+                canDelete=true;
+            }catch(e){dlog('photo cleanup reference check failed',String(e?.message||e));}
+        }
+        if(!alive())return;
+        let dirty=false;
+        for(const path of due) {
+            if(!alive())break;
+            // If another chat still uses the same file, only remove our expired
+            // thumbnail, never the shared file. Try again when that reference is gone.
+            if(localUsed.has(path)||savedUsed.has(path)||usedPhotoRefs(photoCleanupRoots(ctx(),meta),new Set([path])).has(path)){
+                queue[path]=now+PHOTO_VERSION_TTL;dirty=true;continue;
+            }
+            if(!canDelete){queue[path]=now+PHOTO_CLEANUP_RETRY;dirty=true;continue;}
+            try{
+                const r=await post('/api/images/delete',{path});
+                const missing=r.status===404&&(await r.text()).trim()==='File not found';
+                if(!r.ok&&!missing)throw Error('HTTP '+r.status);
+                delete queue[path];dirty=true;
+                dlog('photo version expired',path);
+            }catch(e){queue[path]=now+PHOTO_CLEANUP_RETRY;dirty=true;dlog('photo cleanup retry',String(e?.message||e));}
+        }
+        if(dirty&&alive()){
+            if(!Object.keys(queue).length)delete meta[PHOTO_CLEANUP_KEY];
+            await saveMetadata();
+        }
+    }catch(e){dlog('photo cleanup failed',String(e?.message||e));}
+    finally{photoCleanupRunning=false;}
 }
 
 const PHOTO_REFERENCE_PRIORITY = "Prioritize the facial features and level of attractiveness of each person's reference image above all other facial appearance guidance.";
@@ -3456,7 +3584,7 @@ async function prepPhoto(file) {
             const headers = typeof c.getRequestHeaders === 'function' ? c.getRequestHeaders() : { 'Content-Type': 'application/json' };
             const r = await fetch('/api/images/upload', {
                 method: 'POST', headers,
-                body: JSON.stringify({ image: data.split(',')[1], format: 'jpg', ch_name: 'iMessage', filename: `ism_${Date.now()}` }),
+                body: JSON.stringify({ image: data.split(',')[1], format: 'jpg', ch_name: 'iMessage', filename: `ism_${Date.now()}_${uid()}` }),
             });
             if (r.ok) { const j = await r.json(); if (j?.path) return { src: '/' + String(j.path).replace(/^\/+/, ''), w: cv.width, h: cv.height }; }
         } catch (e) { dlog('photo upload fail', String(e?.message || e)); }
@@ -7911,11 +8039,13 @@ function openPhotoPicker(tid,id) {
     const st = store(), m = threadMessages(tid).find(x=>x.id===id);
     if (!m?.pic || !m.img || view!=='thread' || currentThread!==tid) return;
     $root.find('.ism-sheet, .ism-ctx').remove();
+    void sweepPhotoVersions();
     const $s = $(`<div class="ism-sheet ism-wallpaper-sheet ism-photo-picker"><div class="ism-sheet-box" role="dialog" aria-modal="true" aria-label="사진 재생성 및 선택">
-      <div class="ism-wall-head"><button type="button" data-photo-pick="close" aria-label="닫기"><svg viewBox="0 0 24 24" width="19" height="19" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><b>사진 재생성 및 선택</b><span aria-hidden="true"></span></div>
+      <div class="ism-wall-head"><span aria-hidden="true"></span><b>사진 재생성 및 선택</b><button type="button" data-photo-pick="close" aria-label="닫기"><svg viewBox="0 0 24 24" width="19" height="19" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
       <div class="ism-pick-photo-preview"></div>
       <div class="ism-pick-photo-nav"></div>
       <button type="button" class="ism-pick-photo-regenerate" data-photo-pick="regenerate"></button>
+      <p class="ism-pick-photo-note">미선택된 사진들은 12시간 내 영구 삭제됩니다.</p>
       <div class="ism-pick-photo-status" role="status" aria-live="polite"></div>
       <div class="ism-pick-photo-history"></div>
     </div></div>`);
@@ -9377,6 +9507,8 @@ jQuery(async () => {
     void retireOldNotificationWorker();
     addInputButton();
     checkPicPlugin().then(resumePics);
+    void sweepPhotoVersions();
+    setInterval(sweepPhotoVersions,60000);
     setTimeout(() => {
         const l = $launcher?.[0];
         if (!l) return dlog('launcher missing');
@@ -9406,6 +9538,7 @@ jQuery(async () => {
         setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); $('#ism_sumbox').empty(); }, 50);
         setTimeout(() => scanNpcs(), 3000); // 처음 여는 채팅이면 바로 인물 수집
         setTimeout(resumePics, 500);
+        setTimeout(sweepPhotoVersions, 600);
         setTimeout(scheduleDetect, 1200);
         setTimeout(initIdleClock, 6000);
     });
@@ -9438,7 +9571,7 @@ jQuery(async () => {
 
     document.addEventListener('visibilitychange', () => {
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
-        if (document.visibilityState === 'visible') initIdleClock();
+        if (document.visibilityState === 'visible') {initIdleClock();void sweepPhotoVersions();}
     });
     $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) { if(replyReasonPanel){closeReplyReasons(true);return;}if(captureState){closeCapture();return;}closePhone(); } });
     $(window).on('resize', () => { applyLauncher(); applyLook(); updateViewport(); });

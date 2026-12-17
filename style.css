@@ -2361,3 +2361,5 @@ html.ism-open #slk-mobile-footer {
 #ism-root .ism-photo-picker .ism-pick-photo-history:not(:empty){margin-top:18px}
 
 #ism-root .ism-ctx-photo-versions .ism-ctx-lift .ism-bubble.ism-photo{max-width:100%!important}
+
+#ism-root .ism-photo-picker .ism-pick-photo-note{margin:8px 0 0;padding:0;color:var(--ism-sub);font:400 12px/17px var(--ism-font);text-align:center}
