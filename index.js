@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.138';
+const ISM_VERSION = '3.34.139';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1520,7 +1520,8 @@ function timeContext(tid, now) {
     return `Time: story time is about ${fmtForPrompt(now)}` + (last ? `; the last text on ${userName()}'s phone was at ${fmtForPrompt(last)} (the clock can't go back)` : '') + '.';
 }
 
-const GROUP_PARTICIPATION_RULE='Decide separately for EVERY member before writing: would they actually check their phone at their own local time, and would they choose to participate in this conversation? Being in a group, being mentioned, another member replying, or being free does not mean they will answer. A sleeping or occupied member can stay absent while others talk; a reader may simply have nothing to add. Do not produce one reply per member or force a fixed number of writers. All, some, one or none may respond when justified.';
+const GROUP_PARTICIPATION_RULE='Each member has their own local time, commitments, phone habits, mood and relationships. People who have time and something to say can join the conversation naturally, including responding to other members. Someone sleeping, in class, working, training, occupied with plans or simply uninterested may leave the chat unread or read quietly while others talk.';
+const GROUP_FLOW_RULE='Group members have their own lives and relationships with one another beyond the user. They can address each other, bring up their own topics, joke, ask questions, coordinate plans, interrupt and double-text. Let back-and-forth exchanges unfold naturally over multiple turns when the topic and personalities support it, even without any new message from the user.';
 function groupSelectionRule(roster){
     return 'First output <responders>comma-separated roster numbers of the people who will participate in this reply window</responders>, or <responders>NONE</responders>. Numbers: '+roster.map((p,i)=>(i+1)+'='+p.name).join(', ')+'. Select only people who would actually send a text, react or perform an action in THIS room at that time. Others stay silent.';
 }
@@ -1821,11 +1822,12 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
             ...membershipNotices(tid, viewers),
             `Task: ${task}`, '',
             'Rules:',
-            `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Not everyone replies; whoever naturally would. Everyone in the group is an equal member.`,
-            '- Group flow: members can start topics, interrupt, double-text and talk to each other without the user. Natural lengths and turn order; not everyone must reply.',
-            ...(replyDecision?[GROUP_PARTICIPATION_RULE,...(planned?[
+            `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Everyone in the group is an equal member.`,
+            '- Group flow: '+GROUP_FLOW_RULE,
+            '- '+GROUP_PARTICIPATION_RULE,
+            ...(replyDecision?(planned?[
                 'The existing reply-time decision permits only these members in this window: '+(members.filter(m=>planned.has(m.id)).map(m=>m.name).join(', ')||'NONE')+'. Other members must not text, react, change anything or leave in this window. Permitted members may still choose silence if circumstances changed.',
-            ]:[groupSelectionRule(members)])]:[]),
+            ]:[groupSelectionRule(members)]):[]),
             groupProfileRule(tid),
             groupMentionRule(tid),
             '- A member may voluntarily leave if strongly justified by their personality and the conversation (not routine silence or minor annoyance). After any farewell, output one line "Name: [LEAVE: brief reason and feeling]" inside <sms>. Only the actual member may leave; no further messages from them after leaving. Do not force a departure.',
@@ -4360,7 +4362,7 @@ async function fillMissingTr(tid) {
 
 function initiateTask(tid) {
     const tc = contactById(tid);
-    if (tc?.type === 'group') return 'Someone in the group starts a conversation (or continues it) on their own initiative, based on the current story situation and time of day. Write those messages.';
+    if (tc?.type === 'group') return 'A member has something to share, ask or say to another member or the group, or picks up an existing topic on their own initiative, based on their relationships, current circumstances and time of day. Members may talk directly to one another; the user need not be the subject, recipient or catalyst. Write the naturally unfolding exchange, with follow-up turns from those who would actually participate.';
     return `${tc?.name} decides to text ${userName()} on their own initiative, based on the current story situation, time of day and their relationship. Write that text.`;
 }
 
@@ -5026,15 +5028,18 @@ async function maybeInitiate(reason) {
             .flatMap(id => threadMessages(id).slice(-4).map(m => ({ m, s: lineForPrompt(m, id) })))
             .sort((a,b)=>comparePhoneMessages(a.m,b.m)).slice(idle ? -6 : -12).map(x => idle ? x.s.slice(0, 200) : x.s).join('\n');
         const routineHints=routineHintsForCandidates(statePeople);
+        const hasGroup=cands.some(c=>c.type==='group');
+        const groupPickRule=hasGroup?'Group chats are independent social conversations: an eligible starter may naturally contact ANY member (not necessarily the user), share something, joke, ask a question, discuss shared plans or continue a topic with other members. The user need not be involved or have texted recently. Consider their relationships, current commitments and phone access; a member may be physically with the user and still naturally text the group. Choose a group when its own conversation has a natural reason to happen.':'';
         const prompt = idle ? [
-            `Who would naturally text ${userName()} now, if anyone?`,
+            hasGroup?`Which listed chat would naturally have a new message now, if any?`:`Who would naturally text ${userName()} now, if anyone?`,
             `Latest story: ${story || '(none)'}`,
             texts ? `Recent texts: ${texts}` : '',
             timing,
             detachedMessengerRule(),
             `Candidates:\n${list}`,
             stateContext,routineHints,
-            'Pick only someone physically apart from the user, realistically available according to their own routine and current story, with a natural reason to text. Never assume a task finished or advance time merely to justify a text. If busy, asleep, together, or no reason, pick NONE. Do not repeat old messages.',
+            'Consider realistically available starters according to their own routines and current situation, with a natural reason to text. For a private chat, the starter must be physically apart from the user and have a reason to contact the user. Never assume a task finished or advance time merely to justify a text. If no candidate would text, pick NONE. Do not repeat old messages.',
+            groupPickRule,
             'Pick a listed chat only if one of its eligible starters would text; other members cannot initiate. Output <pick>exact chat name</pick> or <pick>NONE</pick>.',
             DECISION_REASON_RULE,availabilityStateRule(statePeople),
         ].filter(Boolean).join('\n') : [
@@ -5043,13 +5048,14 @@ async function maybeInitiate(reason) {
             texts ? `Latest texts on ${userName()}'s phone:\n${texts}\n` : '',
             timeContext('',now),
             detachedMessengerRule(),
-            mainLinkEnabled()?`Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day) and their relationships and earlier texts, would one of these people realistically text ${userName()} on their own right now?`:`Based on the phone conversations, relationships, routines and actual time, would anyone realistically text ${userName()} now?`,
+            mainLinkEnabled()?`Based on the latest story (where everyone is, who is with ${userName()}, what they are doing, time of day), relationships and earlier texts, would a listed chat naturally have a new message now?`:`Based on the phone conversations, relationships, routines and actual time, would a listed chat naturally have a new message now?`,
             list,
             stateContext,routineHints,
             'Consider each candidate’s own occupation, routine, day/time and texting habits; current scenes and plans override typical patterns. No invented completed events or forced check-ins.',
             reason === 'texting' ? `${userName()} recently sent a text.` : '',
             reason === 'return' ? `${userName()} just picked up their phone again after a while of no texting. Time may have passed in the story since the last text — someone may text about what happened meanwhile (finished practice, got home, etc.), or nobody.` : '',
-            `Only someone who is NOT physically with ${userName()} at the moment can text. Pick someone if it would be natural right now (they think of ${userName()}, want to tell/ask something, follow up on something from the story or earlier texts, keep a chat going, are bored, it has been a while). If nobody would, say NONE.`,
+            `For a private chat, pick a starter who is physically apart from ${userName()} and has a natural reason to contact them right now (something to share/ask, a follow-up, or ordinary conversation). If no candidate would naturally text, say NONE.`,
+            groupPickRule,
             'Pick a listed chat only if one of its eligible starters would text. Output <pick>exact chat name</pick> or <pick>NONE</pick>.',
             DECISION_REASON_RULE,availabilityStateRule(statePeople),
         ].filter(Boolean).join('\n');
@@ -5077,13 +5083,15 @@ async function maybeInitiate(reason) {
             (mainLinkEnabled()&&(st.lastMainAt||0)>mainAt)||(!mainLinkEnabled()&&st.threads?.[c.id]?.pending))return;
         const starters=threadPeople(c.id).filter(id=>dueIds.has(id)&&idleActivityMatches(st,id,activity));
         if(!starters.length)return;
-        const task = c.id === openTid
-            ? (c.type === 'group'
-                ? `${userName()} has not sent a new message in the group chat for a while. The members keep the conversation going on their own — reacting to each other, continuing a topic, or starting a new one — like a real group chat, always with something new (nothing already said or agreed). Write those messages, or output [NO_REPLY] if nobody has anything new.`
-                : `${userName()} hasn't replied for a bit. ${c.name} sends a follow-up text on their own only if they have something NEW to say (add something, or bring up something new — not repeating anything already said or agreed). If not, output [NO_REPLY].`)
+        const group=c.type==='group';
+        const task = !group&&c.id === openTid
+            ? `${userName()} hasn't replied for a bit. ${c.name} sends a follow-up text on their own only if they have something NEW to say (add something, or bring up something new — not repeating anything already said or agreed). If not, output [NO_REPLY].`
             : initiateTask(c.id);
+        const spontaneous=group
+            ? ' Only '+starters.map(threadName).join(', ')+' may start this spontaneous exchange. Once a starter texts, other available members can naturally join and respond to each other in successive turns. Busy members may be absent or read quietly. If none of the starters has a natural reason to text, output [NO_REPLY].'
+            : ' Only '+starters.map(threadName).join(', ')+' may start this spontaneous exchange. They are not with '+userName()+' right now. If they would not naturally text now, output [NO_REPLY].';
         generateTexts(c.id,
-            task + ' Only '+starters.map(threadName).join(', ')+' may start this spontaneous exchange. Other group members may naturally reply AFTER an eligible starter sends a new text. If none of the starters would text, output [NO_REPLY].' + (timing ? ` ${timing} Set [TIME] to the natural current in-story time.` : '') + ` They are not with ${userName()} right now. If, after all, they would not text now, output [NO_REPLY].`,
+            task + spontaneous + (timing ? ` ${timing} Set [TIME] to the natural current in-story time.` : ''),
             { notify: true, allowNoReply: true, contextualTime: idle, fromMainLink:reason==='story',idleStarters:starters,idleActivity:activity });
     } catch (e) {
         dlog('auto error', String(e?.message || e).slice(0, 120));
