@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.162';
+const ISM_VERSION = '3.34.163';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -5195,8 +5195,8 @@ function detachedForeground(st,now=Date.now()){
     if(mainLinkEnabled()||!st||!settings().enabled||document.visibilityState!=='visible')return;
     const fresh=foregroundMailbox!==st;
     const saved=Number(st.lastForegroundAt)||0;
-    // The extension's explicit OFF/ON boundary is global, but mailboxes are per chat.
-    // Never replay time before the latest enable, even from an older mailbox.
+    // Explicit enable and linkage transitions are global, but mailboxes are per chat.
+    // Never replay time before the latest mode boundary, even from an older mailbox.
     const enabledSince=Number(settings().offlineEnabledSince)||0;
     const last=saved?Math.max(saved,enabledSince):0;
     if(st.offlineGap&&st.offlineGap.from<enabledSince)delete st.offlineGap;
@@ -5220,9 +5220,9 @@ function detachedBackground(){
     st.lastForegroundAt=Date.now();
     void persist();
 }
-function onIMessageEnabledChanged(s,now=Date.now()){
-    // OFF ends the independent simulation rather than starting an absence.
-    // ON starts a new boundary, including when enabled inside linked mode.
+function resetIndependentAbsenceBoundary(s,now=Date.now()){
+    // Explicit enable or mode switches end the old simulation window instead
+    // of starting an absence. Only real foreground/background events count.
     s.offlineEnabledSince=now;
     foregroundMailbox=null;
     const st=ctx().chatMetadata?.[DETACHED_META_KEY];
@@ -6448,10 +6448,9 @@ function resetPhoneWork() {
     pfpEpoch++;hideBanner();
 }
 function onMainLinkChanged() {
-    // Entering linked mode while enabled begins a genuine independent absence.
-    // Record the exact switch instead of the last minute heartbeat.
-    const detached=ctx().chatMetadata?.[DETACHED_META_KEY];
-    if(mainLinkEnabled()&&settings().enabled&&detached)detached.lastForegroundAt=Date.now();
+    // Linked-mode time is not independent-mode absence in either direction.
+    resetIndependentAbsenceBoundary(settings());
+    save();
     resetPhoneWork();
     closePhone();resumeThread=null;currentThread=null;renderedTid=null;
     replyDrafts.clear();inlineDrafts.clear();
@@ -9927,7 +9926,7 @@ function buildSettings() {
         if (this.type === 'checkbox') s[k] = this.checked;
         else if (this.type === 'number') s[k] = Number(this.value);
         else s[k] = this.value;
-        if(k==='enabled'&&before!==s[k])onIMessageEnabledChanged(s);
+        if(k==='enabled'&&before!==s[k])resetIndependentAbsenceBoundary(s);
         save();
         if(k==='injectToMain'&&before!==s[k]){
             $s.find('#ism_main_off_options').toggle(!s.injectToMain);
