@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.143';
+const ISM_VERSION = '3.34.144';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1960,6 +1960,14 @@ function refreshConnectionProfiles() {
     }
     select.value = selected;
 }
+const TEXT_PROFILE_TIMEOUT_MS=120000;
+async function textProfileDeadline(request){
+    let timer;
+    try{return await Promise.race([request,new Promise((_,reject)=>{
+        timer=setTimeout(()=>reject(new Error('연결 프로필이 2분 안에 응답하지 않았어요.')),TEXT_PROFILE_TIMEOUT_MS);
+    })]);}
+    finally{clearTimeout(timer);}
+}
 async function callConnectionProfile(prompt, image, rec) {
     const c = ctx(), id = settings().connectionProfile;
     const service = c.ConnectionManagerRequestService;
@@ -1975,7 +1983,10 @@ async function callConnectionProfile(prompt, image, rec) {
     const input = image ? [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: image } }] }] : prompt;
     try {
         dlog('connection profile request', profile.name, profile.model || '(default model)');
-        const result = await service.sendRequest(id, input, maxTokens, { stream: false, extractData: true, includePreset: true, includeInstruct: false });
+        const request = service.sendRequest(id, input, maxTokens, { stream: false, extractData: true, includePreset: true, includeInstruct: false });
+        // A stalled text request must release the reply/auto work lock. The provider
+        // may still finish remotely; ignore late results and do not auto-retry it.
+        const result = image ? await request : await textProfileDeadline(request);
         recordProviderUsage(rec,result);
         if (typeof result?.content !== 'string') throw new Error('연결 프로필 응답이 올바르지 않아요.');
         dlog('connection profile success', profile.name, profile.model || '(default model)');
@@ -4072,6 +4083,8 @@ async function runQueue() {
         typingThread = null;
         rerender();
     }
+    // A due user reply takes precedence over starting a new summary batch.
+    if(!mainLinkEnabled()&&processDetachedReplies())return;
     void runSummaries().finally(()=>{
         if(!mainLinkEnabled()&&processDetachedReplies())return;
         // A busy conversation may occupy every 30-second timer tick. Check the
@@ -4160,7 +4173,7 @@ async function summarizeThread(tid, force = false) {
 }
 
 async function runSummaries() {
-    if (!settings().summaryEnabled || summarizing || apiPaused()) return;
+    if (!settings().summaryEnabled || summarizing || apiPaused() || hasDueDetachedReply()) return;
     summarizing = true;
     const expectedStore=store(),epoch=mainLinkEpoch;
     try {
@@ -4171,15 +4184,16 @@ async function runSummaries() {
         const batch = Math.max(2,+settings().summaryBatch||10);
         for (const [tid,count] of counts) if (count>=batch) summaryPending.add(tid);
         while (summaryPending.size) {
-            if (ourGenerating || queue.length) break;
+            if (ourGenerating || queue.length || hasDueDetachedReply()) break;
             await waitMainIdle();
-            if(store()!==expectedStore||mainLinkEpoch!==epoch||!summaryPending.size)break;
+            if(store()!==expectedStore||mainLinkEpoch!==epoch||!summaryPending.size||hasDueDetachedReply())break;
             const tid = summaryPending.values().next().value;
             summaryPending.delete(tid);
             await summarizeThread(tid);
         }
     } finally {
         summarizing = false;
+        if(hasDueDetachedReply())processDetachedReplies();
     }
 }
 
@@ -4369,7 +4383,7 @@ async function fillMissingTr(tid) {
         if (got) { rerender(); await persist(); }
     } catch (e) {
         dlog('tr fill fail', String(e?.message || e).slice(0, 120));
-    } finally { trFilling = false; }
+    } finally { trFilling = false; if(hasDueDetachedReply())processDetachedReplies(); }
 }
 
 function initiateTask(tid) {
@@ -4577,11 +4591,22 @@ function nextDetachedReply(st,now=Date.now()){
     }
     return {picked,changed,nextAt};
 }
+function hasDueDetachedReply(st=store(),now=Date.now()){
+    if(mainLinkEnabled()||!settings().enabled||!settings().autoReply||!st)return false;
+    return Object.entries(st.threads||{}).some(([tid,th])=>{
+        if(!th.pending||th.messages?.at(-1)?.sender!=='user')return false;
+        const c=contactById(tid),r=th.detachedReply;
+        if(!c||(c.type==='group'&&!threadPeople(tid).length)||r?.serverOwned||r?.serverAttempted)return false;
+        return r?.state!=='waiting'||!Number.isFinite(r.dueAt)||r.dueAt<=now;
+    });
+}
 function processDetachedReplies(){
     clearTimeout(detachedReplyWake);detachedReplyWake=null;
     if(mainLinkEnabled()||!settings().enabled||!settings().autoReply||!available()||apiPaused()||document.visibilityState!=='visible')return false;
     if(detachedReplyPreparing)return true;
-    if(mainBusy()||ourGenerating||queue.length||autoBusy||summarizing||trFilling||pendingTranslations||npcScanning||pfpBusy)return false;
+    // Do not launch new background work on a tick with a due user reply.
+    // Avatar signature/description scanning uses separate services, not the SMS text model.
+    if(mainBusy()||ourGenerating||queue.length||autoBusy||summarizing||trFilling||pendingTranslations||npcScanning)return hasDueDetachedReply();
     const st=store(),epoch=mainLinkEpoch;
     if(!st)return false;
     const {picked,changed,nextAt}=nextDetachedReply(st);
@@ -4607,7 +4632,7 @@ function processDetachedReplies(){
                     plan=parseDetachedReplyPlan(raw,plannedAt,roster);
                     if(!plan){const detail=splitDecisionReason(raw).reason;if(detail)planFailure='판단 태그 오류 · '+detail;}
                 }
-                catch(e){noteApiError(e);planFailure='답장 시각을 판단하는 요청에 실패했어요.';dlog('detached reply planning error',String(e?.message||e));}
+                catch(e){noteApiError(e);const msg=String(e?.message||e);planFailure=msg==='연결 프로필이 2분 안에 응답하지 않았어요.'?msg:'답장 시각을 판단하는 요청에 실패했어요.';dlog('detached reply planning error',msg);}
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
                 if(plan)rememberAvailability(stateSnapshot,plan.states);
                 if(!plan||plan.silent){
@@ -4988,7 +5013,7 @@ async function initiatePfp(st) {
             generateTexts(route.tid,task,{allowNoReply:true,pfpSenders:route.senders,pfpStore:st,pfpEpoch:epoch,pfpEvents:snapshot});
         }
     }catch(e){dlog('pfp auto error',String(e?.message||e));noteApiError(e);}
-    finally{autoBusy=false;}
+    finally{autoBusy=false;if(hasDueDetachedReply())processDetachedReplies();}
 }
 
 function parseIdleRoomPicks(raw,rooms){
@@ -5014,6 +5039,7 @@ async function maybeInitiate(reason) {
     const st = store();
     if (!st) return;
     if (document.visibilityState !== 'visible') return;
+    if(hasDueDetachedReply(st)){processDetachedReplies();return;}
     if(reason==='pfp')return initiatePfp(st);
     const idle = reason === 'idle' || reason === 'return';
     const initialized=ensureIdleClock(st);
@@ -5133,6 +5159,7 @@ async function maybeInitiate(reason) {
         noteApiError(e);
     } finally {
         autoBusy = false;
+        if(hasDueDetachedReply())processDetachedReplies();
     }
 }
 
@@ -7906,7 +7933,10 @@ function currentReplyReasonHistory(tid,st=store()){
     }
     else if(r?.state==='waiting'&&Number.isFinite(r.dueAt)&&now-r.dueAt>120000){status='failed';reason='예약 시간이 지났지만 답장이 생성되지 않았어요. 캐릭터의 사유는 확인되지 않았어요.';}
     else if(now-at<120000)return history;
-    else if(r?.state==='plan'||r?.state==='sending'||replyTimers[tid]||typingThread===tid||queue.some(j=>j.tid===tid&&mainLinkJobValid(j)))reason='답장 처리가 아직 끝나지 않았어요. 캐릭터의 사유는 확인되지 않았어요.';
+    else if(r?.state==='plan'||r?.state==='sending'||replyTimers[tid]||typingThread===tid||queue.some(j=>j.tid===tid&&mainLinkJobValid(j))){
+        const blocker=document.visibilityState!=='visible'?'화면 복귀':mainBusy()?'메인 채팅 생성':typingThread===tid?'문자 생성':detachedReplyPreparing?'답장 시각 판단':pendingTranslations?'유저 문자 번역':ourGenerating||queue.length?'다른 채팅의 문자 생성':autoBusy?'선톡 판단':summarizing?'대화 요약':trFilling?'누락 번역':npcScanning?'NPC 감지':'';
+        reason=blocker?blocker+' 처리를 기다리는 중이에요. 캐릭터의 사유는 아직 확인되지 않았어요.':'답장 처리 순서를 기다리는 중이에요. 캐릭터의 사유는 아직 확인되지 않았어요.';
+    }
     else if(r?.state==='waiting')return history;
     else if(th.seenId===last.id){status='seen';reason='읽음은 기록됐지만 당시 미응답 사유는 저장되지 않았어요.';}
     else if(th.pending)reason='미응답 상태로 남아 있어요. 당시 판단 사유는 저장되지 않았어요.';
