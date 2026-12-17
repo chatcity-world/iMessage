@@ -2373,13 +2373,21 @@ html.ism-open #slk-mobile-footer {
 #ism-root .ism-user-photo-draft .ism-draft-input:focus{border-color:var(--ism-blue,#007aff)}
 #ism-root .ism-user-photo-draft .ism-draft-input::placeholder{color:var(--ism-sub)}
 #ism-root .ism-user-photo-draft .ism-draft-people{margin:14px 0 2px}
-#ism-root .ism-user-photo-draft .ism-draft-label{color:var(--ism-text);font:600 14px/20px var(--ism-font);margin-bottom:8px}
+#ism-root .ism-user-photo-draft .ism-draft-label{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--ism-text);font:600 14px/20px var(--ism-font);margin-bottom:8px}
+#ism-root .ism-user-photo-draft .ism-draft-count{color:var(--ism-sub);font:400 12px/18px var(--ism-font);font-variant-numeric:tabular-nums}
 #ism-root .ism-user-photo-draft .ism-draft-people-list{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px}
 #ism-root .ism-user-photo-draft .ism-draft-person{display:inline-flex;align-items:center;gap:6px;padding:4px 6px 4px 10px;background:var(--ism-them);border-radius:18px;color:var(--ism-text);font:500 13px/20px var(--ism-font)}
 #ism-root .ism-user-photo-draft .ism-draft-person button{display:grid!important;place-items:center;width:23px!important;height:23px!important;min-height:0!important;padding:0!important;border:0!important;border-radius:50%;background:transparent!important;color:var(--ism-sub)!important;font:400 20px/20px var(--ism-font)!important}
 #ism-root .ism-user-photo-draft .ism-draft-no-person,#ism-root .ism-user-photo-draft .ism-draft-limit{color:var(--ism-sub);font:400 12px/18px var(--ism-font)}
 #ism-root .ism-user-photo-draft .ism-draft-limit:not(:empty){margin-top:6px}
-#ism-root .ism-user-photo-draft .ism-draft-add-person{box-sizing:border-box;width:100%;padding:9px 10px;min-height:40px;border:1px solid var(--ism-line);border-radius:10px;background:var(--ism-bg);color:var(--ism-text);font:400 16px/21px var(--ism-font)}
+#ism-root .ism-user-photo-draft .ism-draft-select-wrap{position:relative;width:100%}
+#ism-root#ism-root .ism-user-photo-draft .ism-draft-add-person{display:block!important;box-sizing:border-box;width:100%;padding:9px 36px 9px 11px!important;min-height:40px;border:1px solid rgba(142,142,147,.30)!important;border-radius:10px!important;background:var(--ism-bg)!important;color:var(--ism-sub)!important;font:400 16px/21px var(--ism-font)!important;-webkit-appearance:none!important;appearance:none!important;box-shadow:none!important;outline:none!important}
+#ism-root .ism-user-photo-draft .ism-draft-add-person option{color:var(--ism-text);background:var(--ism-bg)}
+#ism-root .ism-user-photo-draft .ism-draft-add-person option[value=""]{color:var(--ism-sub)}
+#ism-root#ism-root .ism-user-photo-draft .ism-draft-add-person:focus-visible{outline:2px solid var(--ism-blue,#007aff)!important;outline-offset:2px}
+#ism-root .ism-user-photo-draft .ism-draft-select-chevron{position:absolute;top:50%;right:10px;width:19px;height:19px;transform:translateY(-50%);pointer-events:none;color:var(--ism-sub)}
+#ism-root#ism-root .ism-user-photo-draft .ism-draft-add-person:disabled{opacity:.48;cursor:default}
+#ism-root .ism-user-photo-draft .ism-draft-add-person:disabled+.ism-draft-select-chevron{opacity:.48}
 #ism-root .ism-user-photo-draft .ism-draft-regenerate{background:var(--ism-them)!important;color:var(--ism-text)!important}
 #ism-root .ism-user-photo-draft .ism-draft-regenerate .ism-spin{border-color:var(--ism-line);border-top-color:var(--ism-sub)}
 #ism-root .ism-user-photo-draft .ism-pick-photo-nav button{font-size:25px!important;line-height:1!important}
