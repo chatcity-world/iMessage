@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.144';
+const ISM_VERSION = '3.34.145';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1960,14 +1960,6 @@ function refreshConnectionProfiles() {
     }
     select.value = selected;
 }
-const TEXT_PROFILE_TIMEOUT_MS=120000;
-async function textProfileDeadline(request){
-    let timer;
-    try{return await Promise.race([request,new Promise((_,reject)=>{
-        timer=setTimeout(()=>reject(new Error('연결 프로필이 2분 안에 응답하지 않았어요.')),TEXT_PROFILE_TIMEOUT_MS);
-    })]);}
-    finally{clearTimeout(timer);}
-}
 async function callConnectionProfile(prompt, image, rec) {
     const c = ctx(), id = settings().connectionProfile;
     const service = c.ConnectionManagerRequestService;
@@ -1983,10 +1975,9 @@ async function callConnectionProfile(prompt, image, rec) {
     const input = image ? [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: image } }] }] : prompt;
     try {
         dlog('connection profile request', profile.name, profile.model || '(default model)');
-        const request = service.sendRequest(id, input, maxTokens, { stream: false, extractData: true, includePreset: true, includeInstruct: false });
-        // A stalled text request must release the reply/auto work lock. The provider
-        // may still finish remotely; ignore late results and do not auto-retry it.
-        const result = image ? await request : await textProfileDeadline(request);
+        // Slow responses are still live requests. Never abandon a valid reply
+        // or send a duplicate request just because local time has passed.
+        const result = await service.sendRequest(id, input, maxTokens, { stream: false, extractData: true, includePreset: true, includeInstruct: false });
         recordProviderUsage(rec,result);
         if (typeof result?.content !== 'string') throw new Error('연결 프로필 응답이 올바르지 않아요.');
         dlog('connection profile success', profile.name, profile.model || '(default model)');
@@ -4632,7 +4623,7 @@ function processDetachedReplies(){
                     plan=parseDetachedReplyPlan(raw,plannedAt,roster);
                     if(!plan){const detail=splitDecisionReason(raw).reason;if(detail)planFailure='판단 태그 오류 · '+detail;}
                 }
-                catch(e){noteApiError(e);const msg=String(e?.message||e);planFailure=msg==='연결 프로필이 2분 안에 응답하지 않았어요.'?msg:'답장 시각을 판단하는 요청에 실패했어요.';dlog('detached reply planning error',msg);}
+                catch(e){noteApiError(e);planFailure='답장 시각을 판단하는 요청에 실패했어요.';dlog('detached reply planning error',String(e?.message||e));}
                 if(!detachedReservationValid(st,tid,th,r,epoch))return;
                 if(plan)rememberAvailability(stateSnapshot,plan.states);
                 if(!plan||plan.silent){
@@ -7931,7 +7922,7 @@ function currentReplyReasonHistory(tid,st=store()){
         if(r.reason||r.dueAt-(r.sinceAt||at)>60000)return [...history,{at:r.plannedAt||r.sinceAt||at,status:'deferred',reason:r.reason||'답장을 기다리는 중이에요. 당시 사유는 기록되지 않았어요.'}];
         return history;
     }
-    else if(r?.state==='waiting'&&Number.isFinite(r.dueAt)&&now-r.dueAt>120000){status='failed';reason='예약 시간이 지났지만 답장이 생성되지 않았어요. 캐릭터의 사유는 확인되지 않았어요.';}
+    else if(r?.state==='waiting'&&Number.isFinite(r.dueAt)&&now-r.dueAt>120000){reason='예약 시간이 지나 답장 처리 순서를 기다리는 중이에요. 캐릭터의 사유는 아직 확인되지 않았어요.';}
     else if(now-at<120000)return history;
     else if(r?.state==='plan'||r?.state==='sending'||replyTimers[tid]||typingThread===tid||queue.some(j=>j.tid===tid&&mainLinkJobValid(j))){
         const blocker=document.visibilityState!=='visible'?'화면 복귀':mainBusy()?'메인 채팅 생성':typingThread===tid?'문자 생성':detachedReplyPreparing?'답장 시각 판단':pendingTranslations?'유저 문자 번역':ourGenerating||queue.length?'다른 채팅의 문자 생성':autoBusy?'선톡 판단':summarizing?'대화 요약':trFilling?'누락 번역':npcScanning?'NPC 감지':'';
