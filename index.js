@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.163';
+const ISM_VERSION = '3.34.164';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -2988,12 +2988,13 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null, fromMainLink = false, idleStarters = null, idleActivity = null, idleBatch = false, offline = null } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null, fromMainLink = false, idleStarters = null, idleActivity = null, idleBatch = false, offline = null, catchupWait = false } = {}) {
     const linked = !retryCheck?.detached && (fromMainLink || storyTransferActive || currentOrigin != null || Number.isInteger(fromUserIdx));
     if (linked && !mainLinkEnabled()) return;
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
     if(offline)offline={...offline,enabledSince:Number(settings().offlineEnabledSince)||0};
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, idleStarters, idleActivity, idleBatch, offline, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, phoneClearEpoch:threadClearEpoch(store(),tid), origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    const catchupLock=offline||catchupWait?{boundary:Number(settings().offlineEnabledSince)||0}:null;
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, idleStarters, idleActivity, idleBatch, offline, catchupLock, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, phoneClearEpoch:threadClearEpoch(store(),tid), origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     pumpPhoneQueue();
 }
@@ -4303,11 +4304,14 @@ function pumpPhoneQueue(){
         const index=queue.findIndex(j=>!roomOccupied(j.tid));
         if(index<0)break;
         const job=queue.splice(index,1)[0];
-        if(!mainLinkJobValid(job))continue;
+        if(!mainLinkJobValid(job)){if(job.catchupLock)rerender();continue;}
         activePhoneJobs.set(job.tid,job);
         ourGenerating=true;
         void runPhoneJob(job).catch(e=>dlog('room job error',String(e?.message||e))).finally(()=>{
             if(activePhoneJobs.get(job.tid)===job){
+                // Paint all delivered messages before releasing the composer.
+                // The job stays registered until this render has finished.
+                if(job.catchupLock){try{rerender();}catch(e){dlog('catchup render error',String(e?.message||e));}}
                 activePhoneJobs.delete(job.tid);
                 setTyping(job.tid,false);
             }
@@ -4942,19 +4946,24 @@ function processDetachedReplies(){
                 return;
             }
             const gap=st.offlineGap,last=th.messages.at(-1),lastAt=phoneMessageCreated(last)||0;
+            // Preserve the lock if an old reply became due while the return
+            // planning request was running, even if its timestamp is live.
+            const catchupWait=!!(gap&&r.sinceAt<=gap.from&&lastAt<=gap.from&&r.dueAt<=Date.now());
             const at=gap&&r.dueAt<=gap.to&&lastAt<=gap.from?Math.max(gap.from,r.dueAt,lastAt):null;
             const offline=at!==null&&at<=gap.to?{at,end:gap.to,lastId:last?.id||null,reply:true}:null;
             const elapsed=Math.max(0,Math.floor(((offline?.at??Date.now())-r.sinceAt)/60000));
             currentOrigin=null;currentOriginKey=null;
             generateTexts(tid,
                 `Reply to the user's unanswered messages in this chat, including any additional messages received while waiting. This reply window was scheduled earlier; ${elapsed} actual minutes have passed since the first message. Write the natural replies ${offline?'at the historical device time '+toStamp(new Date(at))+' during the user’s absence, not at their return time. Treat later events as unknown. Text only, no reaction, photo or group changes.':'now, using the latest conversation and current device time.'} Only if nobody would reply in the circumstances at that time, output [NO_REPLY] or [SEEN]; do not invent completed events.`,
-                {allowNoReply:true,offline,retryCheck:{store:st,thread:th,reservation:r,detached:true}});
+                {allowNoReply:true,offline,catchupWait,retryCheck:{store:st,thread:th,reservation:r,detached:true}});
         }catch(e){dlog('detached reply scheduling error',String(e?.message||e));}
         finally{
             if(preparingReplyRooms.get(tid)===r)preparingReplyRooms.delete(tid);
             detachedReplyPreparing=preparingReplyRooms.size>0;
-            if(st.offlineGap)rerender();
+            // A room may have moved directly from planning into a queued job.
+            // Repaint only after its next dispatch has been claimed.
             pumpPhoneQueue();
+            if(st.offlineGap)rerender();
             // No additional API call until a new plan or the actual reserved due time.
             if(store()===st&&mainLinkEpoch===epoch&&!mainLinkEnabled())processDetachedReplies();
         }
@@ -5286,9 +5295,8 @@ async function maybeOfflineCatchup(st){
         const raw=await callRaw(prompt,{type:'부재 중 선톡 판단'});
         if(!valid()||!settings().autoFirst)return;
         const picks=parseOfflinePicks(raw,rooms,gap);
-        // Consume the window once. Failed/malformed planning falls back to
-        // normal live checks rather than repeatedly replaying the same gap.
-        delete st.offlineGap;
+        // Register all selected jobs before clearing the window. The room
+        // stays locked across the planning → queue → delivery transition.
         if(picks!==null){
             const checkedAt=gap.to;
             const activity=recordIdleCheck(st,people.filter(p=>idleActivityMatches(st,p.id,priorActivity)),checkedAt);
@@ -5301,6 +5309,7 @@ async function maybeOfflineCatchup(st){
                     {notify:false,allowNoReply:true,idleStarters:starters,idleActivity:activity,idleBatch:true,offline:{at:r.at,end:gap.to,lastId:r.lastId}});
             }
         }
+        delete st.offlineGap;
         logDecision(picks?.length?'부재 중 선톡 선택':picks?'부재 중 선톡 없음':'부재 중 선톡 판단 실패',picks?.map(r=>r.c.name).join(', ')||'','');
         rerender();await persist();
     }catch(e){
@@ -9650,14 +9659,17 @@ function threadContentHtml(tid,msgs,capture=false) {
 
 function offlineRoomLoading(tid){
     if(!tid||mainLinkEnabled()||!settings().enabled)return false;
-    const job=activePhoneJobs.get(tid);
-    if(job?.offline&&mainLinkJobValid(job))return true;
-    if(queue.some(j=>j.tid===tid&&j.offline&&mainLinkJobValid(j)))return true;
-    const st=store(),gap=st?.offlineGap,th=st?.threads?.[tid],r=th?.detachedReply;
-    const last=th?.messages?.at(-1);
+    const st=store(),boundary=Number(settings().offlineEnabledSince)||0;
+    // Job validity can change transiently (visibility, last message ID, etc.).
+    // UI lifetime is different: hold until the queued/active job actually
+    // settles, unless the mailbox/mode/room itself was changed or cleared.
+    const ownsLock=j=>!!(j?.catchupLock&&j.tid===tid&&j.phoneStore===st&&j.phoneEpoch===mainLinkEpoch&&
+        j.phoneClearEpoch===threadClearEpoch(st,tid)&&j.catchupLock.boundary===boundary);
+    if(ownsLock(activePhoneJobs.get(tid))||queue.some(ownsLock))return true;
+    const gap=st?.offlineGap,th=st?.threads?.[tid],r=th?.detachedReply,last=th?.messages?.at(-1);
     return !!(settings().autoReply&&gap&&th?.pending&&r&&last?.sender==='user'&&
         (phoneMessageCreated(last)||0)<=gap.from&&r.sinceAt<=gap.from&&
-        (r.state==='plan'||r.dueAt<=gap.to));
+        (r.state==='plan'||r.state==='sending'||r.dueAt<=Math.max(gap.to,Date.now())));
 }
 function syncOfflineComposer(tid){
     const $bar=$root.find('.ism-v-thread .ism-inputbar'),$ta=$bar.find('textarea');
@@ -9671,7 +9683,7 @@ function syncOfflineComposer(tid){
         el.value='';
         el.style.height='auto';
         el.disabled=true;
-        el.placeholder=isEnUI()?'Reading messages from your absence…':'지난 시간 동안 쌓인 메시지 읽는 중…';
+        el.placeholder='지난 시간 동안 쌓인 메시지 읽는 중…';
         $bar.find('.ism-field').removeClass('has-text');
         $bar.find('.ism-mention-picker').hide().removeData('mentionSnapshot');
         $bar.find('.ism-plus,.ism-send,.ism-fmic').prop('disabled',true).attr('aria-disabled','true');
