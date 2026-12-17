@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.152';
+const ISM_VERSION = '3.34.153';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -8191,6 +8191,13 @@ function selectedDraftPeople(s) {
     if(s.mode!=='portrait')return [];
     return [...new Map([...detectDraftPhotoPeople(s.pool,s.description,s.tid).filter(p=>!s.excluded.has(p.id)),...s.pool.filter(p=>s.manual.has(p.id))].map(p=>[p.id,p])).values()];
 }
+function addDraftPerson(s,id) {
+    if(s.mode!=='portrait'||s.busy||s.sending||!s.pool.some(p=>p.id===id))return false;
+    const people=selectedDraftPeople(s);
+    if(people.length>=USER_PHOTO_REF_LIMIT||people.some(p=>p.id===id))return false;
+    s.manual.add(id);s.excluded.delete(id);
+    return true;
+}
 function photoDraftAlive(s) {
     return photoDraft===s&&!s.cancelled&&s.$s[0]?.isConnected&&phoneOpen&&view==='thread'
         &&currentThread===s.tid&&store()===s.st&&s.st?.threads?.[s.tid]===s.th;
@@ -8211,6 +8218,7 @@ function makePhotoDraftVersion(p) {
 }
 async function requestDraftPhoto(s,people,alive=()=>photoDraftAlive(s)) {
     const portrait=s.mode==='portrait';
+    if(portrait&&people.length>USER_PHOTO_REF_LIMIT)throw Error('얼굴 레퍼런스는 최대 3명까지 첨부할 수 있어요.');
     const description=[s.description.trim(),portrait&&people.length?'Depicted named people: '+people.map(p=>p.name).join(', ')+'. Match each attached face to the named person.':'',!portrait?'No people visible in the image.':''].filter(Boolean).join('\n');
     const raw=portrait?'people | '+description:'none | '+description;
     const selected=portrait?people:[];
@@ -8246,8 +8254,11 @@ function refreshDraftPeople(s) {
         $(this).toggleClass('selected',active).attr('aria-pressed',String(active));
     });
     s.$s.find('.ism-draft-people-list').html(people.length?people.map(p=>`<span class="ism-draft-person">${esc(p.name)}<button type="button" data-draft-remove="${esc(p.id)}" aria-label="${esc(p.name)} 제외">×</button></span>`).join(''):'<span class="ism-draft-no-person">감지된 인물 없음</span>');
-    s.$s.find('.ism-draft-add-person').html('<option value="">인물 직접 추가</option>'+s.pool.filter(p=>!people.some(x=>x.id===p.id)).map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join(''));
-    s.$s.find('[data-draft-remove],.ism-draft-add-person').prop('disabled',s.busy||s.sending);
+    const remaining=s.pool.filter(p=>!people.some(x=>x.id===p.id));
+    s.$s.find('.ism-draft-count').text(people.length+'/'+USER_PHOTO_REF_LIMIT).attr('aria-label',`선택한 인물 ${people.length}명, 최대 ${USER_PHOTO_REF_LIMIT}명`);
+    s.$s.find('.ism-draft-add-person').html('<option value="" disabled selected>인물을 선택하세요</option>'+remaining.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join(''))
+        .prop('disabled',s.busy||s.sending||people.length>=USER_PHOTO_REF_LIMIT||!remaining.length);
+    s.$s.find('[data-draft-remove]').prop('disabled',s.busy||s.sending);
     s.$s.find('.ism-draft-limit').text(people.length>USER_PHOTO_REF_LIMIT?'얼굴 레퍼런스는 최대 3명까지 첨부할 수 있어요.':'');
     s.$s.find('[data-draft-action="generate"]').prop('disabled',s.busy||!s.description.trim()||people.length>USER_PHOTO_REF_LIMIT);
 }
@@ -8339,8 +8350,8 @@ function openUserPhotoDraft(tid) {
       <div class="ism-wall-head"><span aria-hidden="true"></span><b>사진 생성</b><button type="button" data-draft-action="close" aria-label="닫기"><svg viewBox="0 0 24 24" width="19" height="19" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
       <div class="ism-draft-form">
         <div class="ism-draft-mode" role="group" aria-label="사진 유형"><button type="button" data-draft-mode="portrait">인물 사진</button><button type="button" data-draft-mode="scene">인물 없는 사진</button></div>
-        <textarea class="ism-draft-input" rows="4" maxlength="1000" aria-label="사진 설명" placeholder="어떤 사진을 만들까요?"></textarea>
-        <div class="ism-draft-people"><div class="ism-draft-label">얼굴 레퍼런스</div><div class="ism-draft-people-list"></div><select class="ism-draft-add-person" aria-label="인물 직접 추가"></select><div class="ism-draft-limit" role="status"></div></div>
+        <textarea class="ism-draft-input" rows="4" maxlength="1000" aria-label="사진 설명" placeholder="여기에 만들 사진에 대한 설명을 입력하세요"></textarea>
+        <div class="ism-draft-people"><div class="ism-draft-label">얼굴 레퍼런스<span class="ism-draft-count"></span></div><div class="ism-draft-people-list"></div><div class="ism-draft-select-wrap"><select class="ism-draft-add-person" aria-label="인물을 선택하세요"></select><svg class="ism-draft-select-chevron" viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="ism-draft-limit" role="status"></div></div>
         <button type="button" class="ism-pick-photo-regenerate" data-draft-action="generate">사진 생성</button>
       </div>
       <div class="ism-draft-result" hidden>
@@ -8355,7 +8366,7 @@ function openUserPhotoDraft(tid) {
     const s=photoDraft={tid,st,th,meta:ctx().chatMetadata,replyTo:replyDrafts.get(tid),$s,mode:'portrait',description:'',pool:draftPhotoPeople(tid),manual:new Set(),excluded:new Set(),versions:[],selected:-1,busy:false,sending:false,status:''};
     $s.on('click','[data-draft-mode]',function(){if(!photoDraftAlive(s)||s.busy||s.versions.length)return;s.mode=this.dataset.draftMode;refreshDraftPeople(s);});
     $s.on('input','.ism-draft-input',function(){if(!s.busy){s.description=this.value;refreshDraftPeople(s);}});
-    $s.on('change','.ism-draft-add-person',function(){if(!s.busy&&this.value){s.manual.add(this.value);s.excluded.delete(this.value);refreshDraftPeople(s);}});
+    $s.on('change','.ism-draft-add-person',function(){if(photoDraftAlive(s)&&this.value){addDraftPerson(s,this.value);refreshDraftPeople(s);}});
     $s.on('click','[data-draft-remove]',function(){if(!s.busy){s.manual.delete(this.dataset.draftRemove);s.excluded.add(this.dataset.draftRemove);refreshDraftPeople(s);}});
     const choose=i=>{if(photoDraftAlive(s)&&!s.sending&&s.versions[i]){s.selected=i;refreshUserPhotoDraft(s);}};
     $s.on('click','[data-draft-version]',function(){choose(Number(this.dataset.draftVersion));});
