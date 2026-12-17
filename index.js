@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.153';
+const ISM_VERSION = '3.34.154';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1145,7 +1145,7 @@ function openWallpaperSheet(tid){
     const st=store(),th=thread(tid),tc=contactById(tid);
     if(!th||!tc)return;
     let choice=th.wallpaper?{...th.wallpaper}:{type:'default'},dirty=false,uploadTicket=0,loading=false;
-    $root.find('.ism-sheet').remove();
+    prepareBottomSheet();
     const tile=(attr, label, body)=>`<button type="button" class="ism-wall-tile" ${attr} aria-pressed="false"><span class="ism-wall-swatch">${body}<span class="ism-wall-check" aria-hidden="true">✓</span></span><span class="ism-wall-label">${esc(label)}</span></button>`;
     const $s=$(`<div class="ism-sheet ism-wallpaper-sheet"><div class="ism-sheet-box">
       <div class="ism-wall-head"><button type="button" data-wall="cancel" aria-label="취소"><svg viewBox="0 0 24 24" width="19" height="19"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><b>배경사진 변경</b><button type="button" data-wall="save" aria-label="완료"><svg viewBox="0 0 24 24" width="21" height="21"><path d="m5 12 5 5 9-10" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button></div>
@@ -3466,7 +3466,8 @@ async function sweepPhotoVersions() {
 const PHOTO_REFERENCE_PRIORITY = "Prioritize the facial features and level of attractiveness of each person's reference image above all other facial appearance guidance.";
 const picRunning = new Set();
 let photoPicker = null;
-let photoDraft = null;
+let photoDraft = null; // visible draft sheet only
+const photoDraftsByStore = new WeakMap();
 async function generatePic(tid, id, {regenerate=false}={}) {
     if (picRunning.has(id)) return false;
     const expectedStore=store(), original=threadMessages(tid).find(x => x.id === id);
@@ -3620,9 +3621,9 @@ async function sendPreparedUserPhoto(tid,p,st0,th,replyTo) {
     pushPhoneMessage(th,msg,tid);
     if(!mainLinkEnabled())armDetachedReply(th,msg);
     delete th.seenAt; delete th.seenId;
-    forceBottom = true;
+    if(view==='thread'&&currentThread===tid)forceBottom = true;
     rerender();
-    setTimeout(() => scrollBottom(true), 60);
+    setTimeout(() => {if(view==='thread'&&currentThread===tid&&store()===st0)scrollBottom(true);},60);
     await persist();
     if(store()===st0&&st0?.threads?.[tid]===th)scheduleReply(tid);
     return true;
@@ -6524,6 +6525,9 @@ function buildUI() {
 const drafts = {};
 const replyDrafts = new Map();
 function setView(v) {
+    if(bottomSheetScroll&&(v!=='thread'||bottomSheetScroll.tid!==currentThread||bottomSheetScroll.st!==store())){
+        closeSheet();clearBottomSheetScroll();
+    }
     closeReplyReasons();
     resetReplyReasonTaps();
     if(v!=='thread')closeCapture();
@@ -6576,7 +6580,7 @@ function openGroupPhotoSheet(tid) {
     if (tc?.type !== 'group') return;
     const st = store();
     let selected = tc.photo ? {...tc.photo} : null, color = selected?.color || GROUP_COLORS[0], dirty = false;
-    $root.find('.ism-sheet').remove();
+    prepareBottomSheet();
     const $sheet = $(`<div class="ism-sheet ism-group-photo"><div class="ism-sheet-box">
       <div class="ism-gphoto-head"><button type="button" data-gp="cancel">취소</button><b>그룹 사진</b><button type="button" data-gp="save">완료</button></div>
       <div class="ism-gphoto-preview"></div>
@@ -6853,12 +6857,12 @@ function bindUI() {
     $root.on('click', '.ism-sheet', function (e) { if (e.target === this) closeSheet(); });
     $root.on('click', '.ism-plus', () => {
         if (!currentThread) return;
-        $root.find('.ism-sheet').remove();
+        prepareBottomSheet();
         $root.find('.ism-screen').append(`
 <div class="ism-sheet ism-plusmenu">
   <div class="ism-sheet-box">
     <button data-a="photo">사진</button>
-    <button data-a="generate-photo">사진 생성</button>
+    <button data-a="generate-photo">${photoDraftMenuLabel(currentThread)}</button>
     <button data-a="first">상대가 먼저 문자 보내기</button>
   </div>
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
@@ -6867,7 +6871,7 @@ function bindUI() {
     });
     // 헤더(프사·이름) 탭 → 메뉴: 단톡이면 이름 바꾸기 + 대화 전체 삭제
     const showSheet = (html, focusRename) => {
-        $root.find('.ism-sheet').remove();
+        prepareBottomSheet();
         $root.find('.ism-screen').append(html);
         const $sheet = $root.find('.ism-sheet');
         if (focusRename) {
@@ -6918,7 +6922,7 @@ function bindUI() {
         if (h === 'wallpaper') { openWallpaperSheet(currentThread); return; }
         if (h === 'invite') {
             if (!contactById(currentThread)) return;
-            $root.find('.ism-sheet').remove();
+            closeSheet();
             openCompose(currentThread);
             return;
         }
@@ -7046,12 +7050,13 @@ function bindUI() {
     $root.on('click', '.ism-dbg-copy', () => { const value=debugTab==='tokens'?tokenRecords.map(tokenDebugText).join('\n\n---\n\n'):debugLogText(); navigator.clipboard?.writeText(value).then(() => window.toastr?.info?.('복사됨', 'iMessage')).catch(() => {}); });
     // 대화방 스크롤하면 헤더(프사·이름) 작게
     $root.find('.ism-v-thread > .ism-thread').on('scroll', function () {
+        restoreBottomSheetScroll();
         $root.find('.ism-header').toggleClass('compact', this.scrollTop > 40);
         threadAtBottom = this.scrollHeight - this.scrollTop - this.clientHeight < 60;
     });
     // 맨 아래 보던 중이면, 사진이 늦게 로드되거나 화면 높이가 바뀌어도 계속 맨 아래 유지
     // (방 들어가자마자 사진·프사 로딩 때문에 살짝 위에 멈춰 있던 문제)
-    const keepBottom = () => { if (view === 'thread' && (threadAtBottom || Date.now() < pinBottomUntil)) scrollBottom(false); };
+    const keepBottom = () => { if(restoreBottomSheetScroll())return; if (view === 'thread' && (threadAtBottom || Date.now() < pinBottomUntil)) scrollBottom(false); };
     $root.find('.ism-v-thread > .ism-thread')[0]?.addEventListener('load', keepBottom, true);
     $root.find('.ism-v-thread > .ism-thread').on('touchstart wheel', () => { pinBottomUntil = 0; });
     try { new ResizeObserver(keepBottom).observe($root.find('.ism-v-thread > .ism-thread')[0]); } catch { /* ignore */ }
@@ -7307,6 +7312,7 @@ function updateViewport() {
     $root[0].style.setProperty('--ism-vt', `${top}px`);
     const focused = document.activeElement && $root[0].contains(document.activeElement) && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName);
     $root.toggleClass('ism-kb', focused || (!!v && window.innerHeight - v.height > 150));
+    restoreBottomSheetScroll();
 }
 
 function validLauncherViewport(w, h) {
@@ -7639,6 +7645,7 @@ function closeCapture(){
     const s=captureState;captureState=null;
     s?.observer?.disconnect();if(s?.frame)cancelAnimationFrame(s.frame);
     $root?.find('.ism-capture-bar,.ism-capture-panel').remove();
+    finishBottomSheetScroll();
     $root?.find('.ism-cap-selected,.ism-cap-anchor,.ism-cap-end,.ism-cap-muted').removeClass('ism-cap-selected ism-cap-anchor ism-cap-end ism-cap-muted');
     captureView()?.classList.remove('ism-capture-selecting');
 }
@@ -7693,7 +7700,7 @@ function bindCaptureUI(){
         switch(this.dataset.cap){
             case 'cancel':closeCapture();break;
             case 'preview':openCapturePreview(s);break;
-            case 'back':s.preview=false;s.revision++;s.file=null;s.saving=false;s.observer?.disconnect();if(s.frame)cancelAnimationFrame(s.frame);s.frame=0;$root.find('.ism-capture-panel').remove();break;
+            case 'back':s.preview=false;s.revision++;s.file=null;s.saving=false;s.observer?.disconnect();if(s.frame)cancelAnimationFrame(s.frame);s.frame=0;$root.find('.ism-capture-panel').remove();finishBottomSheetScroll();break;
             case 'save':saveCapture(s);break;
         }
     });
@@ -7704,6 +7711,7 @@ function bindCaptureUI(){
 }
 function openCapturePreview(s){
     if(!captureValid(s)||s.preview||!captureRange(threadMessages(s.tid),s.anchor,s.end).length)return;
+    beginBottomSheetScroll();
     s.preview=true;s.html=threadContentHtml(s.tid,captureRange(threadMessages(s.tid),s.anchor,s.end),true);s.wallpaper=store()?.threads?.[s.tid]?.wallpaper||null;
     const panel=document.createElement('section');panel.className='ism-capture-panel';
     panel.innerHTML='<div class="ism-cap-preview-head"><button type="button" data-cap="back">이전</button><b>캡처 미리보기</b><button type="button" data-cap="cancel">닫기</button></div><div class="ism-cap-preview-scroll"><div class="ism-capture-paper"><div class="ism-thread"></div></div></div><div class="ism-cap-options"><label>내 이름 가리기<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="hideName"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label><label>대화방 배경 포함<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="background"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label>'+(s.en?'<label>번역문 포함<span class="ism-cap-switch"><input type="checkbox" role="switch" data-cap-opt="translation"><span class="ism-cap-switch-track" aria-hidden="true"></span></span></label>':'')+'<div class="ism-cap-status" role="status" hidden></div><button type="button" class="ism-cap-save" data-cap="save">이미지 저장 · 공유</button></div>';
@@ -8079,6 +8087,14 @@ function savePhotoPickerSelection(state) {
     }
 }
 
+function revealSelectedPhotoHistory($s) {
+    const grid=$s.find('.ism-pick-photo-history .ism-wall-grid')[0];
+    const tile=grid?.querySelector('.ism-wall-tile.selected');
+    if(!tile||!grid.clientWidth)return;
+    const bounds=grid.getBoundingClientRect(),r=tile.getBoundingClientRect();
+    if(r.left<bounds.left)grid.scrollLeft-=bounds.left-r.left+3;
+    else if(r.right>bounds.right)grid.scrollLeft+=r.right-bounds.right+3;
+}
 function refreshPhotoPicker() {
     const state = photoPicker;
     if (!state) return;
@@ -8093,31 +8109,30 @@ function refreshPhotoPicker() {
     void preparePhotoPickerSave(state);
     $s.find('[data-photo-pick="regenerate"]').prop('disabled',busy).html(busy ? '<i class="ism-spin"></i>재생성 중…' : SVG_REFRESH+'사진 재생성');
     $s.find('.ism-pick-photo-status').text(state.failed ? '재생성하지 못했어요. 기존 사진은 그대로 유지됩니다.' : '');
-    $s.find('.ism-pick-photo-nav').html(versions.length > 1 ? `
-          <button type="button" data-photo-step="-1" aria-label="이전 사진" ${selected<=0?'disabled':''}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg></button>
-          <span>${selected+1} / ${versions.length}</span>
-          <button type="button" data-photo-step="1" aria-label="다음 사진" ${selected>=versions.length-1?'disabled':''}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg></button>
-        ` : '');
     $s.find('.ism-pick-photo-history').html(versions.length > 1 ? `
         <div class="ism-wall-section-title">생성한 사진</div>
         <div class="ism-wall-grid">${versions.map((p,i)=>`<button type="button" class="ism-wall-tile${i===selected?' selected':''}" data-photo-version="${i}" aria-label="사진 ${i+1}" aria-pressed="${i===selected}"><span class="ism-wall-swatch"><img class="ism-wall-art" src="${esc(p.src)}" alt="" loading="lazy" draggable="false"><span class="ism-wall-check" aria-hidden="true">✓</span></span></button>`).join('')}</div>` : '');
+    revealSelectedPhotoHistory($s);
 }
 function openPhotoPicker(tid,id) {
     const st = store(), m = threadMessages(tid).find(x=>x.id===id);
     if (!m?.pic || !m.img || view!=='thread' || currentThread!==tid) return;
-    disposePhotoPicker(photoPicker);
-    $root.find('.ism-sheet, .ism-ctx').remove();
+    prepareBottomSheet();
+    $root.find('.ism-ctx').remove();
     void sweepPhotoVersions();
     const $s = $(`<div class="ism-sheet ism-wallpaper-sheet ism-photo-picker"><div class="ism-sheet-box" role="dialog" aria-modal="true" aria-label="사진 재생성 및 선택">
       <div class="ism-wall-head"><span aria-hidden="true"></span><b>사진 재생성 및 선택</b><button type="button" data-photo-pick="close" aria-label="닫기"><svg viewBox="0 0 24 24" width="19" height="19" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
-      <div class="ism-pick-photo-preview"></div>
-      <div class="ism-pick-photo-nav"></div>
-      <button type="button" class="ism-pick-photo-regenerate" data-photo-pick="regenerate"></button>
-      <p class="ism-pick-photo-note">미선택된 사진들은 12시간 내 영구 삭제됩니다.</p>
-      <div class="ism-pick-photo-status" role="status" aria-live="polite"></div>
-      <div class="ism-pick-photo-history"></div>
-      <button type="button" class="ism-photo-save ism-pick-photo-save" data-photo-pick="save">${SVG_PHOTO_SAVE}사진 저장</button>
-      <div class="ism-pick-photo-save-status" role="status" aria-live="polite"></div>
+      <div class="ism-pick-photo-body">
+        <div class="ism-pick-photo-preview"></div>
+        <button type="button" class="ism-pick-photo-regenerate" data-photo-pick="regenerate"></button>
+        <div class="ism-pick-photo-status" role="status" aria-live="polite"></div>
+        <div class="ism-pick-photo-history"></div>
+      </div>
+      <div class="ism-pick-photo-footer">
+        <button type="button" class="ism-photo-save ism-pick-photo-save" data-photo-pick="save">${SVG_PHOTO_SAVE}사진 저장</button>
+        <p class="ism-pick-photo-note">미선택된 사진들은 12시간 내 영구 삭제됩니다.</p>
+        <div class="ism-pick-photo-save-status" role="status" aria-live="polite"></div>
+      </div>
     </div></div>`);
     const state = photoPicker = {st,tid,message:m,$s,failed:false};
     const choose = index => {
@@ -8128,7 +8143,6 @@ function openPhotoPicker(tid,id) {
         void persist();
     };
     $s.on('click','[data-photo-version]',function(){choose(Number(this.dataset.photoVersion));});
-    $s.on('click','[data-photo-step]',function(){choose(photoVersions(m).selected+Number(this.dataset.photoStep));});
     $s.on('click','[data-photo-pick]',async function(){
         if (!photoPickerAlive(state)) return;
         if (this.dataset.photoPick==='close') {closeSheet();return;}
@@ -8138,6 +8152,7 @@ function openPhotoPicker(tid,id) {
         const success=await generatePic(tid,id,{regenerate:true});
         if (photoPickerAlive(state)) {state.failed=!success;refreshPhotoPicker();}
     });
+    beginBottomSheetScroll();
     $root.find('.ism-screen').append($s);
     refreshPhotoPicker();
     requestAnimationFrame(()=>$s.addClass('show'));
@@ -8198,17 +8213,42 @@ function addDraftPerson(s,id) {
     s.manual.add(id);s.excluded.delete(id);
     return true;
 }
+function registerPhotoDraft(s) {
+    let drafts=photoDraftsByStore.get(s.st);
+    if(!drafts){drafts=new Map();photoDraftsByStore.set(s.st,drafts);}
+    drafts.set(s.tid,s);
+    return s;
+}
 function photoDraftAlive(s) {
-    return photoDraft===s&&!s.cancelled&&s.$s[0]?.isConnected&&phoneOpen&&view==='thread'
-        &&currentThread===s.tid&&store()===s.st&&s.st?.threads?.[s.tid]===s.th;
+    return !!s&&!s.cancelled&&photoDraftsByStore.get(s.st)?.get(s.tid)===s&&s.st?.threads?.[s.tid]===s.th;
+}
+function photoDraftVisible(s) {
+    return photoDraftAlive(s)&&photoDraft===s&&s.$s?.[0]?.isConnected&&phoneOpen&&view==='thread'&&currentThread===s.tid&&store()===s.st;
+}
+function hidePhotoDraft(s,remove=true) {
+    if(!s)return;
+    const $s=s.$s;
+    s.$s=null;
+    if(photoDraft===s)photoDraft=null;
+    if(remove)$s?.remove();
 }
 function discardPhotoDraft(s,remove=true) {
     if(!s)return;
     s.cancelled=true;
     for(const p of s.versions)URL.revokeObjectURL(p.src);
     s.versions.length=0;
-    if(photoDraft===s)photoDraft=null;
-    if(remove)s.$s.remove();
+    const drafts=photoDraftsByStore.get(s.st);
+    if(drafts?.get(s.tid)===s)drafts.delete(s.tid);
+    hidePhotoDraft(s,remove);
+}
+function photoDraftMenuLabel(tid) {
+    const s=savedPhotoDraft(store(),tid);
+    return s?.busy?'사진 생성 중…':s?.sending?'사진 전송 중…':s?.versions.length?'생성한 사진 보기':s?.description?'사진 생성 이어하기':'사진 생성';
+}
+function savedPhotoDraft(st,tid) {
+    const s=photoDraftsByStore.get(st)?.get(tid);
+    if(s&&!photoDraftAlive(s)){discardPhotoDraft(s);return null;}
+    return s||null;
 }
 function makePhotoDraftVersion(p) {
     if(!/^data:image\/jpeg;base64,/.test(p?.src||''))throw new Error('임시 사진을 불러올 수 없어요');
@@ -8263,31 +8303,32 @@ function refreshDraftPeople(s) {
     s.$s.find('[data-draft-action="generate"]').prop('disabled',s.busy||!s.description.trim()||people.length>USER_PHOTO_REF_LIMIT);
 }
 function refreshUserPhotoDraft(s) {
-    if(!photoDraftAlive(s))return;
+    if(!photoDraftVisible(s))return;
     const {$s,versions,selected,busy,sending}=s;
     const p=versions[selected],result=!!p;
+    if(result&&!s.renderedResult){const body=$s.find('.ism-pick-photo-body')[0];if(body)body.scrollTop=0;}
+    s.renderedResult=result;
     $s.find('.ism-wall-head b').text(result?'사진 재생성 및 선택':'사진 생성');
     $s.find('.ism-draft-form').prop('hidden',result);
     $s.find('.ism-draft-result').prop('hidden',!result);
+    $s.find('[data-draft-action="generate"]').prop('hidden',result);
+    $s.find('.ism-draft-actions').prop('hidden',!result);
     $s.find('.ism-draft-input,[data-draft-mode],.ism-draft-add-person,[data-draft-remove]').prop('disabled',busy||sending);
     refreshDraftPeople(s);
     $s.find('[data-draft-action="generate"]').html(busy?'<i class="ism-spin"></i>사진 생성 중…':'사진 생성');
     $s.find('.ism-pick-photo-preview').html(p?`<img src="${esc(p.src)}" alt="선택한 사진" draggable="false">`:'');
-    $s.find('.ism-pick-photo-nav').html(versions.length>1?`
-        <button type="button" data-draft-step="-1" aria-label="이전 사진" ${selected<=0||sending?'disabled':''}>‹</button>
-        <span>${selected+1} / ${versions.length}</span>
-        <button type="button" data-draft-step="1" aria-label="다음 사진" ${selected>=versions.length-1||sending?'disabled':''}>›</button>`:'');
     $s.find('.ism-pick-photo-history').html(versions.length>1?`<div class="ism-wall-section-title">생성한 사진</div><div class="ism-wall-grid">${versions.map((v,i)=>`<button type="button" class="ism-wall-tile${i===selected?' selected':''}" data-draft-version="${i}" aria-label="사진 ${i+1}" aria-pressed="${i===selected}" ${sending?'disabled':''}><span class="ism-wall-swatch"><img class="ism-wall-art" src="${esc(v.src)}" alt="" loading="lazy" draggable="false"><span class="ism-wall-check" aria-hidden="true">✓</span></span></button>`).join('')}</div>`:'');
+    revealSelectedPhotoHistory($s);
     $s.find('[data-draft-action="regenerate"]').prop('disabled',busy||sending).html(busy?'<i class="ism-spin"></i>재생성 중…':SVG_REFRESH+'사진 재생성');
     $s.find('[data-draft-action="send"]').prop('disabled',!result||busy||sending).text(sending?'전송 중…':'전송');
     $s.find('[data-draft-action="save"]').prop('disabled',!result||sending);
     $s.find('.ism-pick-photo-status').text(s.status||'');
 }
 async function generateUserPhotoDraft(s) {
-    if(!photoDraftAlive(s)||s.busy||s.sending||!s.description.trim())return;
+    if(!photoDraftVisible(s)||s.busy||s.sending||!s.description.trim())return;
     const people=selectedDraftPeople(s);
     if(people.length>USER_PHOTO_REF_LIMIT)return;
-    s.busy=true;s.status='';s.$s.find('.ism-draft-input').trigger('blur');refreshUserPhotoDraft(s);
+    s.busy=true;s.status='';s.$s?.find('.ism-draft-input').trigger('blur');refreshUserPhotoDraft(s);
     try{
         const result=await requestDraftPhoto(s,people);
         if(!result||!photoDraftAlive(s))return;
@@ -8298,7 +8339,10 @@ async function generateUserPhotoDraft(s) {
         dlog('user photo failed',String(e?.message||e).slice(0,180));
     }finally{
         s.busy=false;
-        if(photoDraftAlive(s))refreshUserPhotoDraft(s);else discardPhotoDraft(s);
+        if(photoDraftAlive(s)){
+            refreshUserPhotoDraft(s);
+            if(store()===s.st&&currentThread===s.tid)$root?.find('.ism-plusmenu [data-a="generate-photo"]').text(photoDraftMenuLabel(s.tid));
+        }else discardPhotoDraft(s);
     }
 }
 async function removeUnsentUpload(photo,meta) {
@@ -8317,62 +8361,75 @@ async function removeUnsentUpload(photo,meta) {
     }
 }
 async function sendUserPhotoDraft(s) {
-    if(!photoDraftAlive(s)||s.busy||s.sending)return;
+    if(!photoDraftVisible(s)||s.busy||s.sending)return;
     const p=s.versions[s.selected];if(!p)return;
     s.sending=true;s.status='';refreshUserPhotoDraft(s);
     let uploaded=null,committed=false;
     try {
         const data=await imageAsDataUrl(p.src);
-        if(!photoDraftAlive(s))return;
+        if(!photoDraftAlive(s)||store()!==s.st)return;
         uploaded=await uploadPreparedPhoto({src:data,w:p.w,h:p.h});
-        if(!photoDraftAlive(s))return;
+        if(!photoDraftAlive(s)||store()!==s.st)return;
         committed=await sendPreparedUserPhoto(s.tid,uploaded,s.st,s.th,s.replyTo);
-        if(committed&&photoDraftAlive(s))closeSheet();
+        if(!committed&&photoDraftAlive(s))s.status='전송에 실패했어요. 다시 시도해 주세요.';
     }catch(e){
         // A message may already have been appended before a save error.
         committed=!!uploaded&&s.th.messages.some(m=>m.sender==='user'&&m.img===uploaded.src);
         if(photoDraftAlive(s))s.status=committed?'전송한 사진의 저장을 확인해 주세요.':'전송에 실패했어요. 다시 시도해 주세요.';
-        if(committed&&photoDraftAlive(s))closeSheet();
         dlog('user photo send failed',String(e?.message||e));
     }finally{
         if(uploaded&&!committed)await removeUnsentUpload(uploaded,s.meta);
         s.sending=false;
-        if(photoDraftAlive(s))refreshUserPhotoDraft(s);else discardPhotoDraft(s);
+        if(committed){
+            const visible=photoDraftVisible(s);
+            if(visible)closeSheet();
+            discardPhotoDraft(s);
+            // Sending is an explicit action; follow it only in the same room
+            // and never while another sheet is covering the conversation.
+            if(visible&&phoneOpen&&view==='thread'&&store()===s.st&&currentThread===s.tid){
+                setTimeout(()=>{if(phoneOpen&&view==='thread'&&store()===s.st&&currentThread===s.tid&&!bottomSheetScroll)scrollBottom(false);},300);
+            }
+        }else if(photoDraftAlive(s))refreshUserPhotoDraft(s);else discardPhotoDraft(s);
     }
 }
 function openUserPhotoDraft(tid) {
     const st=store(),th=thread(tid);
     if(!st||!th||view!=='thread'||currentThread!==tid)return;
-    if(photoDraft)discardPhotoDraft(photoDraft);
-    disposePhotoPicker(photoPicker);
-    $root.find('.ism-sheet, .ism-ctx').remove();
+    const previous=savedPhotoDraft(st,tid);
+    prepareBottomSheet();
+    $root.find('.ism-ctx').remove();
     const $s=$(`<div class="ism-sheet ism-wallpaper-sheet ism-photo-picker ism-user-photo-draft"><div class="ism-sheet-box" role="dialog" aria-modal="true" aria-label="사진 생성">
       <div class="ism-wall-head"><span aria-hidden="true"></span><b>사진 생성</b><button type="button" data-draft-action="close" aria-label="닫기"><svg viewBox="0 0 24 24" width="19" height="19" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+      <div class="ism-pick-photo-body">
       <div class="ism-draft-form">
         <div class="ism-draft-mode" role="group" aria-label="사진 유형"><button type="button" data-draft-mode="portrait">인물 사진</button><button type="button" data-draft-mode="scene">인물 없는 사진</button></div>
         <textarea class="ism-draft-input" rows="4" maxlength="1000" aria-label="사진 설명" placeholder="여기에 만들 사진에 대한 설명을 입력하세요"></textarea>
         <div class="ism-draft-people"><div class="ism-draft-label">얼굴 레퍼런스<span class="ism-draft-count"></span></div><div class="ism-draft-people-list"></div><div class="ism-draft-select-wrap"><select class="ism-draft-add-person" aria-label="인물을 선택하세요"></select><svg class="ism-draft-select-chevron" viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="ism-draft-limit" role="status"></div></div>
-        <button type="button" class="ism-pick-photo-regenerate" data-draft-action="generate">사진 생성</button>
       </div>
       <div class="ism-draft-result" hidden>
-        <div class="ism-pick-photo-preview"></div><div class="ism-pick-photo-nav"></div>
+        <div class="ism-pick-photo-preview"></div>
         <button type="button" class="ism-pick-photo-regenerate ism-draft-regenerate" data-draft-action="regenerate"></button>
         <div class="ism-pick-photo-history"></div>
-        <div class="ism-draft-actions"><button type="button" class="ism-photo-save" data-draft-action="save">${SVG_PHOTO_SAVE}사진 저장</button><button type="button" data-draft-action="send">전송</button></div>
       </div>
-      <p class="ism-pick-photo-note">전송한 사진 외에는 모두 영구 삭제됩니다.</p>
-      <div class="ism-pick-photo-status" role="status" aria-live="polite"></div>
+      </div>
+      <div class="ism-pick-photo-footer">
+        <button type="button" class="ism-pick-photo-regenerate" data-draft-action="generate">사진 생성</button>
+        <div class="ism-draft-actions" hidden><button type="button" class="ism-photo-save" data-draft-action="save">${SVG_PHOTO_SAVE}사진 저장</button><button type="button" data-draft-action="send">전송</button></div>
+        <p class="ism-pick-photo-note">전송한 사진 외에는 모두 영구 삭제됩니다.</p>
+        <div class="ism-pick-photo-status" role="status" aria-live="polite"></div>
+      </div>
     </div></div>`);
-    const s=photoDraft={tid,st,th,meta:ctx().chatMetadata,replyTo:replyDrafts.get(tid),$s,mode:'portrait',description:'',pool:draftPhotoPeople(tid),manual:new Set(),excluded:new Set(),versions:[],selected:-1,busy:false,sending:false,status:''};
-    $s.on('click','[data-draft-mode]',function(){if(!photoDraftAlive(s)||s.busy||s.versions.length)return;s.mode=this.dataset.draftMode;refreshDraftPeople(s);});
-    $s.on('input','.ism-draft-input',function(){if(!s.busy){s.description=this.value;refreshDraftPeople(s);}});
-    $s.on('change','.ism-draft-add-person',function(){if(photoDraftAlive(s)&&this.value){addDraftPerson(s,this.value);refreshDraftPeople(s);}});
-    $s.on('click','[data-draft-remove]',function(){if(!s.busy){s.manual.delete(this.dataset.draftRemove);s.excluded.add(this.dataset.draftRemove);refreshDraftPeople(s);}});
-    const choose=i=>{if(photoDraftAlive(s)&&!s.sending&&s.versions[i]){s.selected=i;refreshUserPhotoDraft(s);}};
+    const s=previous||registerPhotoDraft({tid,st,th,meta:ctx().chatMetadata,replyTo:replyDrafts.get(tid),mode:'portrait',description:'',pool:draftPhotoPeople(tid),manual:new Set(),excluded:new Set(),versions:[],selected:-1,busy:false,sending:false,status:''});
+    s.$s=$s;s.renderedResult=false;photoDraft=s;
+    $s.find('.ism-draft-input').val(s.description);
+    $s.on('click','[data-draft-mode]',function(){if(!(s.$s===$s&&photoDraftVisible(s))||s.busy||s.versions.length)return;s.mode=this.dataset.draftMode;refreshDraftPeople(s);});
+    $s.on('input','.ism-draft-input',function(){if((s.$s===$s&&photoDraftVisible(s))&&!s.busy){s.description=this.value;refreshDraftPeople(s);}});
+    $s.on('change','.ism-draft-add-person',function(){if((s.$s===$s&&photoDraftVisible(s))&&this.value){addDraftPerson(s,this.value);refreshDraftPeople(s);}});
+    $s.on('click','[data-draft-remove]',function(){if((s.$s===$s&&photoDraftVisible(s))&&!s.busy){s.manual.delete(this.dataset.draftRemove);s.excluded.add(this.dataset.draftRemove);refreshDraftPeople(s);}});
+    const choose=i=>{if((s.$s===$s&&photoDraftVisible(s))&&!s.sending&&s.versions[i]){s.selected=i;refreshUserPhotoDraft(s);}};
     $s.on('click','[data-draft-version]',function(){choose(Number(this.dataset.draftVersion));});
-    $s.on('click','[data-draft-step]',function(){choose(s.selected+Number(this.dataset.draftStep));});
     $s.on('click','[data-draft-action]',function(){
-        if(!photoDraftAlive(s))return;
+        if(!(s.$s===$s&&photoDraftVisible(s)))return;
         const action=this.dataset.draftAction;
         if(action==='close'){closeSheet();return;}
         if(action==='generate'||action==='regenerate'){void generateUserPhotoDraft(s);return;}
@@ -8391,7 +8448,7 @@ function openSheet(id) {
     // 상대 메시지 중 마지막 묶음이면 "답장 다시 받기" 가능
     let lastRun = m.sender !== 'user';
     for (let i = idx + 1; i < msgs.length && lastRun; i++) if (msgs[i].sender === 'user') lastRun = false;
-    $root.find('.ism-sheet').remove();
+    prepareBottomSheet();
     $root.find('.ism-screen').append(`
 <div class="ism-sheet" data-id="${esc(id)}">
   <div class="ism-sheet-box">
@@ -8412,7 +8469,7 @@ function openSheet(id) {
 function openTimeSheet(id) {
     const m = threadMessages(currentThread).find(x => x.id === id);
     if (!m) return;
-    $root.find('.ism-sheet').remove();
+    prepareBottomSheet();
     $root.find('.ism-screen').append(`
 <div class="ism-sheet ism-rename" data-id="${esc(id)}">
   <div class="ism-sheet-box">
@@ -8625,6 +8682,7 @@ function closeReplyReasons(restore=false){
     replyReasonPanel=null;
     $root?.find('.ism-reasons-overlay').remove();
     if(restore&&phoneOpen&&view==='thread')$root?.find('.ism-fmic')[0]?.focus({preventScroll:true});
+    finishBottomSheetScroll();
 }
 function replyReasonDate(at){
     const d=new Date(at);
@@ -8671,6 +8729,7 @@ function refreshReplyReasons(tid){
 function openReplyReasons(tid){
     if(!phoneOpen||view!=='thread'||tid!==currentThread||!contactById(tid))return;
     closeReplyReasons();
+    prepareBottomSheet();
     document.activeElement?.blur?.();
     replyReasonPanel={tid,st:store(),history:Symbol('initial')};
     $root.find('.ism-screen').append(`
@@ -8684,6 +8743,7 @@ function openReplyReasons(tid){
       </div>`);
     refreshReplyReasons(tid);
     $root.find('.ism-reasons-close')[0]?.focus({preventScroll:true});
+    restoreBottomSheetScroll();
 }
 function showDebug() {
     $root.find('.ism-dbg').remove();
@@ -8704,13 +8764,72 @@ function showDebug() {
     switchDebugTab('log');
 }
 
+// Capture the visible message before any bottom-sheet transition. iOS can
+// scroll overflow:hidden ancestors when focus or transformed children move.
+let bottomSheetScroll=null;
+function clearBottomSheetScroll() {
+    bottomSheetScroll=null;
+    $root?.[0]?.classList?.remove('ism-sheet-open');
+}
+function restoreBottomSheetScroll() {
+    const lock=bottomSheetScroll;
+    if(!lock)return false;
+    if(!phoneOpen||view!=='thread'||currentThread!==lock.tid||store()!==lock.st||lock.el.isConnected===false){
+        clearBottomSheetScroll();return false;
+    }
+    const {el,screen}=lock;
+    if(screen){if(screen.scrollTop)screen.scrollTop=0;if(screen.scrollLeft)screen.scrollLeft=0;}
+    let top=lock.top;
+    if(lock.anchor){
+        const row=lock.row?.isConnected?lock.row:[...el.querySelectorAll('.ism-row[data-id]')].find(r=>r.dataset.id===lock.anchor);
+        if(row){
+            lock.row=row;
+            const bounds=el.getBoundingClientRect(),scale=bounds.height/(el.clientHeight||bounds.height)||1;
+            top=el.scrollTop+(row.getBoundingClientRect().top-bounds.top)/scale-lock.offset;
+        }
+    }
+    top=Math.max(0,Math.min(top,Math.max(0,el.scrollHeight-el.clientHeight)));
+    if(Math.abs(el.scrollTop-top)>.75)el.scrollTop=top;
+    return true;
+}
+function beginBottomSheetScroll() {
+    if(restoreBottomSheetScroll())return;
+    if(!phoneOpen||view!=='thread'||!currentThread)return;
+    const el=$root?.find('.ism-v-thread > .ism-thread')[0];
+    if(!el)return;
+    const screen=$root.find('.ism-screen')[0],bounds=el.getBoundingClientRect(),scale=bounds.height/(el.clientHeight||bounds.height)||1;
+    const row=[...el.querySelectorAll('.ism-row[data-id]')].find(r=>r.getBoundingClientRect().bottom>bounds.top+Math.min(120,bounds.height/4));
+    bottomSheetScroll={st:store(),tid:currentThread,el,screen,top:el.scrollTop,row,anchor:row?.dataset.id,offset:row?(row.getBoundingClientRect().top-bounds.top)/scale:0};
+    pinBottomUntil=0;
+    // Stop an in-flight smooth scroll or momentum without changing its position.
+    try{el.scrollTo({top:el.scrollTop,behavior:'instant'});}catch{el.scrollTop=bottomSheetScroll.top;}
+    $root?.[0]?.classList?.add('ism-sheet-open');
+    restoreBottomSheetScroll();
+    requestAnimationFrame(()=>restoreBottomSheetScroll());
+}
+function prepareBottomSheet() {
+    beginBottomSheetScroll();
+    if(photoDraft)hidePhotoDraft(photoDraft);
+    disposePhotoPicker(photoPicker);
+    $root?.find('.ism-sheet').remove();
+    restoreBottomSheetScroll();
+}
+function finishBottomSheetScroll() {
+    if(!bottomSheetScroll)return;
+    if($root?.find('.ism-sheet, .ism-reasons-overlay, .ism-capture-panel').length)return;
+    restoreBottomSheetScroll();
+    clearBottomSheetScroll();
+}
+
 function closeSheet() {
     const $s = $root?.find('.ism-sheet');
-    if(photoDraft)discardPhotoDraft(photoDraft,false);
+    if(photoDraft)hidePhotoDraft(photoDraft,false);
     disposePhotoPicker(photoPicker);
-    if (!$s?.length) return;
+    if (!$s?.length) {finishBottomSheetScroll();return;}
+    // Keep the anchor during the dismissal animation and any keyboard resize.
+    restoreBottomSheetScroll();
     $s.removeClass('show');
-    setTimeout(() => $s.remove(), 220);
+    setTimeout(() => {$s.remove();finishBottomSheetScroll();}, 260);
 }
 
 function clearThreadContents(tid){
@@ -8729,6 +8848,7 @@ function clearThreadContents(tid){
     delete cleared.replyReasonHistory;
     for(const records of Object.values(st.availabilityByMode||{}))for(const [id,r] of Object.entries(records||{}))if(r.tid===tid)delete records[id];
     clearPendingReply(cleared);delete cleared.seenAt;delete cleared.seenId;
+    discardPhotoDraft(savedPhotoDraft(st,tid));
     st.threads[tid]=cleared;
     if(roomTyping(tid))setTyping(tid,false);
     if(replyReasonTapTid===tid)resetReplyReasonTaps();
@@ -8760,6 +8880,7 @@ function deleteThread(tid) {
     const isGroup = tc.type === 'group';
     if (!confirm(isGroup ? `그룹 "${tc.name}"을(를) 삭제할까요?` : `${tc.name}와(과)의 대화를 모두 삭제할까요?`)) return;
     const st = store();
+    discardPhotoDraft(savedPhotoDraft(st,tid));
     delete st.threads[tid];
     if (isGroup) st.groups = st.groups.filter(g => 'grp:' + g.id !== tid);
     rerender();
@@ -8944,6 +9065,7 @@ function closePhone(e) {
     resumeThread = view === 'thread' && currentThread ? currentThread : (view === 'compose' ? composeInviteTid : null);
     resetCompose();
     closeSheet();
+    clearBottomSheetScroll();
     closeContext();
     closeViewer();
     hideForeignBars(false);
@@ -8952,6 +9074,7 @@ function closePhone(e) {
 }
 
 function scrollBottom(smooth = true) {
+    if(restoreBottomSheetScroll())return;
     const el = $root?.find('.ism-v-thread > .ism-thread')[0];
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
 }
@@ -8990,7 +9113,8 @@ function rerender() {
     renderBadge();
     if(replyReasonPanel)refreshReplyReasons(currentThread);
     refreshPhotoPicker();
-    if(photoDraft&&!photoDraftAlive(photoDraft))discardPhotoDraft(photoDraft);
+    if(photoDraft&&!photoDraftVisible(photoDraft))hidePhotoDraft(photoDraft);
+    finishBottomSheetScroll();
 }
 
 function previewTime(d, now) {
@@ -9115,6 +9239,7 @@ function deleteThreads(ids) {
     if (!confirm(`대화 ${ids.length}개를 삭제할까요?\n(${names.join(', ')})`)) return;
     const st = store();
     for (const id of ids) {
+        discardPhotoDraft(savedPhotoDraft(st,id));
         delete st.threads[id];
         if (id.startsWith('grp:')) st.groups = st.groups.filter(g => 'grp:' + g.id !== id);
         const pi = (st.pins || []).indexOf(id);
@@ -9256,6 +9381,7 @@ function renderThread() {
     forceBottom = false;
     if (roomTyping(tid)) setTyping(tid, true, stick);
     // 같은 방에 새 문자가 붙을 땐 부드럽게, 방에 들어올 땐 바로
+    if(restoreBottomSheetScroll())return;
     if (stick) scrollBottom(sameRoom && !forced && Date.now() > pinBottomUntil);
     else if (el) el.scrollTop = keepTop;
 }
@@ -9885,7 +10011,7 @@ jQuery(async () => {
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
         if (document.visibilityState === 'visible') {initIdleClock();void sweepPhotoVersions();}
     });
-    $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) { if(replyReasonPanel){closeReplyReasons(true);return;}if(captureState){closeCapture();return;}if(photoDraft){closeSheet();return;}closePhone(); } });
+    $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) { if(replyReasonPanel){closeReplyReasons(true);return;}if(captureState){closeCapture();return;}if($root?.find('.ism-sheet').length){closeSheet();return;}closePhone(); } });
     $(window).on('resize', () => { applyLauncher(); applyLook(); updateViewport(); });
     // 메인 입력창 크기가 바뀌면(여러 줄 입력 등) 아이콘도 따라 움직임
     try {
