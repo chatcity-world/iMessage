@@ -2433,3 +2433,8 @@ html.ism-open #slk-mobile-footer {
 #ism-root .ism-user-photo-draft .ism-draft-options button:active{background:var(--ism-them)!important}
 #ism-root .ism-user-photo-draft .ism-draft-options button:focus-visible{outline:1px solid var(--ism-field-border);outline-offset:-1px}
 #ism-root .ism-user-photo-draft .ism-draft-add-person[aria-expanded="true"]+.ism-draft-select-chevron{transform:translateY(-50%) rotate(180deg)}
+
+/* Historical catch-up: only the room receiving missed texts is temporarily locked. */
+#ism-root#ism-root .ism-inputbar[aria-busy="true"] .ism-field textarea:disabled{opacity:1!important;cursor:wait!important;}
+#ism-root#ism-root .ism-inputbar[aria-busy="true"] .ism-field textarea::placeholder{font-size:12px!important;letter-spacing:-.2px;}
+#ism-root#ism-root .ism-inputbar[aria-busy="true"] .ism-plus:disabled,#ism-root#ism-root .ism-inputbar[aria-busy="true"] .ism-fmic:disabled{opacity:.45!important;cursor:wait!important;}
