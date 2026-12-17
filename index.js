@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.155';
+const ISM_VERSION = '3.34.156';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -3611,7 +3611,7 @@ async function sendUserPhoto(tid, file) {
     try { p = await prepPhoto(file); } catch (e) { window.toastr?.error?.('사진을 열 수 없어요', 'iMessage'); return; }
     await sendPreparedUserPhoto(tid,p,st0,th,replyTo);
 }
-async function sendPreparedUserPhoto(tid,p,st0,th,replyTo) {
+async function sendPreparedUserPhoto(tid,p,st0,th,replyTo,onCommitted=null) {
     if (!p?.src||store()!==st0||st0?.threads?.[tid]!==th) return false;
     currentOrigin=null;
     th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
@@ -3623,6 +3623,9 @@ async function sendPreparedUserPhoto(tid,p,st0,th,replyTo) {
     delete th.seenAt; delete th.seenId;
     if(view==='thread'&&currentThread===tid)forceBottom = true;
     rerender();
+    // The photo is already in the room. Dismiss the draft before waiting
+    // for metadata storage or subsequent reply scheduling.
+    onCommitted?.();
     setTimeout(() => {if(view==='thread'&&currentThread===tid&&store()===st0)scrollBottom(true);},60);
     await persist();
     if(store()===st0&&st0?.threads?.[tid]===th)scheduleReply(tid);
@@ -8421,32 +8424,38 @@ async function sendUserPhotoDraft(s) {
     if(!photoDraftVisible(s)||s.busy||s.sending)return;
     const p=s.versions[s.selected];if(!p)return;
     s.sending=true;s.status='';refreshUserPhotoDraft(s);
-    let uploaded=null,committed=false;
+    let uploaded=null,committed=false,finalized=false;
+    const finishCommitted=()=>{
+        committed=true;
+        if(finalized)return;
+        finalized=true;
+        const visible=photoDraftVisible(s);
+        if(visible)closeSheet();
+        discardPhotoDraft(s);
+        // Sending is an explicit action; follow it only in the same room
+        // and never while another sheet is covering the conversation.
+        if(visible&&phoneOpen&&view==='thread'&&store()===s.st&&currentThread===s.tid){
+            setTimeout(()=>{if(phoneOpen&&view==='thread'&&store()===s.st&&currentThread===s.tid&&!bottomSheetScroll)scrollBottom(false);},300);
+        }
+    };
     try {
         const data=await imageAsDataUrl(p.src);
         if(!photoDraftAlive(s)||store()!==s.st)return;
         uploaded=await uploadPreparedPhoto({src:data,w:p.w,h:p.h});
         if(!photoDraftAlive(s)||store()!==s.st)return;
-        committed=await sendPreparedUserPhoto(s.tid,uploaded,s.st,s.th,s.replyTo);
+        if(await sendPreparedUserPhoto(s.tid,uploaded,s.st,s.th,s.replyTo,finishCommitted))finishCommitted();
         if(!committed&&photoDraftAlive(s))s.status='전송에 실패했어요. 다시 시도해 주세요.';
     }catch(e){
         // A message may already have been appended before a save error.
-        committed=!!uploaded&&s.th.messages.some(m=>m.sender==='user'&&m.img===uploaded.src);
-        if(photoDraftAlive(s))s.status=committed?'전송한 사진의 저장을 확인해 주세요.':'전송에 실패했어요. 다시 시도해 주세요.';
+        if(committed||(uploaded&&s.th.messages.some(m=>m.sender==='user'&&m.img===uploaded.src)))finishCommitted();
+        if(photoDraftAlive(s))s.status='전송에 실패했어요. 다시 시도해 주세요.';
         dlog('user photo send failed',String(e?.message||e));
     }finally{
         if(uploaded&&!committed)await removeUnsentUpload(uploaded,s.meta);
         s.sending=false;
-        if(committed){
-            const visible=photoDraftVisible(s);
-            if(visible)closeSheet();
-            discardPhotoDraft(s);
-            // Sending is an explicit action; follow it only in the same room
-            // and never while another sheet is covering the conversation.
-            if(visible&&phoneOpen&&view==='thread'&&store()===s.st&&currentThread===s.tid){
-                setTimeout(()=>{if(phoneOpen&&view==='thread'&&store()===s.st&&currentThread===s.tid&&!bottomSheetScroll)scrollBottom(false);},300);
-            }
-        }else if(photoDraftAlive(s))refreshUserPhotoDraft(s);else discardPhotoDraft(s);
+        if(!committed){
+            if(photoDraftAlive(s))refreshUserPhotoDraft(s);else discardPhotoDraft(s);
+        }
     }
 }
 function openUserPhotoDraft(tid) {
