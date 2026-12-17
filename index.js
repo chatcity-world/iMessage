@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.148';
+const ISM_VERSION = '3.34.149';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -3314,15 +3314,38 @@ async function picViaSd(prompt) {
     return { src: url, w: size.w, h: size.h };
 }
 
+// Preserve chronological versions per message, without duplicating the active
+// image (which can be a large data URL) in the saved history.
+function photoVersions(m) {
+    const versions = Array.isArray(m?.picHistory) ? m.picHistory.filter(p => p?.src) : [];
+    const selected = m?.img ? Math.max(0, Math.min(versions.length, Number.isInteger(m.picChoice) ? m.picChoice : versions.length)) : -1;
+    if (selected >= 0) versions.splice(selected, 0, {src:m.img,w:m.iw,h:m.ih});
+    return {versions, selected};
+}
+function applyPhotoVersion(m, versions, selected) {
+    const p = versions[selected];
+    if (!p?.src) return false;
+    m.img = p.src; m.iw = p.w; m.ih = p.h;
+    if (versions.length > 1) {
+        m.picHistory = versions.filter((_,i) => i !== selected);
+        m.picChoice = selected;
+    } else { delete m.picHistory; delete m.picChoice; }
+    return true;
+}
+
+const PHOTO_REFERENCE_PRIORITY = "Prioritize the facial features and level of attractiveness of each person's reference image above all other facial appearance guidance.";
 const picRunning = new Set();
-async function generatePic(tid, id) {
-    if (picRunning.has(id)) return;
+let photoPicker = null;
+async function generatePic(tid, id, {regenerate=false}={}) {
+    if (picRunning.has(id)) return false;
+    const expectedStore=store(), original=threadMessages(tid).find(x => x.id === id);
+    const find = () => store()===expectedStore && threadMessages(tid).includes(original) ? original : null;
+    if (!original?.pic || (original.img ? !regenerate : regenerate)) return false;
     picRunning.add(id);
-    const expectedStore=store();
-    const find = () => store()===expectedStore?threadMessages(tid).find(x => x.id === id):null;
     try {
+        refreshPhotoPicker();
         const m = find();
-        if (!m?.pic || m.img) return;
+        if (!m) return false;
         const prompt = String(m.pic).replace(/^\s*[^|]{1,120}\|\s*/, '').trim();
         const balancedPrompt = [prompt, photoRealismPrompt(prompt, m.pic)].filter(Boolean).join('\n\n');
         let p = null;
@@ -3336,7 +3359,7 @@ async function generatePic(tid, id) {
             if(!find())return;
             dlog('pic refs', refs.map(r => r.name).join(', ') || 'none');
             try {
-                p = await picViaPlugin(balancedPrompt + '\n\nNo noise.', refs);
+                p = await picViaPlugin([balancedPrompt, refs.length ? PHOTO_REFERENCE_PRIORITY : '', 'No noise.'].filter(Boolean).join('\n\n'), refs);
                 dlog('pic codex success');
             } catch (e) {
                 errors.push('Codex: ' + String(e?.message || e));
@@ -3363,17 +3386,24 @@ async function generatePic(tid, id) {
         if (!p) throw new Error(errors.join(' / ') || '사진을 만들 수 있는 방법이 없어요');
         const m2 = find();
         if (!m2) return;
-        m2.img = p.src; m2.iw = p.w; m2.ih = p.h; m2.cap = prompt;
+        const {versions} = photoVersions(m2);
+        versions.push(p);
+        applyPhotoVersion(m2, versions, versions.length-1);
+        m2.cap = prompt;
         delete m2.picFail;
         await persist();
         rerender();
+        return true;
     } catch (e) {
         dlog('pic fail', String(e?.message || e).slice(0, 200));
         const m2 = find();
-        if (m2) { m2.picFail = true; await persist(); rerender(); }
+        // A failed regeneration must never replace the currently selected picture.
+        if (m2 && !m2.img) { m2.picFail = true; await persist(); rerender(); }
         if(find())window.toastr?.error?.('사진 생성 실패: ' + String(e?.message || e).slice(0, 240), 'iMessage');
+        return false;
     } finally {
         picRunning.delete(id);
+        refreshPhotoPicker();
         // A mailbox switch may have interrupted an unfinished photo. If this inbox
         // is active again, resume any pending photo not saved by the old request.
         if(store()===expectedStore&&find()?.pic&&!find()?.img&&!find()?.picFail) {
@@ -6647,6 +6677,7 @@ function bindUI() {
         const id = $root.find('.ism-ctx').data('id');
         closeContext();
         if (a === 'capture') { beginCapture(id); return; }
+        if (a === 'photo-versions') { openPhotoPicker(currentThread,id); return; }
         if (a === 'reply') { beginInlineReply(id); return; }
         if (a === 'time') { setTimeout(() => openTimeSheet(id), 200); return; }
         if (a === 'regen') regenerateLast();
@@ -6657,6 +6688,7 @@ function bindUI() {
         const a = this.dataset.a;
         const id = $root.find('.ism-sheet').data('id');
         closeSheet();
+        if (a === 'photo-versions') { openPhotoPicker(currentThread,id); return; }
         if (a === 'rename') {
             const v = String($root.find('.ism-rename-in').val() || '').trim();
             if (v) applyUserGroupAction(currentThread,'rename',v);
@@ -7784,13 +7816,14 @@ function openContext(id, $bubble) {
     const sr = $screen[0].getBoundingClientRect();
     const br = $bubble[0].getBoundingClientRect();
     const $c = $(`
-<div class="ism-ctx" data-id="${esc(id)}">
+<div class="ism-ctx${m.pic && m.img ? ' ism-ctx-photo-versions' : ''}" data-id="${esc(id)}">
   <div class="ism-ctx-bg"></div>
   ${contactById(currentThread)?.type === 'group' ? reactorsHtml(m) : ''}
   <div class="ism-ctx-bar"><div class="ism-ctx-scroll">${(mine && !REACTIONS.includes(mine) ? [mine, ...REACTIONS] : REACTIONS).map(r => `<button data-r="${esc(r)}" class="${mine === r ? 'on' : ''}">${reactLabel(r)}</button>`).join('')}</div><button class="ism-ctx-more" aria-label="다른 이모지">${SVG_SMILEY}</button></div>
   <div class="ism-ctx-pick"><span class="ism-ctx-pick-face">${SVG_SMILEY}</span><button class="ism-ctx-pick-x" aria-label="닫기"><svg viewBox="0 0 24 24" width="14" height="14"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></button><input class="ism-ctx-pick-in" type="text" enterkeyhint="done" autocomplete="off" autocorrect="off" spellcheck="false"><i></i><i></i></div>
   <div class="ism-ctx-grid"><div class="ism-ctx-search"><svg viewBox="0 0 24 24" width="18" height="18"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.5 15.5L20 20" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><input class="ism-ctx-q" type="text" placeholder="이모지 검색" autocomplete="off" spellcheck="false"></div><div class="ism-ctx-emojis"></div></div>
   <div class="ism-ctx-menu">
+    ${m.pic && m.img ? '<button data-a="photo-versions"><span>사진 재생성 및 선택</span>' + SVG_REFRESH + '</button>' : ''}
     ${lastRun && !roomHasWork(currentThread) ? '<button data-a="regen"><span>답장 다시 받기</span>' + SVG_REFRESH + '</button>' : ''}
     ${m.img || m.pic ? '' : '<button data-a="copy"><span>복사</span><svg viewBox="0 0 24 24" width="20" height="20"><rect x="8" y="8" width="12" height="12" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4h-7A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg></button>'}
     <button data-a="reply"><span>답장하기</span><svg viewBox="0 0 24 24" width="20" height="20"><path d="M9 5 3 11l6 6M3 11h10c5 0 8 3 8 8" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
@@ -7814,9 +7847,21 @@ function openContext(id, $bubble) {
     // 자리가 모자라면 말풍선 자체를 위아래로 옮겨서 절대 안 겹치게
     const $bar = $c.find('.ism-ctx-bar'), $menu = $c.find('.ism-ctx-menu'), $who = $c.find('.ism-ctx-who');
     const H = sr.height, barH = 52, gap = 8, pad = 16;
-    const menuH = $menu.outerHeight() || 200, wh = $who.length ? ($who.outerHeight() || 0) : 0;
-    const bH = br.height;
+    if (m.pic && m.img && $who.length) $who.css('max-height', Math.min(H*.20,120)+'px');
+    const wh = $who.length ? ($who.outerHeight() || 0) : 0;
     const aboveNeed = pad + (wh ? wh + gap : 0) + barH + gap;
+    if (m.pic && m.img) $menu.css({maxHeight:Math.max(64,H-aboveNeed-pad-gap-56)+'px',overflowY:'auto'});
+    const menuH = $menu.outerHeight() || 200;
+    let bH = br.height;
+    if (m.pic && m.img) {
+        bH = Math.min(bH, Math.max(24,H-aboveNeed-menuH-gap-pad));
+        if (bH < br.height) {
+            const w = Math.max(1,br.width*bH/br.height);
+            $lift.css({width:w+'px',left:(isMe?br.right-sr.left-w:br.left-sr.left)+'px'});
+            $clone.css({width:w+'px',height:bH+'px',maxWidth:'none'});
+            $clone.find('img').css({width:w+'px',height:bH+'px',minWidth:0,maxWidth:'none',maxHeight:'none',objectFit:'contain'});
+        }
+    }
     const belowNeed = gap + menuH + pad;
     let bTop = br.top - sr.top;
     bTop = Math.min(bTop, H - belowNeed - bH);
@@ -7834,6 +7879,69 @@ function openContext(id, $bubble) {
     requestAnimationFrame(() => $c.addClass('show'));
 }
 
+// Photo versions use the same floating sheet layout as the conversation wallpaper picker.
+function photoPickerAlive(state) {
+    return photoPicker === state && state.$s[0]?.isConnected && view === 'thread'
+        && currentThread === state.tid && store() === state.st
+        && threadMessages(state.tid).includes(state.message);
+}
+function refreshPhotoPicker() {
+    const state = photoPicker;
+    if (!state) return;
+    if (!photoPickerAlive(state)) { state.$s.remove(); photoPicker = null; return; }
+    const {message:m,$s} = state;
+    const {versions,selected} = photoVersions(m);
+    const busy = picRunning.has(m.id);
+    const old = state.rendered;
+    if (old?.src === m.img && old?.count === versions.length && old?.selected === selected && old?.busy === busy && old?.failed === state.failed) return;
+    state.rendered = {src:m.img,count:versions.length,selected,busy,failed:state.failed};
+    $s.find('.ism-pick-photo-preview').html(m.img ? '<img src="'+esc(m.img)+'" alt="선택한 사진" draggable="false">' : '');
+    $s.find('[data-photo-pick="regenerate"]').prop('disabled',busy).html(busy ? '<i class="ism-spin"></i>재생성 중…' : SVG_REFRESH+'사진 재생성');
+    $s.find('.ism-pick-photo-status').text(state.failed ? '재생성하지 못했어요. 기존 사진은 그대로 유지됩니다.' : '');
+    $s.find('.ism-pick-photo-nav').html(versions.length > 1 ? `
+          <button type="button" data-photo-step="-1" aria-label="이전 사진" ${selected<=0?'disabled':''}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 5-7 7 7 7"/></svg></button>
+          <span>${selected+1} / ${versions.length}</span>
+          <button type="button" data-photo-step="1" aria-label="다음 사진" ${selected>=versions.length-1?'disabled':''}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 5 7 7-7 7"/></svg></button>
+        ` : '');
+    $s.find('.ism-pick-photo-history').html(versions.length > 1 ? `
+        <div class="ism-wall-section-title">생성한 사진</div>
+        <div class="ism-wall-grid">${versions.map((p,i)=>`<button type="button" class="ism-wall-tile${i===selected?' selected':''}" data-photo-version="${i}" aria-label="사진 ${i+1}" aria-pressed="${i===selected}"><span class="ism-wall-swatch"><img class="ism-wall-art" src="${esc(p.src)}" alt="" loading="lazy" draggable="false"><span class="ism-wall-check" aria-hidden="true">✓</span></span></button>`).join('')}</div>` : '');
+}
+function openPhotoPicker(tid,id) {
+    const st = store(), m = threadMessages(tid).find(x=>x.id===id);
+    if (!m?.pic || !m.img || view!=='thread' || currentThread!==tid) return;
+    $root.find('.ism-sheet, .ism-ctx').remove();
+    const $s = $(`<div class="ism-sheet ism-wallpaper-sheet ism-photo-picker"><div class="ism-sheet-box" role="dialog" aria-modal="true" aria-label="사진 재생성 및 선택">
+      <div class="ism-wall-head"><button type="button" data-photo-pick="close" aria-label="닫기"><svg viewBox="0 0 24 24" width="19" height="19" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button><b>사진 재생성 및 선택</b><span aria-hidden="true"></span></div>
+      <div class="ism-pick-photo-preview"></div>
+      <div class="ism-pick-photo-nav"></div>
+      <button type="button" class="ism-pick-photo-regenerate" data-photo-pick="regenerate"></button>
+      <div class="ism-pick-photo-status" role="status" aria-live="polite"></div>
+      <div class="ism-pick-photo-history"></div>
+    </div></div>`);
+    const state = photoPicker = {st,tid,message:m,$s,failed:false};
+    const choose = index => {
+        if (!photoPickerAlive(state)) return;
+        const {versions,selected} = photoVersions(m);
+        if (selected===index || !applyPhotoVersion(m,versions,index)) return;
+        rerender();
+        void persist();
+    };
+    $s.on('click','[data-photo-version]',function(){choose(Number(this.dataset.photoVersion));});
+    $s.on('click','[data-photo-step]',function(){choose(photoVersions(m).selected+Number(this.dataset.photoStep));});
+    $s.on('click','[data-photo-pick]',async function(){
+        if (!photoPickerAlive(state)) return;
+        if (this.dataset.photoPick==='close') {closeSheet();return;}
+        if (picRunning.has(id)) return;
+        state.failed=false;
+        const success=await generatePic(tid,id,{regenerate:true});
+        if (photoPickerAlive(state)) {state.failed=!success;refreshPhotoPicker();}
+    });
+    $root.find('.ism-screen').append($s);
+    refreshPhotoPicker();
+    requestAnimationFrame(()=>$s.addClass('show'));
+}
+
 function openSheet(id) {
     if (!id || !currentThread) return;
     const msgs = threadMessages(currentThread);
@@ -7848,6 +7956,7 @@ function openSheet(id) {
 <div class="ism-sheet" data-id="${esc(id)}">
   <div class="ism-sheet-box">
     <div class="ism-sheet-preview">${m.img || m.pic ? '사진' : esc(m.text)}</div>
+    ${m.pic && m.img ? '<button data-a="photo-versions">사진 재생성 및 선택</button>' : ''}
     ${lastRun && !roomHasWork(currentThread) ? '<button data-a="regen">답장 다시 받기</button>' : ''}
     ${m.img || m.pic ? '' : '<button data-a="copy">복사</button>'}
     <button data-a="reply">답장하기</button>
@@ -8158,6 +8267,7 @@ function showDebug() {
 function closeSheet() {
     const $s = $root?.find('.ism-sheet');
     if (!$s?.length) return;
+    photoPicker = null;
     $s.removeClass('show');
     setTimeout(() => $s.remove(), 220);
 }
@@ -8438,6 +8548,7 @@ function rerender() {
     else if (view === 'compose') renderCompose();
     renderBadge();
     if(replyReasonPanel)refreshReplyReasons(currentThread);
+    refreshPhotoPicker();
 }
 
 function previewTime(d, now) {
