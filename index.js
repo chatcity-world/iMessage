@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.140';
+const ISM_VERSION = '3.34.141';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -573,11 +573,20 @@ function comparePhoneMessages(a,b,detached=!mainLinkEnabled()) {
     }
     return String(a?.time||'').localeCompare(String(b?.time||'')) || phoneMessageCreated(a)-phoneMessageCreated(b);
 }
-function pushPhoneMessage(th,m,tid) {
+function pushPhoneMessage(th,m,tid,batchActivity=null) {
     const st=store();
     if(!mainLinkEnabled())m.clockRevision=st?.clockRevision||0;
+    const sameBatch=batchActivity&&m.sender!=='user'&&idleActivityMatches(st,m.sender,batchActivity);
     th.messages.push(m);
-    if(tid&&st?.threads?.[tid]===th)recordIdleMessage(st,tid,m);
+    if(tid&&st?.threads?.[tid]===th){
+        recordIdleMessage(st,tid,m);
+        // Several destinations chosen in one decision can be sent in succession.
+        // A real user message or unrelated job still invalidates the old snapshot.
+        if(sameBatch){
+            const r=st.idlePeople[m.sender];
+            if(r)batchActivity[m.sender]={activityAt:r.activityAt,activityId:r.activityId};
+        }
+    }
 }
 function thread(id) {
     const st = store();
@@ -2915,11 +2924,11 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null, fromMainLink = false, idleStarters = null, idleActivity = null } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null, fromMainLink = false, idleStarters = null, idleActivity = null, idleBatch = false } = {}) {
     const linked = !retryCheck?.detached && (fromMainLink || storyTransferActive || currentOrigin != null || Number.isInteger(fromUserIdx));
     if (linked && !mainLinkEnabled()) return;
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, idleStarters, idleActivity, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, phoneClearEpoch:threadClearEpoch(store(),tid), origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, idleStarters, idleActivity, idleBatch, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, phoneClearEpoch:threadClearEpoch(store(),tid), origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
     currentOrigin = null; // 한 번만 사용
     if (!ourGenerating) runQueue();
 }
@@ -3743,7 +3752,7 @@ async function runQueue() {
         while (queue.length) {
             const job = queue.shift();
             await waitMainIdle();
-            if(!mainLinkJobValid(job)||!pfpJobValid(job)||idleJobStarters(job)?.length===0)continue;
+            if(!mainLinkJobValid(job)||!pfpJobValid(job)||idleJobStarters(job)?.length===0||(job.idleStarters&&document.visibilityState!=='visible'))continue;
             // Linked replies are retried after story events. Detached replies already have a one-shot real-time reservation.
             if(job.retryCheck && !(job.retryCheck.detached?pendingRetryValid(job):await checkPendingReply(job)))continue;
             const groupJob = contactById(job.tid)?.type === 'group';
@@ -3788,7 +3797,7 @@ async function runQueue() {
                     if(!mainLinkJobValid(job))continue;
                     try { await ensureWallpaperDescription(job.tid,true); } catch (e) { dlog('wallpaper analysis fail',String(e?.message||e)); }
                 }
-                if(!mainLinkJobValid(job)||(job.retryCheck&&!pendingRetryValid(job))||idleJobStarters(job)?.length===0){setTyping(job.tid,false);continue;}
+                if(!mainLinkJobValid(job)||(job.retryCheck&&!pendingRetryValid(job))||idleJobStarters(job)?.length===0||(job.idleStarters&&document.visibilityState!=='visible')){setTyping(job.tid,false);continue;}
                 if(groupJob&&replyMessageId&&!job.pfpSenders)groupResult={roster:replyRoster(job.tid),responders:new Set()};
                 const promptSections=[];
                 let prompt = buildQuietPrompt(job.tid, job.task,promptSections,job);
@@ -4012,7 +4021,7 @@ async function runQueue() {
                     if (job.origin !== null && job.origin !== undefined) pmsg.origin = job.origin;
                     if (job.originKey) pmsg.originKey = job.originKey;
                     attachReply(job.tid,pmsg,items[i].replyTo);
-                    pushPhoneMessage(th,pmsg,job.tid);idleOpened=true;
+                    pushPhoneMessage(th,pmsg,job.tid,job.idleBatch?job.idleActivity:null);idleOpened=true;
                     groupResult?.responders.add(pmsg.sender);
                     setTyping(job.tid, false);
                     rerender();
@@ -4034,7 +4043,7 @@ async function runQueue() {
                 if (items[i].tr) msg.tr = items[i].tr;
                 attachReply(job.tid,msg,items[i].replyTo);
                 recordMentions(job.tid,msg);
-                pushPhoneMessage(th,msg,job.tid);idleOpened=true;
+                pushPhoneMessage(th,msg,job.tid,job.idleBatch?job.idleActivity:null);idleOpened=true;
                 if(!isUser)groupResult?.responders.add(msg.sender);
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
                 setTyping(job.tid, false);
@@ -4608,6 +4617,9 @@ function processDetachedReplies(){
                     await persist();rerender();return;
                 }
                 r.state='waiting';r.dueAt=Math.max(plan.dueAt,r.sinceAt+Math.max(300,+settings().replyDelay||1500));
+                r.plannedAt=plannedAt;
+                const knownState=!roster.length&&plan.dueAt>plannedAt?availabilityEstimate(plan.states?.get(1)):null;
+                r.reason=plan.reason||(knownState?'당시 감지 상태: '+knownState.state:'');
                 if(Array.isArray(plan.responders)){
                     r.responders=plan.responders;
                     r.reassessResponders=plan.dueAt>plannedAt;
@@ -4618,7 +4630,7 @@ function processDetachedReplies(){
                     if(ends.length)r.participationUntil=Math.min(...ends);
                     r.memberReasons=Object.fromEntries(roster.map((p,i)=>[p.id,plan.memberReasons?.get(i+1)]).filter(([,v])=>v));
                 }
-                if(plan.dueAt-plannedAt>60000)logReplyReason(tid,'deferred',plan.reason,null,th.messages.at(-1)?.id,{roster,reasons:plan.memberReasons});
+                if(plan.dueAt>plannedAt)logReplyReason(tid,'deferred',r.reason,null,r.id,{roster,reasons:plan.memberReasons});
                 else if(Array.isArray(plan.responders))logReplyReason(tid,'silent','',null,th.messages.at(-1)?.id,{roster,reasons:plan.memberReasons,responders:new Set(plan.responders)});
                 await persist();
                 return;
@@ -4976,6 +4988,22 @@ async function initiatePfp(st) {
     finally{autoBusy=false;}
 }
 
+function parseIdleRoomPicks(raw,rooms){
+    const tags=[...String(raw||'').matchAll(/<picks>([\s\S]*?)<\/picks>/gi)];
+    if(tags.length!==1)return null;
+    const value=tags[0][1].trim();
+    if(/^NONE$/i.test(value))return [];
+    const result=[],seen=new Set();
+    for(const token of value.split(',').map(x=>x.trim())){
+        const hit=token.match(/^R([1-9]\d*)$/i);
+        if(!hit)return null;
+        const room=rooms[Number(hit[1])-1];
+        if(!room)return null;
+        if(!seen.has(room.id)){seen.add(room.id);result.push(room);}
+    }
+    return result;
+}
+
 async function maybeInitiate(reason) {
     if(reason==='story'&&!mainLinkEnabled())return;
     const linkEpoch=mainLinkEpoch;
@@ -5014,11 +5042,11 @@ async function maybeInitiate(reason) {
         const seenRelationshipPeople=inheritanceEnabled()?new Set():undefined;
         const statePeople=duePeople;
         const stateContext=availabilityHints(statePeople,now.getTime());
-        const list = cands.map(c => {
+        const list = cands.map((c,i) => {
             const last = threadMessages(c.id).map(m => fromStamp(m.time)).filter(Boolean).pop();
             const hints=!mainLinkEnabled()?candidateRelationshipHints(c,seenRelationshipPeople):'';
             const candidates=threadPeople(c.id).filter(id=>dueIds.has(id)).map(id=>threadName(id)+' ('+Math.max(0,Math.floor((checkedAt-activity[id].activityAt)/60000))+'m quiet)').join(', ');
-            return `- ${c.name}${c.type === 'group' ? ' (group chat)' : ''}${hints?' ('+hints+')':''}: last text ${last ? fmtForPrompt(last) : 'never'}; eligible starters: ${candidates}`;
+            return `- R${i+1} [${c.type==='group'?'GROUP':'PRIVATE'}] ${c.name}${hints?' ('+hints+')':''}: last text ${last ? fmtForPrompt(last) : 'never'}; eligible starters: ${candidates}`;
         }).join('\n');
         // 토큰 절약: 메인 대화 전체 대신 최근 스토리 몇 개 + 최근 문자만 짧게 보냄 (실제 선톡 문자는 전체 맥락으로 씀)
         const story = linkedMainChat().filter(m => !m.is_system && m.mes).slice(idle ? -2 : -3)
@@ -5028,9 +5056,10 @@ async function maybeInitiate(reason) {
             .sort((a,b)=>comparePhoneMessages(a.m,b.m)).slice(idle ? -6 : -12).map(x => idle ? x.s.slice(0, 200) : x.s).join('\n');
         const routineHints=routineHintsForCandidates(statePeople);
         const hasGroup=cands.some(c=>c.type==='group');
+        const roomPickRule='Consider each room independently. Choose every room where an eligible starter would naturally send a new text now; a private chat and a group may both be appropriate. A group conversation belongs to its GROUP room, not a member’s PRIVATE room. Return <picks>R1,R3</picks> using the exact listed room codes (not person numbers or names), or <picks>NONE</picks>. Each chosen room needs its own natural reason; ordinary silence is fine.';
         const groupPickRule=hasGroup?'Group chats are independent social conversations: an eligible starter may naturally contact ANY member (not necessarily the user), share something, joke, ask a question, discuss shared plans or continue a topic with other members. The user need not be involved or have texted recently. Consider their relationships, current commitments and phone access; a member may be physically with the user and still naturally text the group. Choose a group when its own conversation has a natural reason to happen.':'';
         const prompt = idle ? [
-            hasGroup?`Which listed chat would naturally have a new message now, if any?`:`Who would naturally text ${userName()} now, if anyone?`,
+            hasGroup?`Which listed chats would naturally have new messages now, if any?`:`Who would naturally text ${userName()} now, if anyone?`,
             `Latest story: ${story || '(none)'}`,
             texts ? `Recent texts: ${texts}` : '',
             timing,
@@ -5039,7 +5068,7 @@ async function maybeInitiate(reason) {
             stateContext,routineHints,
             'Consider realistically available starters according to their own routines and current situation, with a natural reason to text. For a private chat, the starter must be physically apart from the user and have a reason to contact the user. Never assume a task finished or advance time merely to justify a text. If no candidate would text, pick NONE. Do not repeat old messages.',
             groupPickRule,
-            'Pick a listed chat only if one of its eligible starters would text; other members cannot initiate. Output <pick>exact chat name</pick> or <pick>NONE</pick>.',
+            roomPickRule,
             DECISION_REASON_RULE,availabilityStateRule(statePeople),
         ].filter(Boolean).join('\n') : [
             `A question about ${userName()}'s phone in an ongoing story.`,
@@ -5054,7 +5083,7 @@ async function maybeInitiate(reason) {
             reason === 'texting' ? `${userName()} recently sent a text.` : '',
             `For a private chat, pick a starter who is physically apart from ${userName()} and has a natural reason to contact them right now (something to share/ask, a follow-up, or ordinary conversation). If no candidate would naturally text, say NONE.`,
             groupPickRule,
-            'Pick a listed chat only if one of its eligible starters would text. Output <pick>exact chat name</pick> or <pick>NONE</pick>.',
+            roomPickRule,
             DECISION_REASON_RULE,availabilityStateRule(statePeople),
         ].filter(Boolean).join('\n');
         // 판단 시각을 요청 전에 저장해 새로고침·복귀로 같은 호출이 반복되지 않게 함.
@@ -5064,35 +5093,32 @@ async function maybeInitiate(reason) {
         const stateSnapshot=availabilitySnapshot(statePeople,now.getTime());
         const decision=splitDecisionReason(await callRaw(prompt,{type:"선톡 판단"}));
         if (store() !== st||linkEpoch!==mainLinkEpoch) return; // 판단 도중 다른 채팅 또는 연동 모드로 바뀌었으면 폐기
-        const pk = (decision.text.match(/<pick>([\s\S]*?)<\/pick>/i)?.[1] || '').trim();
-        if(pk)rememberAvailability(stateSnapshot,new Map([...decision.states].filter(([n])=>idleActivityMatches(st,statePeople[n-1]?.id,activity))));
-        if (!pk || /^none$/i.test(pk)) {
-            logDecision(pk?'선톡 없음':'선톡 판단 실패','',pk?decision.reason:'유효한 선택 태그 없음');
+        const picks=parseIdleRoomPicks(decision.text,cands);
+        if(picks!==null)rememberAvailability(stateSnapshot,new Map([...decision.states].filter(([n])=>idleActivityMatches(st,statePeople[n-1]?.id,activity))));
+        if (!picks?.length) {
+            logDecision(picks?'선톡 없음':'선톡 판단 실패','',picks?decision.reason:'유효한 방 번호 선택 없음');
             await persist(); return;
         }
-        const c = cands.find(x => x.name.toLowerCase() === pk.toLowerCase()) || cands.find(x => nameMatches(x.name, pk));
-        if (!c || (!mainLinkEnabled()&&st.threads?.[c.id]?.pending)) {
-            logDecision('선톡 건너뜀',pk,!c?'후보에 없는 대화방':'답장 대기 중');
-            await persist(); return;
-        }
-        logDecision('선톡 선택',c.name,decision.reason);
+        logDecision('선톡 선택',picks.map(c=>(c.type==='group'?'[단톡] ':'[개인톡] ')+c.name).join(' / '),decision.reason);
         await persist();
         if (store()!==st||linkEpoch!==mainLinkEpoch||document.visibilityState!=='visible'||!settings().autoFirst||!settings().enabled||mainBusy()||queue.length||ourGenerating||
-            (mainLinkEnabled()&&(st.lastMainAt||0)>mainAt)||(!mainLinkEnabled()&&st.threads?.[c.id]?.pending))return;
-        const starters=threadPeople(c.id).filter(id=>dueIds.has(id)&&idleActivityMatches(st,id,activity));
-        if(!starters.length)return;
-        const group=c.type==='group';
-        // A private follow-up depends on the actual last sender, never the open UI.
-        const lastSender=threadMessages(c.id).at(-1)?.sender;
-        const task = initiateTask(c.id) + (!group&&lastSender===c.id
-            ? ' They may naturally follow up on their earlier text with something new, or bring up another topic, without repeating what was already said or agreed.'
-            : '');
-        const spontaneous=group
-            ? ' Only '+starters.map(threadName).join(', ')+' may start this spontaneous exchange. Once a starter texts, other available members can naturally join and respond to each other in successive turns. Busy members may be absent or read quietly. If none of the starters has a natural reason to text, output [NO_REPLY].'
-            : ' Only '+starters.map(threadName).join(', ')+' may start this spontaneous exchange. They are not with '+userName()+' right now. If they would not naturally text now, output [NO_REPLY].';
-        generateTexts(c.id,
-            task + spontaneous + (timing ? ` ${timing} Set [TIME] to the natural current in-story time.` : ''),
-            { notify: true, allowNoReply: true, contextualTime: idle, fromMainLink:reason==='story',idleStarters:starters,idleActivity:activity });
+            (mainLinkEnabled()&&(st.lastMainAt||0)>mainAt))return;
+        const routes=picks.map(c=>({c,starters:threadPeople(c.id).filter(id=>dueIds.has(id)&&idleActivityMatches(st,id,activity))}))
+            .filter(({c,starters})=>contactById(c.id)&&starters.length&&(mainLinkEnabled()||!st.threads?.[c.id]?.pending));
+        for(const {c,starters} of routes){
+            const group=c.type==='group';
+            // A private follow-up depends on the actual last sender, never the open UI.
+            const lastSender=threadMessages(c.id).at(-1)?.sender;
+            const task = initiateTask(c.id) + (!group&&lastSender===c.id
+                ? ' They may naturally follow up on their earlier text with something new, or bring up another topic, without repeating what was already said or agreed.'
+                : '');
+            const spontaneous=group
+                ? ' Only '+starters.map(threadName).join(', ')+' may start this spontaneous exchange. Once a starter texts, other available members can naturally join and respond to each other in successive turns. Busy members may be absent or read quietly. If none of the starters has a natural reason to text, output [NO_REPLY].'
+                : ' Only '+starters.map(threadName).join(', ')+' may start this spontaneous exchange. They are not with '+userName()+' right now. If they would not naturally text now, output [NO_REPLY].';
+            generateTexts(c.id,
+                task + spontaneous + (timing ? ` ${timing} Set [TIME] to the natural current in-story time.` : ''),
+                { notify: true, allowNoReply: true, contextualTime: idle, fromMainLink:reason==='story',idleStarters:starters,idleActivity:activity,idleBatch:routes.length>1 });
+        }
     } catch (e) {
         dlog('auto error', String(e?.message || e).slice(0, 120));
         noteApiError(e);
@@ -7845,19 +7871,29 @@ function currentReplyReasonHistory(tid,st=store()){
     const th=st?.threads?.[tid];
     if(!th?.messages?.length)return [];
     const userIds=new Set(th.messages.filter(m=>m.sender==='user').map(m=>m.id));
-    const history=(Array.isArray(th.replyReasonHistory)?th.replyReasonHistory:[]).filter(e=>e&&isNonReplyReason(e.status)&&(!e.messageId||userIds.has(e.messageId))&&(e.status!=='deferred'||(th.messages.at(-1)?.sender==='user'&&e.messageId===th.messages.at(-1).id)));
-    const last=th?.messages?.at(-1);
+    const last=th.messages.at(-1),r=th.detachedReply,now=Date.now();
+    // Additional texts do not create a new reservation. Keep the original wait
+    // reason (including an older version's last-message ID) for this entire pending run.
+    const activeDeferredIds=new Set();
+    if(last?.sender==='user'&&th.pending&&r&&['waiting','sending'].includes(r.state)){
+        const start=th.messages.findIndex(m=>m.id===r.id&&m.sender==='user');
+        if(start>=0&&th.messages.slice(start).every(m=>m.sender==='user'))
+            for(const m of th.messages.slice(start))activeDeferredIds.add(m.id);
+    }
+    const history=(Array.isArray(th.replyReasonHistory)?th.replyReasonHistory:[]).filter(e=>e&&isNonReplyReason(e.status)&&(!e.messageId||userIds.has(e.messageId))&&(e.status!=='deferred'||activeDeferredIds.has(e.messageId)));
     if(last?.sender!=='user'){
         return th&&contactById(tid)?.type==='group'?latestGroupHistory(tid,th,history):history;
     }
-    const r=th.detachedReply,now=Date.now();
     const at=phoneMessageCreated(last)||fromStamp(last.time)?.getTime();
     if(!Number.isFinite(at))return history;
-    if(history.some(e=>e.messageId===last.id))return history;
+    if(history.some(e=>e.messageId===last.id||(e.status==='deferred'&&activeDeferredIds.has(e.messageId))))return history;
     let status='unknown',reason='';
     if(!settings().enabled||!settings().autoReply)reason='자동 답장이 꺼져 있어요.';
     else if(apiPaused()&&(th.pending||r)){status='failed';reason='API 오류로 답장 판단이 일시 중지됐어요.';}
-    else if(r?.state==='waiting'&&Number.isFinite(r.dueAt)&&r.dueAt>now)return history;
+    else if(r?.state==='waiting'&&Number.isFinite(r.dueAt)&&r.dueAt>now){
+        if(r.reason||r.dueAt-(r.sinceAt||at)>60000)return [...history,{at:r.plannedAt||r.sinceAt||at,status:'deferred',reason:r.reason||'답장을 기다리는 중이에요. 당시 사유는 기록되지 않았어요.'}];
+        return history;
+    }
     else if(r?.state==='waiting'&&Number.isFinite(r.dueAt)&&now-r.dueAt>120000){status='failed';reason='예약 시간이 지났지만 답장이 생성되지 않았어요. 캐릭터의 사유는 확인되지 않았어요.';}
     else if(now-at<120000)return history;
     else if(r?.state==='plan'||r?.state==='sending'||replyTimers[tid]||typingThread===tid||queue.some(j=>j.tid===tid&&mainLinkJobValid(j)))reason='답장 처리가 아직 끝나지 않았어요. 캐릭터의 사유는 확인되지 않았어요.';
