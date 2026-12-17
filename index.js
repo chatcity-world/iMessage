@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.151';
+const ISM_VERSION = '3.34.152';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -6343,7 +6343,8 @@ const SVG_BATTERY = `<svg viewBox="0 0 27 13" width="25" height="12"><rect x=".5
 const SVG_BACK = `<svg viewBox="0 0 12 21" width="12" height="21"><path d="M10.5 1.5 1.5 10.5l9 9" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const SVG_SEND = `<svg viewBox="0 0 16 18" width="16" height="18"><path d="M8 16.5V2M2 7.8 8 1.8l6 6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const SVG_PLUS = `<svg viewBox="0 0 24 24" width="24" height="24"><path d="M12 4.5v15M4.5 12h15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
-const SVG_REFRESH = `<svg viewBox="0 0 24 24" width="22" height="22"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const SVG_REFRESH = `<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M17.66 17.66 A8 8 0 1 1 17.66 6.34 L19.5 8.18 M19.5 3.5V8.18H14.82" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const SVG_PHOTO_SAVE = `<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>`;
 const SVG_COMPOSE = `<svg viewBox="0 0 24 24" width="24" height="24"><path d="M11 3.6H6.1a2.5 2.5 0 0 0-2.5 2.5v11.6a2.5 2.5 0 0 0 2.5 2.5h11.6a2.5 2.5 0 0 0 2.5-2.5v-4.9" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M20.1 1.9a1.5 1.5 0 0 1 2.1 2.1l-9.7 9.7-3 .9.9-3z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
 const SVG_SEARCH = `<svg viewBox="0 0 24 24" width="24" height="24"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.9"/><path d="m15.1 15.1 5.4 5.4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
 const SVG_X = `<svg viewBox="0 0 24 24" width="22" height="22"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
@@ -8028,10 +8029,60 @@ function photoPickerAlive(state) {
         && currentThread === state.tid && store() === state.st
         && threadMessages(state.tid).includes(state.message);
 }
+// Preload only the visible version so the save tap can open the native
+// share sheet synchronously. Never retain other versions' file copies.
+function disposePhotoPicker(state) {
+    if(!state)return;
+    state.savePhoto?.controller.abort();
+    state.savePhoto=null;
+    if(photoPicker===state)photoPicker=null;
+}
+function refreshPhotoPickerSave(state) {
+    if(!photoPickerAlive(state))return;
+    const record=state.savePhoto;
+    const loading=!!record?.loading;
+    state.$s.find('[data-photo-pick="save"]').prop('disabled',loading||!state.message.img)
+        .html(loading?'<i class="ism-spin"></i>사진 준비 중…':SVG_PHOTO_SAVE+'사진 저장');
+    state.$s.find('.ism-pick-photo-save-status').text(record?.failed?'사진을 불러오지 못했어요. 사진 저장을 다시 눌러주세요.':'');
+}
+async function preparePhotoPickerSave(state, retry=false) {
+    if(!photoPickerAlive(state))return;
+    const src=state.message.img;
+    if(!src||(!retry&&state.savePhoto?.src===src))return;
+    state.savePhoto?.controller.abort();
+    const record=state.savePhoto={src,controller:new AbortController(),loading:true,file:null,failed:false};
+    const alive=()=>photoPickerAlive(state)&&state.savePhoto===record&&state.message.img===src;
+    refreshPhotoPickerSave(state);
+    try {
+        const response=await fetch(src,{signal:record.controller.signal});
+        if(!response.ok)throw Error('HTTP '+response.status);
+        const blob=await response.blob();
+        if(!alive())return;
+        const type=blob.type.toLowerCase().split(';')[0];
+        const format=type.match(/^image\/(jpeg|png|webp|gif|avif|heic|heif)$/)?.[1];
+        if(!blob.size||!format)throw Error('Unsupported image format');
+        record.file=new File([blob],'imessage_'+Date.now()+'.'+(format==='jpeg'?'jpg':format),{type});
+    }catch(e){
+        if(alive()){record.failed=true;dlog('photo picker save prepare failed',String(e?.message||e));}
+    }finally{
+        record.loading=false;
+        if(alive())refreshPhotoPickerSave(state);
+    }
+}
+function savePhotoPickerSelection(state) {
+    if(!photoPickerAlive(state))return;
+    const record=state.savePhoto;
+    if(record?.src===state.message.img&&record.file){
+        shareCapture(record.file);
+    }else if(!record?.loading){
+        void preparePhotoPickerSave(state,true);
+    }
+}
+
 function refreshPhotoPicker() {
     const state = photoPicker;
     if (!state) return;
-    if (!photoPickerAlive(state)) { state.$s.remove(); photoPicker = null; return; }
+    if (!photoPickerAlive(state)) { state.$s.remove(); disposePhotoPicker(state); return; }
     const {message:m,$s} = state;
     const {versions,selected} = photoVersions(m);
     const busy = picRunning.has(m.id);
@@ -8039,6 +8090,7 @@ function refreshPhotoPicker() {
     if (old?.src === m.img && old?.count === versions.length && old?.selected === selected && old?.busy === busy && old?.failed === state.failed) return;
     state.rendered = {src:m.img,count:versions.length,selected,busy,failed:state.failed};
     $s.find('.ism-pick-photo-preview').html(m.img ? '<img src="'+esc(m.img)+'" alt="선택한 사진" draggable="false">' : '');
+    void preparePhotoPickerSave(state);
     $s.find('[data-photo-pick="regenerate"]').prop('disabled',busy).html(busy ? '<i class="ism-spin"></i>재생성 중…' : SVG_REFRESH+'사진 재생성');
     $s.find('.ism-pick-photo-status').text(state.failed ? '재생성하지 못했어요. 기존 사진은 그대로 유지됩니다.' : '');
     $s.find('.ism-pick-photo-nav').html(versions.length > 1 ? `
@@ -8053,6 +8105,7 @@ function refreshPhotoPicker() {
 function openPhotoPicker(tid,id) {
     const st = store(), m = threadMessages(tid).find(x=>x.id===id);
     if (!m?.pic || !m.img || view!=='thread' || currentThread!==tid) return;
+    disposePhotoPicker(photoPicker);
     $root.find('.ism-sheet, .ism-ctx').remove();
     void sweepPhotoVersions();
     const $s = $(`<div class="ism-sheet ism-wallpaper-sheet ism-photo-picker"><div class="ism-sheet-box" role="dialog" aria-modal="true" aria-label="사진 재생성 및 선택">
@@ -8063,6 +8116,8 @@ function openPhotoPicker(tid,id) {
       <p class="ism-pick-photo-note">미선택된 사진들은 12시간 내 영구 삭제됩니다.</p>
       <div class="ism-pick-photo-status" role="status" aria-live="polite"></div>
       <div class="ism-pick-photo-history"></div>
+      <button type="button" class="ism-photo-save ism-pick-photo-save" data-photo-pick="save">${SVG_PHOTO_SAVE}사진 저장</button>
+      <div class="ism-pick-photo-save-status" role="status" aria-live="polite"></div>
     </div></div>`);
     const state = photoPicker = {st,tid,message:m,$s,failed:false};
     const choose = index => {
@@ -8077,6 +8132,7 @@ function openPhotoPicker(tid,id) {
     $s.on('click','[data-photo-pick]',async function(){
         if (!photoPickerAlive(state)) return;
         if (this.dataset.photoPick==='close') {closeSheet();return;}
+        if (this.dataset.photoPick==='save') {savePhotoPickerSelection(state);return;}
         if (picRunning.has(id)) return;
         state.failed=false;
         const success=await generatePic(tid,id,{regenerate:true});
@@ -8277,6 +8333,7 @@ function openUserPhotoDraft(tid) {
     const st=store(),th=thread(tid);
     if(!st||!th||view!=='thread'||currentThread!==tid)return;
     if(photoDraft)discardPhotoDraft(photoDraft);
+    disposePhotoPicker(photoPicker);
     $root.find('.ism-sheet, .ism-ctx').remove();
     const $s=$(`<div class="ism-sheet ism-wallpaper-sheet ism-photo-picker ism-user-photo-draft"><div class="ism-sheet-box" role="dialog" aria-modal="true" aria-label="사진 생성">
       <div class="ism-wall-head"><span aria-hidden="true"></span><b>사진 생성</b><button type="button" data-draft-action="close" aria-label="닫기"><svg viewBox="0 0 24 24" width="19" height="19" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
@@ -8290,7 +8347,7 @@ function openUserPhotoDraft(tid) {
         <div class="ism-pick-photo-preview"></div><div class="ism-pick-photo-nav"></div>
         <button type="button" class="ism-pick-photo-regenerate ism-draft-regenerate" data-draft-action="regenerate"></button>
         <div class="ism-pick-photo-history"></div>
-        <div class="ism-draft-actions"><button type="button" data-draft-action="save"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>사진 저장</button><button type="button" data-draft-action="send">전송</button></div>
+        <div class="ism-draft-actions"><button type="button" class="ism-photo-save" data-draft-action="save">${SVG_PHOTO_SAVE}사진 저장</button><button type="button" data-draft-action="send">전송</button></div>
       </div>
       <p class="ism-pick-photo-note">전송한 사진 외에는 모두 영구 삭제됩니다.</p>
       <div class="ism-pick-photo-status" role="status" aria-live="polite"></div>
@@ -8639,8 +8696,8 @@ function showDebug() {
 function closeSheet() {
     const $s = $root?.find('.ism-sheet');
     if(photoDraft)discardPhotoDraft(photoDraft,false);
+    disposePhotoPicker(photoPicker);
     if (!$s?.length) return;
-    photoPicker = null;
     $s.removeClass('show');
     setTimeout(() => $s.remove(), 220);
 }

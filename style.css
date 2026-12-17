@@ -2387,3 +2387,12 @@ html.ism-open #slk-mobile-footer {
 #ism-root .ism-user-photo-draft .ism-draft-actions button{display:flex!important;align-items:center;justify-content:center;gap:6px;width:100%!important;min-height:46px!important;padding:10px 8px!important;border:0!important;border-radius:15px;background:var(--ism-them)!important;color:var(--ism-text)!important;font:600 15px/22px var(--ism-font)!important}
 #ism-root .ism-user-photo-draft .ism-draft-actions [data-draft-action="send"]{background:var(--ism-blue,#007aff)!important;color:#fff!important}
 #ism-root .ism-user-photo-draft button:disabled{opacity:.45;pointer-events:none}
+
+/* Same secondary save control for user drafts and received-photo versions. */
+#ism-root .ism-photo-picker .ism-photo-save{display:flex!important;align-items:center;justify-content:center;gap:6px;width:100%!important;min-height:46px!important;padding:10px 8px!important;border:0!important;border-radius:15px;background:var(--ism-them)!important;color:var(--ism-text)!important;font:600 15px/22px var(--ism-font)!important}
+#ism-root .ism-photo-picker .ism-photo-save svg{width:19px;height:19px;flex:none}
+#ism-root .ism-photo-picker .ism-pick-photo-save{margin:14px 0 0}
+#ism-root .ism-photo-picker .ism-photo-save:disabled{opacity:.45;pointer-events:none}
+#ism-root .ism-photo-picker .ism-photo-save .ism-spin{width:16px;height:16px;border-color:var(--ism-line);border-top-color:var(--ism-sub)}
+#ism-root .ism-photo-picker .ism-pick-photo-save-status{color:var(--ism-sub);font:400 12px/17px var(--ism-font);text-align:center}
+#ism-root .ism-photo-picker .ism-pick-photo-save-status:not(:empty){margin-top:8px}
