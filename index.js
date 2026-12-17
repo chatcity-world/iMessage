@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.150';
+const ISM_VERSION = '3.34.151';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -3181,7 +3181,7 @@ async function picRefs(tid, senderId, desc) {
     return out;
 }
 
-async function picViaPlugin(prompt, refs) {
+async function picViaPlugin(prompt, refs, {upload=true}={}) {
     const c = ctx();
     const headers = typeof c.getRequestHeaders === 'function' ? c.getRequestHeaders() : { 'Content-Type': 'application/json' };
     const r = await fetch('/api/plugins/imessage-img/generate', { method: 'POST', headers, body: JSON.stringify({ prompt, refs: refs || [] }) });
@@ -3190,7 +3190,7 @@ async function picViaPlugin(prompt, refs) {
     const bin = atob(j.data);
     const arr = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    return await prepPhoto(new Blob([arr], { type: j.mime || 'image/png' }));
+    return await prepPhoto(new Blob([arr], { type: j.mime || 'image/png' }),{upload});
 }
 
 /** 메인 API가 사진을 못 볼 때 Codex 플러그인에게 사진 설명을 받음 */
@@ -3243,7 +3243,7 @@ function photoRealismPrompt(prompt, rawPic) {
     return photoHasPeople(prompt,rawPic)?PORTRAIT_IMAGE_PROMPT:'Natural composition and perspective.';
 }
 
-function picViaPollinations(prompt, rawPic) {
+function picViaPollinations(prompt, rawPic, {upload=true,alive=()=>true}={}) {
     const job = pollinationsQueue.then(async () => {
         const description = String(prompt || '').trim();
         if (!description) throw new Error('Pollinations 사진 설명이 비어 있어요');
@@ -3257,11 +3257,13 @@ function picViaPollinations(prompt, rawPic) {
         url.searchParams.set('height', '768');
         url.searchParams.set('seed', String(Math.floor(Math.random() * 2147483647)));
         url.searchParams.set('safe', 'true');
+        if(!alive())throw new Error('사진 생성 취소');
         const delay = Math.max(0, pollinationsNextAt - Date.now());
         if (delay) {
             dlog('pic pollinations queue', Math.ceil(delay / 1000) + 's');
             await sleep(delay);
         }
+        if(!alive())throw new Error('사진 생성 취소');
         pollinationsNextAt = Date.now() + POLLINATIONS_INTERVAL;
         dlog('pic pollinations start', portrait ? 'portrait' : 'scene', 'prompt chars:', finalPrompt.length);
         const controller = new AbortController();
@@ -3292,7 +3294,7 @@ function picViaPollinations(prompt, rawPic) {
             clearTimeout(timeout);
         }
         // 기존 저장 로직 사용: 서버 업로드가 실패하면 data URL로 보존.
-        const photo = await prepPhoto(blob);
+        const photo = await prepPhoto(blob,{upload});
         dlog('pic pollinations success', photo.w, photo.h);
         return photo;
     });
@@ -3464,6 +3466,7 @@ async function sweepPhotoVersions() {
 const PHOTO_REFERENCE_PRIORITY = "Prioritize the facial features and level of attractiveness of each person's reference image above all other facial appearance guidance.";
 const picRunning = new Set();
 let photoPicker = null;
+let photoDraft = null;
 async function generatePic(tid, id, {regenerate=false}={}) {
     if (picRunning.has(id)) return false;
     const expectedStore=store(), original=threadMessages(tid).find(x => x.id === id);
@@ -3567,7 +3570,7 @@ async function imageAsDataUrl(src) {
 }
 
 /** 고른 사진을 줄여서(최대 1024px JPEG) 서버에 저장. 실패하면 data URL 그대로 */
-async function prepPhoto(file) {
+async function prepPhoto(file,{upload=true}={}) {
     const url = URL.createObjectURL(file);
     try {
         const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
@@ -3579,17 +3582,22 @@ async function prepPhoto(file) {
         g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height);
         g.drawImage(img, 0, 0, cv.width, cv.height);
         const data = cv.toDataURL('image/jpeg', 0.82);
-        try {
-            const c = ctx();
-            const headers = typeof c.getRequestHeaders === 'function' ? c.getRequestHeaders() : { 'Content-Type': 'application/json' };
-            const r = await fetch('/api/images/upload', {
-                method: 'POST', headers,
-                body: JSON.stringify({ image: data.split(',')[1], format: 'jpg', ch_name: 'iMessage', filename: `ism_${Date.now()}_${uid()}` }),
-            });
-            if (r.ok) { const j = await r.json(); if (j?.path) return { src: '/' + String(j.path).replace(/^\/+/, ''), w: cv.width, h: cv.height }; }
-        } catch (e) { dlog('photo upload fail', String(e?.message || e)); }
-        return { src: data, w: cv.width, h: cv.height };
+        const photo={src:data,w:cv.width,h:cv.height};
+        return upload?await uploadPreparedPhoto(photo):photo;
     } finally { URL.revokeObjectURL(url); }
+}
+async function uploadPreparedPhoto(photo) {
+    if(!/^data:image\/jpeg;base64,/.test(photo?.src||''))return photo;
+    try {
+        const c = ctx();
+        const headers = typeof c.getRequestHeaders === 'function' ? c.getRequestHeaders() : { 'Content-Type': 'application/json' };
+        const r = await fetch('/api/images/upload', {
+            method: 'POST', headers,
+            body: JSON.stringify({image:photo.src.split(',')[1], format:'jpg', ch_name:'iMessage', filename:`ism_${Date.now()}_${uid()}`}),
+        });
+        if (r.ok) { const j=await r.json();if(j?.path)return {...photo,src:'/'+String(j.path).replace(/^\/+/, '')}; }
+    }catch(e){dlog('photo upload fail',String(e?.message||e));}
+    return photo;
 }
 
 async function sendUserPhoto(tid, file) {
@@ -3600,8 +3608,12 @@ async function sendUserPhoto(tid, file) {
     if (!th || !file) return;
     let p;
     try { p = await prepPhoto(file); } catch (e) { window.toastr?.error?.('사진을 열 수 없어요', 'iMessage'); return; }
+    await sendPreparedUserPhoto(tid,p,st0,th,replyTo);
+}
+async function sendPreparedUserPhoto(tid,p,st0,th,replyTo) {
+    if (!p?.src||store()!==st0||st0?.threads?.[tid]!==th) return false;
+    currentOrigin=null;
     th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
-    if (store() !== st0 || store()?.threads?.[tid] !== th) return;
     const msg = { id: uid(), sender: 'user', text: '', img: p.src, iw: p.w, ih: p.h, time: nextStamp(tid, 'user'), read: false };
     attachReply(tid,msg,replyTo);
     if(!activeReplyFocus(tid)&&replyDrafts.get(tid)===replyTo)replyDrafts.delete(tid);
@@ -3613,6 +3625,7 @@ async function sendUserPhoto(tid, file) {
     setTimeout(() => scrollBottom(true), 60);
     await persist();
     if(store()===st0&&st0?.threads?.[tid]===th)scheduleReply(tid);
+    return true;
 }
 
 /** NPC 말투 한 줄 (화면엔 안 보이고 안에서만 씀): 없으면 스토리 속 대사를 보고 한 번 만들어 둠 */
@@ -6830,6 +6843,7 @@ function bindUI() {
             return;
         }
         if (a === 'photo') { $root.find('.ism-file')[0]?.click(); return; }
+        if (a === 'generate-photo') { openUserPhotoDraft(currentThread); return; }
         if (a === 'first') { if (currentThread) generateTexts(currentThread, initiateTask(currentThread), { notify: false }); return; }
         if (a === 'regen') regenerateLast();
         else if (a === 'copy') { const m = threadMessages(currentThread).find(x => x.id === id); if (m) navigator.clipboard?.writeText(m.text).catch(() => {}); }
@@ -6843,6 +6857,7 @@ function bindUI() {
 <div class="ism-sheet ism-plusmenu">
   <div class="ism-sheet-box">
     <button data-a="photo">사진</button>
+    <button data-a="generate-photo">사진 생성</button>
     <button data-a="first">상대가 먼저 문자 보내기</button>
   </div>
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
@@ -8072,6 +8087,233 @@ function openPhotoPicker(tid,id) {
     requestAnimationFrame(()=>$s.addClass('show'));
 }
 
+// A user's generated photos are drafts, never stored in chat metadata or the
+// SillyTavern image folder until the user explicitly sends one.
+const USER_PHOTO_REF_LIMIT = 3;
+function draftPhotoPeople(tid) {
+    const tc=contactById(tid);
+    const roster=[{id:'user',name:userName(),avatar:userAvatarUrl()},...(tc?.type==='group'?groupMembers(tc):tc?[tc]:[]),...visibleContacts()];
+    const seen=new Set();
+    return roster.filter(p=>p?.name&&p.type!=='group'&&!seen.has(p.id)&&seen.add(p.id))
+        .map(p=>({...p,src:faceOf(p.id,p.avatar),aliases:[...new Set([...aliasesOf(p.name),...aliasesOf(p.origName)])]}));
+}
+function detectDraftPhotoPeople(pool,description,tid) {
+    const prompt=String(description||'').normalize('NFKC');
+    const suffix='(?:이랑|하고|한테|에게|에서|으로|께서|이랑은|랑은|랑|이|가|은|는|을|를|와|과|도|만|의|에|로|님|씨)?';
+    const matches=new Map();
+    const add=(p,index)=>{if(p&&index>=0&&(!matches.has(p.id)||index<matches.get(p.id)))matches.set(p.id,index);};
+    for(const p of pool) {
+        for(const alias of p.aliases||[]) {
+            const a=String(alias).normalize('NFKC').trim();
+            if(!a)continue;
+            const boundary=HANGUL.test(a)?suffix+'(?=$|[^\\p{L}\\p{N}])':'(?=$|[^a-z0-9])';
+            const m=new RegExp('(^|[^\\p{L}\\p{N}])'+reEsc(a)+boundary,'iu').exec(prompt);
+            if(m)add(p,m.index+m[1].length);
+        }
+    }
+    // Common Korean transliterations, only when the phonetic key is unique.
+    const particles=/^(.*?)(이랑|하고|한테|에게|에서|으로|께서|랑|이|가|은|는|을|를|와|과|도|만|의|에|로|님|씨)$/u;
+    for(const token of prompt.matchAll(/[가-힣]{2,16}/gu)) {
+        const forms=[token[0],token[0].match(particles)?.[1]].filter(Boolean);
+        for(const word of forms) {
+            if(word.length<2)continue;
+            const key=phoneticKey(word);
+            if(key.length<2)continue;
+            const candidates=pool.filter(p=>(p.aliases||[]).some(a=>!HANGUL.test(a)&&phoneticKey(a)===key));
+            if(candidates.length===1){add(candidates[0],token.index);break;}
+        }
+    }
+    const me=pool.find(p=>p.id==='user');
+    const self=/(\{\{user\}\}|(?:^|[^\p{L}])(?:내가|나랑|나와|나를|나는|내\s|저랑|제가|myself|me|my\s)(?=$|[^a-z]))/iu.exec(prompt);
+    if(self)add(me,self.index);
+    const counterpart=pool.find(p=>p.id===tid);
+    const char=/\{\{char\}\}/i.exec(prompt);if(char)add(counterpart,char.index);
+    if(!matches.size&&/(?:셀카|\bselfie\b)/i.test(prompt))add(me,0);
+    return [...matches.entries()].sort((a,b)=>a[1]-b[1]).map(([id])=>pool.find(p=>p.id===id));
+}
+function selectedDraftPeople(s) {
+    if(s.mode!=='portrait')return [];
+    return [...new Map([...detectDraftPhotoPeople(s.pool,s.description,s.tid).filter(p=>!s.excluded.has(p.id)),...s.pool.filter(p=>s.manual.has(p.id))].map(p=>[p.id,p])).values()];
+}
+function photoDraftAlive(s) {
+    return photoDraft===s&&!s.cancelled&&s.$s[0]?.isConnected&&phoneOpen&&view==='thread'
+        &&currentThread===s.tid&&store()===s.st&&s.st?.threads?.[s.tid]===s.th;
+}
+function discardPhotoDraft(s,remove=true) {
+    if(!s)return;
+    s.cancelled=true;
+    for(const p of s.versions)URL.revokeObjectURL(p.src);
+    s.versions.length=0;
+    if(photoDraft===s)photoDraft=null;
+    if(remove)s.$s.remove();
+}
+function makePhotoDraftVersion(p) {
+    if(!/^data:image\/jpeg;base64,/.test(p?.src||''))throw new Error('임시 사진을 불러올 수 없어요');
+    const binary=atob(p.src.split(',')[1]),bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
+    const file=new File([bytes],'imessage_'+Date.now()+'_'+uid()+'.jpg',{type:'image/jpeg'});
+    return {file,src:URL.createObjectURL(file),w:p.w,h:p.h};
+}
+async function requestDraftPhoto(s,people,alive=()=>photoDraftAlive(s)) {
+    const portrait=s.mode==='portrait';
+    const description=[s.description.trim(),portrait&&people.length?'Depicted named people: '+people.map(p=>p.name).join(', ')+'. Match each attached face to the named person.':'',!portrait?'No people visible in the image.':''].filter(Boolean).join('\n');
+    const raw=portrait?'people | '+description:'none | '+description;
+    const selected=portrait?people:[];
+    let refs=[],photo=null,note='';
+    if(picPluginCheck)await picPluginCheck;
+    if(!alive())return null;
+    if(picPlugin){
+        for(const p of selected){
+            if(!alive())return null;
+            try{const data=await refImage(p.src);if(data)refs.push({name:p.name,data});}catch{/* missing source */}
+        }
+        if(!alive())return null;
+        try{
+            const prompt=[description,photoRealismPrompt(description,raw),refs.length?PHOTO_REFERENCE_PRIORITY:'','No noise.'].filter(Boolean).join('\n\n');
+            photo=await picViaPlugin(prompt,refs,{upload:false});
+            if(refs.length<selected.length)note='일부 인물의 얼굴 레퍼런스를 불러오지 못했어요.';
+        }catch(e){dlog('user photo plugin fail',String(e?.message||e).slice(0,150));}
+    }
+    if(!alive())return null;
+    // Classic supports text only. Do not use /sd here: it persists another
+    // file before we have accepted a draft, so discard could not be guaranteed.
+    if(!photo){
+        photo=await picViaPollinations(description,raw,{upload:false,alive});
+        if(selected.length)note='무료 생성에서는 얼굴 레퍼런스가 적용되지 않아요.';
+    }
+    return alive()?{photo,note}:null;
+}
+function refreshDraftPeople(s) {
+    const people=selectedDraftPeople(s),portrait=s.mode==='portrait';
+    s.$s.find('.ism-draft-people').prop('hidden',!portrait);
+    s.$s.find('[data-draft-mode]').each(function(){
+        const active=this.dataset.draftMode===s.mode;
+        $(this).toggleClass('selected',active).attr('aria-pressed',String(active));
+    });
+    s.$s.find('.ism-draft-people-list').html(people.length?people.map(p=>`<span class="ism-draft-person">${esc(p.name)}<button type="button" data-draft-remove="${esc(p.id)}" aria-label="${esc(p.name)} 제외">×</button></span>`).join(''):'<span class="ism-draft-no-person">감지된 인물 없음</span>');
+    s.$s.find('.ism-draft-add-person').html('<option value="">인물 직접 추가</option>'+s.pool.filter(p=>!people.some(x=>x.id===p.id)).map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join(''));
+    s.$s.find('[data-draft-remove],.ism-draft-add-person').prop('disabled',s.busy||s.sending);
+    s.$s.find('.ism-draft-limit').text(people.length>USER_PHOTO_REF_LIMIT?'얼굴 레퍼런스는 최대 3명까지 첨부할 수 있어요.':'');
+    s.$s.find('[data-draft-action="generate"]').prop('disabled',s.busy||!s.description.trim()||people.length>USER_PHOTO_REF_LIMIT);
+}
+function refreshUserPhotoDraft(s) {
+    if(!photoDraftAlive(s))return;
+    const {$s,versions,selected,busy,sending}=s;
+    const p=versions[selected],result=!!p;
+    $s.find('.ism-wall-head b').text(result?'사진 재생성 및 선택':'사진 생성');
+    $s.find('.ism-draft-form').prop('hidden',result);
+    $s.find('.ism-draft-result').prop('hidden',!result);
+    $s.find('.ism-draft-input,[data-draft-mode],.ism-draft-add-person,[data-draft-remove]').prop('disabled',busy||sending);
+    refreshDraftPeople(s);
+    $s.find('[data-draft-action="generate"]').html(busy?'<i class="ism-spin"></i>사진 생성 중…':'사진 생성');
+    $s.find('.ism-pick-photo-preview').html(p?`<img src="${esc(p.src)}" alt="선택한 사진" draggable="false">`:'');
+    $s.find('.ism-pick-photo-nav').html(versions.length>1?`
+        <button type="button" data-draft-step="-1" aria-label="이전 사진" ${selected<=0||sending?'disabled':''}>‹</button>
+        <span>${selected+1} / ${versions.length}</span>
+        <button type="button" data-draft-step="1" aria-label="다음 사진" ${selected>=versions.length-1||sending?'disabled':''}>›</button>`:'');
+    $s.find('.ism-pick-photo-history').html(versions.length>1?`<div class="ism-wall-section-title">생성한 사진</div><div class="ism-wall-grid">${versions.map((v,i)=>`<button type="button" class="ism-wall-tile${i===selected?' selected':''}" data-draft-version="${i}" aria-label="사진 ${i+1}" aria-pressed="${i===selected}" ${sending?'disabled':''}><span class="ism-wall-swatch"><img class="ism-wall-art" src="${esc(v.src)}" alt="" loading="lazy" draggable="false"><span class="ism-wall-check" aria-hidden="true">✓</span></span></button>`).join('')}</div>`:'');
+    $s.find('[data-draft-action="regenerate"]').prop('disabled',busy||sending).html(busy?'<i class="ism-spin"></i>재생성 중…':SVG_REFRESH+'사진 재생성');
+    $s.find('[data-draft-action="send"]').prop('disabled',!result||busy||sending).text(sending?'전송 중…':'전송');
+    $s.find('[data-draft-action="save"]').prop('disabled',!result||sending);
+    $s.find('.ism-pick-photo-status').text(s.status||'');
+}
+async function generateUserPhotoDraft(s) {
+    if(!photoDraftAlive(s)||s.busy||s.sending||!s.description.trim())return;
+    const people=selectedDraftPeople(s);
+    if(people.length>USER_PHOTO_REF_LIMIT)return;
+    s.busy=true;s.status='';s.$s.find('.ism-draft-input').trigger('blur');refreshUserPhotoDraft(s);
+    try{
+        const result=await requestDraftPhoto(s,people);
+        if(!result||!photoDraftAlive(s))return;
+        s.versions.push(makePhotoDraftVersion(result.photo));
+        s.selected=s.versions.length-1;s.status=result.note;
+    }catch(e){
+        if(photoDraftAlive(s))s.status='사진 생성에 실패했어요. 다시 시도해 주세요.';
+        dlog('user photo failed',String(e?.message||e).slice(0,180));
+    }finally{
+        s.busy=false;
+        if(photoDraftAlive(s))refreshUserPhotoDraft(s);else discardPhotoDraft(s);
+    }
+}
+async function removeUnsentUpload(photo,meta) {
+    const path=ownedPhotoPath(photo?.src);
+    if(!path)return;
+    try{
+        const c=ctx(),headers=typeof c.getRequestHeaders==='function'?c.getRequestHeaders():{'Content-Type':'application/json'};
+        const r=await fetch('/api/images/delete',{method:'POST',headers,body:JSON.stringify({path})});
+        if(!r.ok&&r.status!==404)throw Error('HTTP '+r.status);
+    }catch(e){
+        if(meta&&meta===ctx().chatMetadata){
+            (meta[PHOTO_CLEANUP_KEY]||={})[path]=Date.now();
+            try{await ctx().saveMetadata();}catch{/* best effort retry metadata */}
+        }
+        dlog('unsent photo cleanup failed',String(e?.message||e));
+    }
+}
+async function sendUserPhotoDraft(s) {
+    if(!photoDraftAlive(s)||s.busy||s.sending)return;
+    const p=s.versions[s.selected];if(!p)return;
+    s.sending=true;s.status='';refreshUserPhotoDraft(s);
+    let uploaded=null,committed=false;
+    try {
+        const data=await imageAsDataUrl(p.src);
+        if(!photoDraftAlive(s))return;
+        uploaded=await uploadPreparedPhoto({src:data,w:p.w,h:p.h});
+        if(!photoDraftAlive(s))return;
+        committed=await sendPreparedUserPhoto(s.tid,uploaded,s.st,s.th,s.replyTo);
+        if(committed&&photoDraftAlive(s))closeSheet();
+    }catch(e){
+        // A message may already have been appended before a save error.
+        committed=!!uploaded&&s.th.messages.some(m=>m.sender==='user'&&m.img===uploaded.src);
+        if(photoDraftAlive(s))s.status=committed?'전송한 사진의 저장을 확인해 주세요.':'전송에 실패했어요. 다시 시도해 주세요.';
+        if(committed&&photoDraftAlive(s))closeSheet();
+        dlog('user photo send failed',String(e?.message||e));
+    }finally{
+        if(uploaded&&!committed)await removeUnsentUpload(uploaded,s.meta);
+        s.sending=false;
+        if(photoDraftAlive(s))refreshUserPhotoDraft(s);else discardPhotoDraft(s);
+    }
+}
+function openUserPhotoDraft(tid) {
+    const st=store(),th=thread(tid);
+    if(!st||!th||view!=='thread'||currentThread!==tid)return;
+    if(photoDraft)discardPhotoDraft(photoDraft);
+    $root.find('.ism-sheet, .ism-ctx').remove();
+    const $s=$(`<div class="ism-sheet ism-wallpaper-sheet ism-photo-picker ism-user-photo-draft"><div class="ism-sheet-box" role="dialog" aria-modal="true" aria-label="사진 생성">
+      <div class="ism-wall-head"><span aria-hidden="true"></span><b>사진 생성</b><button type="button" data-draft-action="close" aria-label="닫기"><svg viewBox="0 0 24 24" width="19" height="19" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></div>
+      <div class="ism-draft-form">
+        <div class="ism-draft-mode" role="group" aria-label="사진 유형"><button type="button" data-draft-mode="portrait">인물 사진</button><button type="button" data-draft-mode="scene">인물 없는 사진</button></div>
+        <textarea class="ism-draft-input" rows="4" maxlength="1000" aria-label="사진 설명" placeholder="어떤 사진을 만들까요?"></textarea>
+        <div class="ism-draft-people"><div class="ism-draft-label">얼굴 레퍼런스</div><div class="ism-draft-people-list"></div><select class="ism-draft-add-person" aria-label="인물 직접 추가"></select><div class="ism-draft-limit" role="status"></div></div>
+        <button type="button" class="ism-pick-photo-regenerate" data-draft-action="generate">사진 생성</button>
+      </div>
+      <div class="ism-draft-result" hidden>
+        <div class="ism-pick-photo-preview"></div><div class="ism-pick-photo-nav"></div>
+        <button type="button" class="ism-pick-photo-regenerate ism-draft-regenerate" data-draft-action="regenerate"></button>
+        <div class="ism-pick-photo-history"></div>
+        <div class="ism-draft-actions"><button type="button" data-draft-action="save"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>사진 저장</button><button type="button" data-draft-action="send">전송</button></div>
+      </div>
+      <p class="ism-pick-photo-note">전송한 사진 외에는 모두 영구 삭제됩니다.</p>
+      <div class="ism-pick-photo-status" role="status" aria-live="polite"></div>
+    </div></div>`);
+    const s=photoDraft={tid,st,th,meta:ctx().chatMetadata,replyTo:replyDrafts.get(tid),$s,mode:'portrait',description:'',pool:draftPhotoPeople(tid),manual:new Set(),excluded:new Set(),versions:[],selected:-1,busy:false,sending:false,status:''};
+    $s.on('click','[data-draft-mode]',function(){if(!photoDraftAlive(s)||s.busy||s.versions.length)return;s.mode=this.dataset.draftMode;refreshDraftPeople(s);});
+    $s.on('input','.ism-draft-input',function(){if(!s.busy){s.description=this.value;refreshDraftPeople(s);}});
+    $s.on('change','.ism-draft-add-person',function(){if(!s.busy&&this.value){s.manual.add(this.value);s.excluded.delete(this.value);refreshDraftPeople(s);}});
+    $s.on('click','[data-draft-remove]',function(){if(!s.busy){s.manual.delete(this.dataset.draftRemove);s.excluded.add(this.dataset.draftRemove);refreshDraftPeople(s);}});
+    const choose=i=>{if(photoDraftAlive(s)&&!s.sending&&s.versions[i]){s.selected=i;refreshUserPhotoDraft(s);}};
+    $s.on('click','[data-draft-version]',function(){choose(Number(this.dataset.draftVersion));});
+    $s.on('click','[data-draft-step]',function(){choose(s.selected+Number(this.dataset.draftStep));});
+    $s.on('click','[data-draft-action]',function(){
+        if(!photoDraftAlive(s))return;
+        const action=this.dataset.draftAction;
+        if(action==='close'){closeSheet();return;}
+        if(action==='generate'||action==='regenerate'){void generateUserPhotoDraft(s);return;}
+        if(action==='send'){void sendUserPhotoDraft(s);return;}
+        if(action==='save'&&s.versions[s.selected]&&!s.sending)shareCapture(s.versions[s.selected].file);
+    });
+    $root.find('.ism-screen').append($s);refreshUserPhotoDraft(s);requestAnimationFrame(()=>$s.addClass('show'));
+}
+
 function openSheet(id) {
     if (!id || !currentThread) return;
     const msgs = threadMessages(currentThread);
@@ -8396,6 +8638,7 @@ function showDebug() {
 
 function closeSheet() {
     const $s = $root?.find('.ism-sheet');
+    if(photoDraft)discardPhotoDraft(photoDraft,false);
     if (!$s?.length) return;
     photoPicker = null;
     $s.removeClass('show');
@@ -8679,6 +8922,7 @@ function rerender() {
     renderBadge();
     if(replyReasonPanel)refreshReplyReasons(currentThread);
     refreshPhotoPicker();
+    if(photoDraft&&!photoDraftAlive(photoDraft))discardPhotoDraft(photoDraft);
 }
 
 function previewTime(d, now) {
@@ -9573,7 +9817,7 @@ jQuery(async () => {
         if (view === 'thread' && currentThread && isThreadVisible(currentThread)) markRead(currentThread);
         if (document.visibilityState === 'visible') {initIdleClock();void sweepPhotoVersions();}
     });
-    $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) { if(replyReasonPanel){closeReplyReasons(true);return;}if(captureState){closeCapture();return;}closePhone(); } });
+    $(document).on('keydown', (e) => { if (e.key === 'Escape' && phoneOpen) { if(replyReasonPanel){closeReplyReasons(true);return;}if(captureState){closeCapture();return;}if(photoDraft){closeSheet();return;}closePhone(); } });
     $(window).on('resize', () => { applyLauncher(); applyLook(); updateViewport(); });
     // 메인 입력창 크기가 바뀌면(여러 줄 입력 등) 아이콘도 따라 움직임
     try {
