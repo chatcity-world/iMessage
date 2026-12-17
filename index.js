@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.147';
+const ISM_VERSION = '3.34.148';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -3236,31 +3236,21 @@ function photoHasPeople(prompt, rawPic) {
         ? !/^(none|no one|nobody|no people|없음|-)$/i.test(who[1].trim())
         : /\b(selfie|portrait|man|woman|men|women|male|female|guy|girl|boy|person|people|couple)\b/i.test(String(prompt || ''));
 }
-// Photo coherence for every provider; only apply the character-specific clause to people photos.
+// Use the same approved portrait prompt for every image provider.
+// Scene-only pictures keep their existing composition guidance.
+const PORTRAIT_IMAGE_PROMPT = "All depicted people are exceptionally attractive and photogenic, with fashion-model-level facial features, refined bone structure, and harmonious facial proportions. Use natural composition, perspective, facial expressions, gaze, poses, and actions appropriate to the character and situation. Preserve each person's established facial identity, body type, height, frame, shoulder width, and silhouette. No excessive muscularity. Maintain their attractiveness even in casual, candid smartphone photos. Keep the requested clothing, pose, and framing.";
 function photoRealismPrompt(prompt, rawPic) {
-    const common='Natural composition and perspective.';
-    const person='Natural facial expressions, gaze, poses and actions suited to the character and situation. Natural body proportions. Avoid unnatural pasted-on faces.';
-    return photoHasPeople(prompt,rawPic)?common+' '+person:common;
-}
-function naturalPhysiquePrompt(prompt, rawPic) {
-    if (!photoHasPeople(prompt, rawPic)) return '';
-    return 'Preserve each person’s established body type, height, frame, shoulder width, silhouette and facial identity. Avoid excessive muscle exaggeration without slimming or narrowing established proportions. Keep requested clothes, pose and framing; do not add people.';
-}
-function pollinationsPortraitPrompt(prompt, rawPic) {
-    if (!photoHasPeople(prompt, rawPic)) return '';
-    return 'Every depicted person looks attractive and recognizable, with flattering natural light and realistic anatomy. Preserve their individual established build, including broad shoulders and frame, and the requested composition.';
+    return photoHasPeople(prompt,rawPic)?PORTRAIT_IMAGE_PROMPT:'Natural composition and perspective.';
 }
 
 function picViaPollinations(prompt, rawPic) {
     const job = pollinationsQueue.then(async () => {
         const description = String(prompt || '').trim();
         if (!description) throw new Error('Pollinations 사진 설명이 비어 있어요');
-        const portrait = pollinationsPortraitPrompt(description, rawPic);
+        const portrait = photoHasPeople(description, rawPic);
         const finalPrompt = [description.slice(0, 1600),
             'candid smartphone photo sent in a text message, natural light, casual framing, natural proportions, no added text or border',
             photoRealismPrompt(description, rawPic),
-            portrait,
-            naturalPhysiquePrompt(description, rawPic),
         ].filter(Boolean).join(', ');
         const url = new URL(POLLINATIONS_CLASSIC + encodeURIComponent(finalPrompt));
         url.searchParams.set('width', '768');
@@ -3334,7 +3324,7 @@ async function generatePic(tid, id) {
         const m = find();
         if (!m?.pic || m.img) return;
         const prompt = String(m.pic).replace(/^\s*[^|]{1,120}\|\s*/, '').trim();
-        const balancedPrompt = [prompt, photoRealismPrompt(prompt, m.pic), naturalPhysiquePrompt(prompt, m.pic)].filter(Boolean).join('\n\n');
+        const balancedPrompt = [prompt, photoRealismPrompt(prompt, m.pic)].filter(Boolean).join('\n\n');
         let p = null;
         const errors = [];
         // 초기 플러그인 검사 중이라면 먼저 결과를 기다림 (Codex 우선 유지).
