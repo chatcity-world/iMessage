@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.135';
+const ISM_VERSION = '3.34.136';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1543,7 +1543,7 @@ function plannedGroupResponders(job){
     const r=job?.retryCheck?.detached?job.retryCheck.reservation:null;
     // Re-assess participation inside the existing generation call at a genuinely
     // later window or after new user messages. Immediate decisions remain consistent.
-    if(r?.reassessResponders||(r?.id&&job?.tid&&threadMessages(job.tid).at(-1)?.id!==r.id))return null;
+    if(r?.reassessResponders||(Number.isFinite(r?.participationUntil)&&Date.now()>=r.participationUntil)||(r?.id&&job?.tid&&threadMessages(job.tid).at(-1)?.id!==r.id))return null;
     return Array.isArray(r?.responders)?new Set(r.responders):null;
 }
 function plannedGroupReasons(job,roster,reasons){
@@ -1598,10 +1598,26 @@ function availabilitySnapshot(people,reference=storyNow().getTime(),tid=''){
     return {st,key:relationshipStoreKey(),revision:availabilityRevision(st),epoch:mainLinkEpoch,people:people.map(({id,name})=>({id,name})),
         at:reference,wallAt:Date.now(),tid,clearEpoch:tid?threadClearEpoch(st,tid):0};
 }
+// Every inferred state has a finite lifetime on the same clock as its observation.
+// Missing estimates use a short reevaluation horizon, never an invented appointment.
+const AVAILABILITY_ESTIMATE_DEFAULT_MIN=30;
+const AVAILABILITY_PHONE_USE_MIN=5;
+const AVAILABILITY_MAX_MIN=1440;
+function availabilityEstimate(value){
+    const [raw,minutes]=String(value||'').split('|',2);
+    const state=raw.trim();
+    if(!state||/^unknown[.!]?$/i.test(state))return null;
+    const n=/^\d{1,4}$/.test(String(minutes||'').trim())?Number(minutes):NaN;
+    return {state:fitEstimatedTokens(state,12),minutes: Number.isInteger(n)&&n>=1&&n<=AVAILABILITY_MAX_MIN?n:AVAILABILITY_ESTIMATE_DEFAULT_MIN};
+}
+function availabilityActive(r,revision,reference){
+    return !!(r?.state&&r.revision===revision&&Number.isFinite(r.at)&&Number.isFinite(r.until)&&
+        reference>=r.at&&r.until>r.at&&r.until-r.at<=AVAILABILITY_MAX_MIN*60000&&reference<r.until);
+}
 function availabilityStateRule(people,allowed=null){
     const roster=people.map((p,i)=>!allowed||allowed.has(p.id)?(i+1)+'='+p.name:'').filter(Boolean).join(', ');
     if(!roster)return '';
-    return 'After the normal output, append <states>N:short state; N:unknown</states> using only these person numbers: '+roster+'. Record each assessed person’s provisional physical activity/phone access NOW, NOT their future reply window, room-specific intent or private reasons. Max 6 words per state; unknown if unclear. Combine comma-separated numbers only when shared activity is supported; exceptions separate. New evidence can change a previous state.';
+    return 'After the normal output, append <states>N:short state | remaining minutes; N:unknown</states> using these person numbers: '+roster+'. Record physical activity/phone access NOW, max 6 words. Estimate remaining minutes until the activity or access likely changes (1–1440, ? if unclear), measured from the current clock; not the reply time. Use confirmed schedules, including upcoming shared commitments, and realistic transitions. Do not restart an earlier estimate without new evidence. An estimate expires at its end; do not carry old inferred sleep/busyness forward without current justification. Reassess availability then: either reply or initiate if natural, not automatically. Combine numbers only for supported shared activity AND end time; exceptions separate. New evidence overrides any estimate. Keep metadata and estimated end out of messages/reasons; brief current activity may explain silence.';
 }
 function availabilityHints(people,reference=storyNow().getTime()){
     const st=store(),key=relationshipStoreKey(),revision=availabilityRevision(st),records=st?.availabilityByMode?.[key];
@@ -1609,18 +1625,19 @@ function availabilityHints(people,reference=storyNow().getTime()){
     const groups=new Map();
     for(const {id,name} of availabilityPeople(people)){
         const r=records[id];
-        // Age is a hint, not a lock or a scheduled recheck. Drop stale/rewound clocks
-        // and states from superseded main-story revisions; no background API request.
-        const age=Math.floor((reference-(r?.at??Infinity))/60000);
-        if(!r||r.revision!==revision||age<0||age>1440||!r.state)continue;
-        const k=JSON.stringify([r.state,age]);
-        if(!groups.has(k))groups.set(k,{state:r.state,age,names:[]});
+        // Expired, legacy (no end), rewind and superseded-story states are never
+        // supplied to another model. Time passing alone requires no API request.
+        if(!availabilityActive(r,revision,reference))continue;
+        const age=Math.floor((reference-r.at)/60000);
+        const remaining=Math.ceil((r.until-reference)/60000);
+        const k=JSON.stringify([r.state,age,r.until]);
+        if(!groups.has(k))groups.set(k,{state:r.state,age,remaining,names:[]});
         groups.get(k).names.push(name);
     }
-    const rows=[...groups.values()].sort((a,b)=>a.age-b.age).map(g=>g.names.join(', ')+': '+g.state+' ('+g.age+'m ago)');
+    const rows=[...groups.values()].sort((a,b)=>a.age-b.age).map(g=>g.names.join(', ')+': '+g.state+' ('+g.age+'m ago; estimate ends in '+g.remaining+'m)');
     const bounded=[];
     for(const row of rows){if(estimateTokens([...bounded,row].join('; '))<=240)bounded.push(row);}
-    return bounded.length?'Last inferred personal states (provisional, reassess with elapsed time; new facts override; not a reply decision): '+bounded.join('; '):'';
+    return bounded.length?'Last inferred personal states (provisional until estimated end; reassess with current evidence, new facts override; not a reply decision): '+bounded.join('; '):'';
 }
 function rememberAvailability(snapshot,states,writers=[]){
     if(!snapshot)return false;
@@ -1630,7 +1647,7 @@ function rememberAvailability(snapshot,states,writers=[]){
     const updated=new Map(states||[]);
     const writersSet=new Set(writers);
     // Actual phone use overrides a provisional contradictory availability inference.
-    people.forEach((p,i)=>{if(writersSet.has(p.id))updated.set(i+1,'phone used');});
+    people.forEach((p,i)=>{if(writersSet.has(p.id))updated.set(i+1,'phone used | '+AVAILABILITY_PHONE_USE_MIN);});
     if(!updated.size)return false;
     const root=st.availabilityByMode ||= {};
     const records=root[key] ||= {};
@@ -1639,14 +1656,17 @@ function rememberAvailability(snapshot,states,writers=[]){
         const id=people[n-1]?.id;
         if(!id||!contactById(id)||records[id]?.wallAt>wallAt)continue;
         if(tid&&!threadPeople(tid).includes(id))continue;
-        if(/^unknown[.!]?$/i.test(value)){
+        const estimate=availabilityEstimate(value);
+        if(!estimate){
             if(records[id]){delete records[id];changed=true;}
         }else{
-            records[id]={state:fitEstimatedTokens(value,12),at,wallAt,revision,tid};changed=true;
+            records[id]={state:estimate.state,at,until:at+estimate.minutes*60000,wallAt,revision,tid};changed=true;
         }
     }
-    // Bounded per mailbox, no accumulated state history.
-    for(const [id,r] of Object.entries(records))if(!contactById(id)||r.revision!==revision||at-r.at>86400000)delete records[id];
+    // Bounded per mailbox, no accumulated state history. Do not delete a record
+    // from a newer overlapping request merely because the older snapshot arrived late.
+    for(const [id,r] of Object.entries(records))if(!contactById(id)||r.revision!==revision||
+        (r.wallAt<=wallAt&&!availabilityActive(r,revision,at))){delete records[id];changed=true;}
     return changed;
 }
 function splitDecisionReason(raw) {
@@ -4379,7 +4399,7 @@ function pendingRetryPrompt(tid) {
         texts?'Recent messages in this chat (oldest to newest; Known only labels restrict each recipient):\n'+texts:'',
         routines,
         ...(tc?.type==='group'?[GROUP_PARTICIPATION_RULE]:[]),
-        'Is at least one intended recipient now plausibly free and willing to answer? Respect established schedules and the latest story and message facts. Never assume an activity is finished just because time passed. Do not invent facts or advance time.',
+        'Is at least one intended recipient now plausibly free and willing to answer? Respect established schedules and latest story/message facts. Past inferred activities beyond their estimated end are not evidence of continuing unavailability. Reassess using the current time; do not invent completed events or advance time.',
         'Output [READY] if someone plausibly can reply, or evidence is unclear (the full generator will decide). [WAIT] only if all relevant recipients are clearly still unavailable or not replying. [SEEN] only if clearly read but deliberately left unanswered; do not invent a read receipt. No actual messages.',
         tc?.type==='group'?groupReasonRule(members,'only if nobody replies now'):DECISION_REASON_RULE,
         availabilityStateRule(members),
@@ -4494,7 +4514,7 @@ function detachedReplyPlanPrompt(tid,reference=Date.now()){
         texts?'Recent messages in this room:\n'+texts:'',
         cross?'Recent messages from connected rooms (obey knowledge labels):\n'+cross:'',
         ...(tc?.type==='group'?[GROUP_PARTICIPATION_RULE,groupSelectionRule(members),'Choose the earliest realistic reply window among individuals. Select only the members who would participate at that window, not everyone who might reply at a later time. The remaining members need individual non-response reasons even when some reply now.']:[]),
-        'Choose when at least one recipient would realistically check and answer, based on their own routine, obligations, local time and texting habits. If available now, output [REPLY_NOW]. Otherwise output [REPLY_AT: YYYY-MM-DD HH:mm] with the exact future date and 24-hour time on the DEVICE CLOCK shown above (convert from the character’s local time if different), within the next seven days. Choose a natural moment for them to check their phone, not automatically the start or end of a scheduled activity or a round clock time. Natural timing may vary with breaks, transitions, travel and mood; round times are fine when appropriate. Do not force delays, invent exact appointments or assume a task finishes on time. If they would not reply at all, output [NO_REPLY], or [SEEN] only if deliberately left unanswered after reading. Never write actual messages.',
+        'Choose when at least one recipient would realistically check and answer, based on their own routine, obligations, local time and texting habits. If available now, output [REPLY_NOW]. Otherwise output [REPLY_AT: YYYY-MM-DD HH:mm] with the exact future date and 24-hour time on the DEVICE CLOCK shown above (convert from the character’s local time if different), within the next seven days. Choose a natural moment for them to check their phone, not automatically the start or end of a scheduled activity or a round clock time. Natural timing may vary with breaks, transitions, travel and mood; round times are fine when appropriate. Do not force delays, invent exact appointments or assume a task finishes on time. Temporary sleep, work or other limited access is NOT a final non-response: if they would plausibly answer once available, choose [REPLY_AT] using the estimated end or a realistic break/transition. Reserve [NO_REPLY] for someone who would not answer even when available, or [SEEN] only if deliberately left unanswered after reading. Never write actual messages.',
         tc?.type==='group'?groupReasonRule(members,'for every nonparticipant in the selected reply window (for NO_REPLY or SEEN, everyone)'):DECISION_REASON_RULE,
         availabilityStateRule(members),
     ].filter(Boolean).join('\n');
@@ -4574,6 +4594,11 @@ function processDetachedReplies(){
                 if(Array.isArray(plan.responders)){
                     r.responders=plan.responders;
                     r.reassessResponders=plan.dueAt>plannedAt;
+                    // If an immediate plan is delayed in the queue until a member's
+                    // estimated state ends, reselect in the existing generation call.
+                    const records=st.availabilityByMode?.[stateSnapshot.key]||{};
+                    const ends=stateSnapshot.people.map(p=>records[p.id]).filter(a=>availabilityActive(a,stateSnapshot.revision,plannedAt)).map(a=>a.until);
+                    if(ends.length)r.participationUntil=Math.min(...ends);
                     r.memberReasons=Object.fromEntries(roster.map((p,i)=>[p.id,plan.memberReasons?.get(i+1)]).filter(([,v])=>v));
                 }
                 if(plan.dueAt-plannedAt>60000)logReplyReason(tid,'deferred',plan.reason,null,th.messages.at(-1)?.id,{roster,reasons:plan.memberReasons});
