@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.156';
+const ISM_VERSION = '3.34.157';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -8340,6 +8340,60 @@ function updateDraftKeyboardLayout(s,h=Math.round(window.visualViewport?.height|
         }
     }
 }
+// Keep the prompt focused throughout human-reference taps. A native select
+// launches the iOS system picker and dismisses the keyboard; the in-sheet
+// selector uses ordinary buttons instead. Prevent the touch/mouse default
+// *before* it can blur the textarea (refocusing on click alone is too late).
+function bindDraftReferenceFocus($s,s) {
+    const sheet=$s[0],input=$s.find('.ism-draft-input')[0];
+    if(!sheet?.addEventListener||!input)return;
+    const control=e=>e.target.closest?.('button[data-draft-remove],button[data-draft-add],button[data-draft-people-toggle]');
+    const editing=()=>s.$s===$s&&photoDraftVisible(s)&&!s.busy&&!s.sending&&document.activeElement===input;
+    const cancel=e=>{if(e.cancelable)e.preventDefault();};
+    let press=null,lastTouch=-Infinity;
+    sheet.addEventListener('mousedown',e=>{
+        if(e.button===0&&editing()&&control(e))cancel(e);
+    },true);
+    sheet.addEventListener('touchstart',e=>{
+        const button=control(e),point=e.changedTouches[0];
+        if(!editing()||!button||button.disabled||e.touches.length!==1||!point)return;
+        cancel(e);
+        lastTouch=Date.now();
+        const scroller=button.closest('.ism-draft-options')||(sheet.classList.contains('ism-draft-keyboard')?sheet:$s.find('.ism-pick-photo-body')[0]);
+        press={button,id:point.identifier,x:point.clientX,y:point.clientY,scroller,scrollTop:scroller?.scrollTop||0,moved:false,start:input.selectionStart,end:input.selectionEnd,direction:input.selectionDirection};
+    },{passive:false,capture:true});
+    sheet.addEventListener('touchmove',e=>{
+        if(!press)return;
+        cancel(e);
+        const point=Array.from(e.touches).find(t=>t.identifier===press.id);
+        if(!point)return;
+        if(Math.abs(point.clientX-press.x)>8||Math.abs(point.clientY-press.y)>8)press.moved=true;
+        if(press.moved&&press.scroller)press.scroller.scrollTop=press.scrollTop+press.y-point.clientY;
+    },{passive:false,capture:true});
+    sheet.addEventListener('touchend',e=>{
+        if(!press)return;
+        const point=Array.from(e.changedTouches).find(t=>t.identifier===press.id);
+        if(!point)return;
+        cancel(e);
+        const p=press;press=null;lastTouch=Date.now();
+        if(p.moved||Math.abs(point.clientX-p.x)>8||Math.abs(point.clientY-p.y)>8||!p.button.isConnected||p.button.disabled||s.$s!==$s||!photoDraftVisible(s))return;
+        // Defensive fallback for browsers that moved focus despite cancellation.
+        // This is still the original trusted gesture, never a delayed refocus.
+        if(document.activeElement!==input){
+            try{input.focus({preventScroll:true});}catch{input.focus();}
+            try{input.setSelectionRange(p.start,p.end,p.direction);}catch{}
+        }
+        p.button.click();
+    },{passive:false,capture:true});
+    sheet.addEventListener('touchcancel',()=>{press=null;},true);
+    sheet.addEventListener('click',e=>{
+        // The explicit touchend click above is synthetic; suppress a second
+        // native compatibility click if a mobile browser emits one anyway.
+        if(e.isTrusted&&e.detail!==0&&Date.now()-lastTouch<700&&control(e)){
+            cancel(e);e.stopImmediatePropagation();
+        }
+    },true);
+}
 function refreshDraftPeople(s) {
     const people=selectedDraftPeople(s),portrait=s.mode==='portrait';
     s.$s.find('.ism-draft-people').prop('hidden',!portrait);
@@ -8350,8 +8404,10 @@ function refreshDraftPeople(s) {
     s.$s.find('.ism-draft-people-list').html(people.length?people.map(p=>`<span class="ism-draft-person">${esc(p.name)}<button type="button" data-draft-remove="${esc(p.id)}" aria-label="${esc(p.name)} 제외">×</button></span>`).join(''):'<span class="ism-draft-no-person">감지된 인물 없음</span>');
     const remaining=s.pool.filter(p=>!people.some(x=>x.id===p.id));
     s.$s.find('.ism-draft-count').text(people.length+'/'+USER_PHOTO_REF_LIMIT).attr('aria-label',`선택한 인물 ${people.length}명, 최대 ${USER_PHOTO_REF_LIMIT}명`);
-    s.$s.find('.ism-draft-add-person').html('<option value="" disabled selected>인물을 선택하세요</option>'+remaining.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}</option>`).join(''))
-        .prop('disabled',s.busy||s.sending||people.length>=USER_PHOTO_REF_LIMIT||!remaining.length);
+    const disabled=s.busy||s.sending||people.length>=USER_PHOTO_REF_LIMIT||!remaining.length||!portrait;
+    if(disabled)s.peopleOpen=false;
+    s.$s.find('.ism-draft-add-person').prop('disabled',disabled).attr('aria-expanded',String(!!s.peopleOpen));
+    s.$s.find('.ism-draft-options').html(remaining.map(p=>`<button type="button" data-draft-add="${esc(p.id)}">${esc(p.name)}</button>`).join('')).prop('hidden',!s.peopleOpen);
     s.$s.find('[data-draft-remove]').prop('disabled',s.busy||s.sending);
     s.$s.find('.ism-draft-limit').text(people.length>USER_PHOTO_REF_LIMIT?'얼굴 레퍼런스는 최대 3명까지 첨부할 수 있어요.':'');
     s.$s.find('[data-draft-action="generate"]').prop('disabled',s.busy||!s.description.trim()||people.length>USER_PHOTO_REF_LIMIT);
@@ -8470,7 +8526,7 @@ function openUserPhotoDraft(tid) {
       <div class="ism-draft-form">
         <div class="ism-draft-mode" role="group" aria-label="사진 유형"><button type="button" data-draft-mode="portrait">인물 사진</button><button type="button" data-draft-mode="scene">인물 없는 사진</button></div>
         <textarea class="ism-draft-input" rows="4" maxlength="1000" aria-label="사진 설명" placeholder="여기에 만들 사진에 대한 설명을 입력하세요"></textarea>
-        <div class="ism-draft-people"><div class="ism-draft-label">얼굴 레퍼런스<span class="ism-draft-count"></span></div><div class="ism-draft-people-list"></div><div class="ism-draft-select-wrap"><select class="ism-draft-add-person" aria-label="인물을 선택하세요"></select><svg class="ism-draft-select-chevron" viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="ism-draft-limit" role="status"></div></div>
+        <div class="ism-draft-people"><div class="ism-draft-label">얼굴 레퍼런스<span class="ism-draft-count"></span></div><div class="ism-draft-people-list"></div><div class="ism-draft-select-wrap"><button type="button" class="ism-draft-add-person" data-draft-people-toggle aria-expanded="false" aria-controls="ism-draft-options">인물을 선택하세요</button><svg class="ism-draft-select-chevron" viewBox="0 0 24 24" width="19" height="19" aria-hidden="true"><path d="m6.5 9.5 5.5 5.5 5.5-5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="ism-draft-options" id="ism-draft-options" role="group" aria-label="추가할 인물" hidden></div><div class="ism-draft-limit" role="status"></div></div>
       </div>
       <div class="ism-draft-result" hidden>
         <div class="ism-pick-photo-preview"></div>
@@ -8487,14 +8543,32 @@ function openUserPhotoDraft(tid) {
     </div></div>`);
     const s=previous||registerPhotoDraft({tid,st,th,meta:ctx().chatMetadata,replyTo:replyDrafts.get(tid),mode:'portrait',description:'',pool:draftPhotoPeople(tid),manual:new Set(),excluded:new Set(),versions:[],selected:-1,busy:false,sending:false,status:''});
     s.$s=$s;s.renderedResult=false;photoDraft=s;
-    s.fullDraftViewport=0;s.fullDraftHeight=0;s.draftKeyboardViewport=0;
+    s.fullDraftViewport=0;s.fullDraftHeight=0;s.draftKeyboardViewport=0;s.peopleOpen=false;
     $s.find('.ism-draft-input').val(s.description);
     $s.on('focusin','.ism-draft-input',()=>updateDraftKeyboardLayout(s));
     $s.on('focusout','.ism-draft-input',()=>requestAnimationFrame(()=>updateDraftKeyboardLayout(s)));
     $s.on('click','[data-draft-mode]',function(){if(!(s.$s===$s&&photoDraftVisible(s))||s.busy||s.versions.length)return;s.mode=this.dataset.draftMode;refreshDraftPeople(s);});
-    $s.on('input','.ism-draft-input',function(){if((s.$s===$s&&photoDraftVisible(s))&&!s.busy){s.description=this.value;refreshDraftPeople(s);}});
-    $s.on('change','.ism-draft-add-person',function(){if((s.$s===$s&&photoDraftVisible(s))&&this.value){addDraftPerson(s,this.value);refreshDraftPeople(s);}});
-    $s.on('click','[data-draft-remove]',function(){if((s.$s===$s&&photoDraftVisible(s))&&!s.busy){s.manual.delete(this.dataset.draftRemove);s.excluded.add(this.dataset.draftRemove);refreshDraftPeople(s);}});
+    $s.on('input','.ism-draft-input',function(){if((s.$s===$s&&photoDraftVisible(s))&&!s.busy){s.description=this.value;s.peopleOpen=false;refreshDraftPeople(s);}});
+    $s.on('click','[data-draft-people-toggle]',function(){
+        if(s.$s!==$s||!photoDraftVisible(s)||this.disabled||s.busy||s.sending)return;
+        s.peopleOpen=!s.peopleOpen;refreshDraftPeople(s);
+        if(s.peopleOpen)revealDraftKeyboardPeople(s);
+    });
+    $s.on('click','[data-draft-add]',function(){
+        if(s.$s!==$s||!photoDraftVisible(s)||s.busy||s.sending||!s.peopleOpen)return;
+        const returnFocus=document.activeElement===this;
+        s.peopleOpen=false;addDraftPerson(s,this.dataset.draftAdd);refreshDraftPeople(s);
+        const trigger=$s.find('.ism-draft-add-person')[0];
+        if(returnFocus&&trigger&&!trigger.disabled)trigger.focus({preventScroll:true});
+    });
+    $s.on('click','[data-draft-remove]',function(){if((s.$s===$s&&photoDraftVisible(s))&&!s.busy&&!s.sending){s.manual.delete(this.dataset.draftRemove);s.excluded.add(this.dataset.draftRemove);refreshDraftPeople(s);}});
+    $s.on('click','.ism-draft-input',()=>{if(s.peopleOpen){s.peopleOpen=false;refreshDraftPeople(s);}});
+    $s.on('keydown','[data-draft-people-toggle],.ism-draft-options button',function(e){
+        if(e.key!=='Escape'||!s.peopleOpen)return;
+        e.preventDefault();e.stopPropagation();s.peopleOpen=false;refreshDraftPeople(s);
+        $s.find('.ism-draft-add-person')[0]?.focus({preventScroll:true});
+    });
+    bindDraftReferenceFocus($s,s);
     const choose=i=>{if((s.$s===$s&&photoDraftVisible(s))&&!s.sending&&s.versions[i]){s.selected=i;refreshUserPhotoDraft(s);}};
     $s.on('click','[data-draft-version]',function(){choose(Number(this.dataset.draftVersion));});
     $s.on('click','[data-draft-action]',function(){

@@ -2382,9 +2382,7 @@ html.ism-open #slk-mobile-footer {
 #ism-root .ism-user-photo-draft .ism-draft-no-person,#ism-root .ism-user-photo-draft .ism-draft-limit{color:var(--ism-sub);font:400 12px/18px var(--ism-font)}
 #ism-root .ism-user-photo-draft .ism-draft-limit:not(:empty){margin-top:6px}
 #ism-root .ism-user-photo-draft .ism-draft-select-wrap{position:relative;width:100%}
-#ism-root#ism-root .ism-user-photo-draft .ism-draft-add-person{display:block!important;box-sizing:border-box;width:100%;padding:9px 36px 9px 11px!important;min-height:40px;border:1px solid rgba(142,142,147,.30)!important;border-radius:10px!important;background:var(--ism-bg)!important;color:var(--ism-sub)!important;font:400 16px/21px var(--ism-font)!important;-webkit-appearance:none!important;appearance:none!important;box-shadow:none!important;outline:none!important}
-#ism-root .ism-user-photo-draft .ism-draft-add-person option{color:var(--ism-text);background:var(--ism-bg)}
-#ism-root .ism-user-photo-draft .ism-draft-add-person option[value=""]{color:var(--ism-sub)}
+#ism-root#ism-root .ism-user-photo-draft .ism-draft-add-person{display:block!important;box-sizing:border-box;width:100%;padding:9px 36px 9px 11px!important;min-height:40px;border:1px solid rgba(142,142,147,.30)!important;border-radius:10px!important;background:var(--ism-bg)!important;color:var(--ism-sub)!important;font:400 16px/21px var(--ism-font)!important;-webkit-appearance:none!important;appearance:none!important;box-shadow:none!important;outline:none!important;text-align:left!important;cursor:pointer}
 #ism-root#ism-root .ism-user-photo-draft .ism-draft-add-person:focus,#ism-root#ism-root .ism-user-photo-draft .ism-draft-add-person:focus-visible{outline:none!important;outline-offset:0!important;box-shadow:none!important;border:1px solid rgba(142,142,147,.30)!important}
 #ism-root .ism-user-photo-draft .ism-draft-select-chevron{position:absolute;top:50%;right:10px;width:19px;height:19px;transform:translateY(-50%);pointer-events:none;color:var(--ism-sub)}
 #ism-root#ism-root .ism-user-photo-draft .ism-draft-add-person:disabled{opacity:.48;cursor:default}
@@ -2427,3 +2425,11 @@ html.ism-open #slk-mobile-footer {
 #ism-root .ism-user-photo-draft.ism-draft-keyboard::-webkit-scrollbar{display:none}
 #ism-root .ism-user-photo-draft.ism-draft-keyboard .ism-sheet-box{flex:none;min-height:var(--ism-draft-form-height,0px);max-height:none;margin-top:auto;overflow:hidden}
 #ism-root .ism-user-photo-draft.ism-draft-keyboard .ism-pick-photo-body{flex:none;overflow:visible}
+
+
+/* A local dropdown avoids invoking the native iOS select picker while typing. */
+#ism-root .ism-user-photo-draft .ism-draft-options{margin-top:6px;padding:4px;border:1px solid rgba(142,142,147,.30);border-radius:12px;max-height:162px;box-sizing:border-box;overflow-y:auto;overscroll-behavior:contain;background:var(--ism-bg);touch-action:pan-y}
+#ism-root#ism-root .ism-user-photo-draft .ism-draft-options button{display:block!important;width:100%!important;min-height:35px!important;padding:7px 10px!important;border:0!important;border-radius:8px;background:transparent!important;color:var(--ism-text)!important;text-align:left!important;font:400 14px/20px var(--ism-font)!important}
+#ism-root .ism-user-photo-draft .ism-draft-options button:active{background:var(--ism-them)!important}
+#ism-root .ism-user-photo-draft .ism-draft-options button:focus-visible{outline:1px solid var(--ism-field-border);outline-offset:-1px}
+#ism-root .ism-user-photo-draft .ism-draft-add-person[aria-expanded="true"]+.ism-draft-select-chevron{transform:translateY(-50%) rotate(180deg)}
