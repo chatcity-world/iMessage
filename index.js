@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.196';
+const ISM_VERSION = '3.34.197';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4198,6 +4198,7 @@ async function runPhoneJob(job) {
                     const allowed=job.pfpSenders?new Set(job.pfpSenders):null;
                     const states=allowed?new Map([...(decision.states||[])].filter(([n])=>allowed.has(stateSnapshot?.people?.[n-1]?.id))):decision.states;
                     if(rememberAvailability(stateSnapshot,states,[...others.map(x=>x.sender),...reactionWriters]))await persist();
+                    nudgeDirectChats(others.map(x=>x.sender),job.tid);
                 }
                 if (notMine) {
                     // 유저 폰으로 온 문자가 아님 → 아무것도 안 함
@@ -5252,6 +5253,7 @@ function nextStateChangeAt(people,at=Date.now()){
 function idleStateDueAt(st,id,at=Date.now()){
     const r=st?.idlePeople?.[id];
     if(!Number.isFinite(r?.activityAt))return Infinity;
+    if(Number.isFinite(r.forceAt))return r.forceAt;
     const end=personStateEndAt(id,at);
     if(end!==null)return end;
     return Math.max(r.activityAt,(r.lastCheckAt||0)?(r.lastCheckAt+STATE_RETRY_NO_STATE):0);
@@ -5259,7 +5261,7 @@ function idleStateDueAt(st,id,at=Date.now()){
 function idleDuePeople(st,rooms=idleCandidateRooms(st),at=Date.now()){
     // 연동 모드: 예전처럼 2→5→10→15→30분 간격
     // 연동 모드: 폰 볼 수 있는 사람(또는 상태 아직 없는 사람)만, 2→5→10→15→30분 간격(조용할수록 길게)
-    if(mainLinkEnabled())return availabilityPeople(rooms).filter(p=>personPhoneFree(p.id)!==false&&idlePersonDueAt(st?.idlePeople?.[p.id])<=at);
+    if(mainLinkEnabled())return availabilityPeople(rooms).filter(p=>personPhoneFree(p.id)!==false&&Math.min(idlePersonDueAt(st?.idlePeople?.[p.id]),st?.idlePeople?.[p.id]?.forceAt??Infinity)<=at);
     return availabilityPeople(rooms).filter(p=>idleStateDueAt(st,p.id,at)<=at);
 }
 function idleAutoDueAt(st){
@@ -5267,12 +5269,31 @@ function idleAutoDueAt(st){
     const people=availabilityPeople(idleCandidateRooms(st));
     // At most one regular selection per two minutes across ALL contacts. Staggered
     // deadlines are coalesced; there is no API call or timer per person.
-    if(mainLinkEnabled())return Math.max((st.autoAt||0)+IDLE_AUTO_INTERVALS[0],Math.min(Infinity,...people.filter(p=>personPhoneFree(p.id)!==false).map(p=>idlePersonDueAt(st.idlePeople?.[p.id]))));
+    if(mainLinkEnabled())return Math.max((st.autoAt||0)+IDLE_AUTO_INTERVALS[0],Math.min(Infinity,...people.filter(p=>personPhoneFree(p.id)!==false).map(p=>Math.min(idlePersonDueAt(st.idlePeople?.[p.id]),st.idlePeople?.[p.id]?.forceAt??Infinity))));
     const now=Date.now();
     return Math.min(Infinity,...people.map(p=>idleStateDueAt(st,p.id,now)));
 }
 function idleAutoReady(st,at=Date.now()){
     return !!st&&document.visibilityState==='visible'&&at>=idleAutoDueAt(st);
+}
+/** 단톡 등에서 실제로 문자를 보낸 사람 = 지금 폰 보는 중 → 그 사람 갠톡을 바로 확인.
+ *  밀린 내 문자가 있으면 답장 예약을 지금으로 당기고, 없으면 선톡 판단을 지금 한 번. (두 모드 공통) */
+function nudgeDirectChats(ids,fromTid){
+    const st=store();
+    if(!st||contactById(fromTid)?.type!=='group')return;
+    const now=Date.now();let changed=false;
+    for(const id of new Set(ids)){
+        const c=contactById(id);
+        if(!c||c.type==='group'||id===fromTid)continue;
+        const th=st.threads?.[id],last=th?.messages?.at(-1),r=th?.detachedReply;
+        if(th?.pending&&last?.sender==='user'&&r&&!mainLinkEnabled()){
+            if(r.state==='waiting'&&r.dueAt>now){r.dueAt=now;changed=true;dlog('dm nudge',c.name,'단톡에서 폰 봄 → 갠톡 답장 지금');}
+            continue;
+        }
+        const p=st.idlePeople?.[id];
+        if(p){p.forceAt=now;changed=true;dlog('dm nudge',c.name,'단톡에서 폰 봄 → 갠톡 선톡 판단 지금');}
+    }
+    if(changed){void persist();if(!mainLinkEnabled())processDetachedReplies();}
 }
 function recordIdleCheck(st,people,at=Date.now()){
     const picked={};
@@ -5281,6 +5302,7 @@ function recordIdleCheck(st,people,at=Date.now()){
         if(!r)continue;
         picked[p.id]={activityAt:r.activityAt,activityId:r.activityId};
         r.lastCheckAt=at;
+        delete r.forceAt;
         r.checkCount=Math.min(Math.max(0,Number(r.checkCount)||0)+1,IDLE_AUTO_INTERVALS.length-1);
     }
     return picked;
