@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.166';
+const ISM_VERSION = '3.34.167';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9841,14 +9841,12 @@ function showBanner(tid, msg) {
             if (!$banner?.[0]) throw new Error('banner element missing');
             if (!document.documentElement.contains($banner[0])) document.documentElement.appendChild($banner[0]);
             applyLook();
-            // 같은 방에서 연달아 온 건 하나로 합침 ("새 메시지 N개")
-            const prev = bannerStack.find(e => e.tid === tid);
-            bannerStack = bannerStack.filter(e => e.tid !== tid);
+            // 실제 아이폰처럼 같은 방 문자도 하나씩 따로 쌓임
             bannerStack.unshift({
                 tid, sender: msg.sender,
                 text: msg.img || msg.pic ? '사진' : String(msg.text || ''),
-                count: (prev?.count || 0) + 1,
-                mention: !!prev?.mention || mentionIds(tid, msg).includes('user'),
+                count: 1,
+                mention: mentionIds(tid, msg).includes('user'),
             });
             bannerStack = bannerStack.slice(0, BANNER_MAX);
             renderBannerStack(true);
