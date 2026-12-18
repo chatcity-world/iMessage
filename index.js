@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.190';
+const ISM_VERSION = '3.34.191';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9209,7 +9209,7 @@ function currentReplyReasonHistory(tid,st=store()){
                     reasons.set(i+1,{status:'unknown',reason:'당시 추정 상태: '+rec.state});
                 else reasons.set(i+1,{status:'unknown',reason:'당시 미응답 사유가 기록되지 않았어요.'});
             });
-            const members=groupNonWriters(tid,target,roster,reasons);
+            const members=groupNonWriters(tid,target,roster,reasons).map(m=>({...m,avail:prior.get(m.id)?.avail||stateForReason(m.id)}));
             if(members.length){
                 const entry={at:existing?.at||r.plannedAt||r.sinceAt||at,status:'deferred',messageId:target.id,members};
                 return [...history.filter(e=>!activeDeferredIds.has(e.messageId)),entry];
@@ -9221,7 +9221,7 @@ function currentReplyReasonHistory(tid,st=store()){
     if(!settings().enabled||!settings().autoReply)reason='자동 답장이 꺼져 있어요.';
     else if(apiPaused()&&(th.pending||r)){status='failed';reason='API 오류로 답장 판단이 일시 중지됐어요.';}
     else if(r?.state==='waiting'&&Number.isFinite(r.dueAt)&&r.dueAt>now){
-        if(r.reason||r.dueAt-(r.sinceAt||at)>60000)return [...history,{at:r.plannedAt||r.sinceAt||at,status:'deferred',reason:r.reason||'답장을 기다리는 중이에요. 당시 사유는 기록되지 않았어요.'}];
+        if(r.reason||r.dueAt-(r.sinceAt||at)>60000)return [...history,{at:r.plannedAt||r.sinceAt||at,status:'deferred',reason:r.reason||'답장을 기다리는 중이에요. 당시 사유는 기록되지 않았어요.',avail:contactById(tid)?.type!=='group'?stateForReason(tid):undefined}];
         return history;
     }
     else if(r?.state==='waiting'&&Number.isFinite(r.dueAt)&&now-r.dueAt>120000){reason='예약 시간이 지나 답장 처리 순서를 기다리는 중이에요. 캐릭터의 사유는 아직 확인되지 않았어요.';}
