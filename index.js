@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.192';
+const ISM_VERSION = '3.34.193';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1797,17 +1797,22 @@ function stateForReason(id){
     if(!availabilityActive(r,availabilityRevision(st),availabilityClock()))return undefined;
     return {state:r.state,phone:typeof r.phone==='boolean'?r.phone:undefined,until:r.until};
 }
-function stateReasonHTML(x){
+function stateReasonHTML(x,status){
     if(!x?.state)return '';
     const d=new Date(x.until);
-    const end=Number.isFinite(d.getTime())?fmtClock(d)+'까지':'';
-    const phone=x.phone===true?'폰 봄':x.phone===false?'폰 못 봄':'';
-    const text=[end,phone].filter(Boolean).join(' · ');
-    if(!text)return '';
-    // 영어 상태 글은 빼고 끝나는 시각·폰 여부만 작은 알약으로 (CSS 캐시와 무관하게 인라인)
-    return '<div class="ism-reasons-state" style="display:inline-flex;align-self:flex-start;width:fit-content;align-items:center;gap:4px;margin-top:2px;padding:3px 9px;border-radius:999px;background:#f0f0f2;color:#62626b;font:600 12px/16px var(--ism-font);border:0">'
+    const end=Number.isFinite(d.getTime())&&Number(x.until)>0?fmtClock(d)+'까지':'';
+    if(!end)return '';
+    // Keep other decision labels (e.g. read without reply) meaningful.
+    const label=REPLY_REASON_STATUSES[status]||'미응답';
+    const phone=(status==='silent'||status==='deferred')&&x.phone===true?'폰 봄':label;
+    const text=[end,phone].join(' · ');
+    // Use the existing compact time pill in the status-badge position.
+    return '<span class="ism-reasons-state" style="display:inline-flex;flex:none;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;background:#f0f0f2;color:#62626b;font:600 12px/16px var(--ism-font);white-space:nowrap;border:0">'
         +'<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
-        +esc(text)+'</div>';
+        +esc(text)+'</span>';
+}
+function replyReasonBadgeHTML(status,avail){
+    return stateReasonHTML(avail,status)||'<span class="ism-reasons-status" data-status="'+esc(status)+'">'+esc(REPLY_REASON_STATUSES[status])+'</span>';
 }
 function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined,group=null){
     if(!isNonReplyReason(status))return false;
@@ -9273,18 +9278,16 @@ function replyReasonsHTML(history){
         if(Array.isArray(e.members)&&e.members.length){
             const members=e.members.map(m=>{
                 const status=isNonReplyReason(m.status)?m.status:'unknown';
-                const label=REPLY_REASON_STATUSES[status];
-                return '<div class="ism-reasons-person"><div class="ism-reasons-rowhead"><strong>'+esc(m.name)+'</strong><span class="ism-reasons-status" data-status="'+status+'">'+esc(label)+'</span></div>'
-                    +(m.reason?'<p class="ism-reasons-text">'+esc(m.reason)+'</p>':'')+stateReasonHTML(m.avail)+'</div>';
+                return '<div class="ism-reasons-person"><div class="ism-reasons-rowhead"><strong>'+esc(m.name)+'</strong>'+replyReasonBadgeHTML(status,m.avail)+'</div>'
+                    +(m.reason?'<p class="ism-reasons-text">'+esc(m.reason)+'</p>':'')+'</div>';
             }).join('');
             const note=e.reason&&!e.members.some(m=>m.reason)?'<p class="ism-reasons-text">'+esc(e.reason)+'</p>':'';
             html+='<article class="ism-reasons-row ism-reasons-group"><div class="ism-reasons-rowhead"><span>미응답 '+e.members.length+'명</span><time>'+esc(fmtClock(new Date(e.at)))+'</time></div>'+note+members+'</article>';
             continue;
         }
         const due=Number.isFinite(e.dueAt)&&e.dueAt>0?new Date(e.dueAt):null;
-        html+='<article class="ism-reasons-row"><div class="ism-reasons-rowhead"><span class="ism-reasons-status" data-status="'+esc(e.status)+'">'+esc(REPLY_REASON_STATUSES[e.status])+'</span><time>'+esc(fmtClock(new Date(e.at)))+'</time></div>'
+        html+='<article class="ism-reasons-row"><div class="ism-reasons-rowhead">'+replyReasonBadgeHTML(e.status,e.avail)+'<time>'+esc(fmtClock(new Date(e.at)))+'</time></div>'
             +'<p class="ism-reasons-text'+(!e.reason?' is-empty':'')+'">'+esc(e.reason||'사유가 제공되지 않았어요.')+'</p>'
-            +stateReasonHTML(e.avail)
             +(due&&Number.isFinite(due.getTime())?'<div class="ism-reasons-due">답장 예정 · '+esc(replyReasonDate(e.dueAt)+' '+fmtClock(due))+'</div>':'')+'</article>';
     }
     return html;
