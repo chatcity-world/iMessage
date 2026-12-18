@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.182';
+const ISM_VERSION = '3.34.183';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -3659,7 +3659,7 @@ async function ensureVoices(tid) {
     // 다시 분석: 말투가 없거나, 한국어 말투가 없는 예전 형식이거나, 메인 이야기가 30개 넘게(독립 모드는 그 사람 문자 30개 넘게) 진행됐으면
     const mainLen=linkedMainChat().length;
     const sentCount=n=>Object.values(store()?.threads||{}).reduce((a,th)=>a+(th.messages||[]).filter(m=>m.sender==='npc:'+n.id).length,0);
-    const stale=n=>!n.voice||!n.voiceKo||(mainLinkEnabled()?mainLen-(n.voiceMain||0)>=30:sentCount(n)-(n.voiceTexts||0)>=30);
+    const stale=n=>!n.voice||!n.voiceKo||n.voiceV!==2||(mainLinkEnabled()?mainLen-(n.voiceMain||0)>=30:sentCount(n)-(n.voiceTexts||0)>=30);
     const need = members.filter(m => m.type === 'npc').map(m => s.npcs.find(n => 'npc:' + n.id === m.id))
         .filter(n => n && stale(n) && Date.now() - (voiceTried[n.id] || 0) > 30 * 60 * 1000);
     if (!need.length || apiPaused()) return;
@@ -3675,7 +3675,7 @@ async function ensureVoices(tid) {
     }).join('\n\n');
     const prompt = [
         'Relevant evidence by NPC:',context,'',
-        'For each person below, write ONE line describing how they text, specific to THIS person (40–60 words, English): core personality; how they talk (talkative or terse, warm/teasing/sarcastic/blunt, formality, profanity and slang, regional English such as British or American, sentence length and rhythm); how they react when pleased, annoyed or flustered; and their general punctuation/emoji tendency. Be concrete about what makes them different from the others. No example sentences, quotes, catchphrases or sample messages. Do not infer a fixed habit from an isolated example. Base it on how they actually behave and speak in the story; if they never speak, infer cautiously from personality and role.',
+        'For each person below, write ONE line describing how they text, specific to THIS person (40–60 words, English): core personality; how they talk (talkative or terse, warm/teasing/sarcastic/blunt, formality, profanity and slang, regional English such as British or American, sentence length and rhythm); how they react when pleased, annoyed or flustered; and their general punctuation/emoji tendency. Be concrete about what makes them different from the others. No example sentences, quotes, catchphrases or sample messages. Do not infer a fixed habit from an isolated example. Base it on how they actually behave and speak in the story; if they never speak, infer cautiously from personality and role. Do not invent habits or quirks that are not in their character card.',
         'After the English, add " ||| " and the Korean speech style to use when their texts are translated into Korean (max 15 Korean words: 반말/존댓말, 어투, 끝맺음 느낌 — e.g. 무뚝뚝한 반말, 짧게 끊음 / 능글맞은 반말, 장난스럽게 놀림).',
         ...need.map(n => `- ${n.name}`),
         'Output ONLY lines in the form "Name: English voice ||| 한국어 말투", one per person.',
@@ -3691,6 +3691,7 @@ async function ensureVoices(tid) {
                 if (!en) continue;
                 n.voice = en.slice(0, 450);
                 n.voiceKo = (ko || '').slice(0, 80);
+                n.voiceV = 2;
                 n.voiceMain = mainLen;
                 n.voiceTexts = sentCount(n);
                 changed = true;
