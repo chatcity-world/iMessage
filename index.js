@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.191';
+const ISM_VERSION = '3.34.192';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1802,7 +1802,12 @@ function stateReasonHTML(x){
     const d=new Date(x.until);
     const end=Number.isFinite(d.getTime())?fmtClock(d)+'까지':'';
     const phone=x.phone===true?'폰 봄':x.phone===false?'폰 못 봄':'';
-    return '<div class="ism-reasons-due">'+esc([x.state,phone,end].filter(Boolean).join(' · '))+'</div>';
+    const text=[end,phone].filter(Boolean).join(' · ');
+    if(!text)return '';
+    // 영어 상태 글은 빼고 끝나는 시각·폰 여부만 작은 알약으로 (CSS 캐시와 무관하게 인라인)
+    return '<div class="ism-reasons-state" style="display:inline-flex;align-self:flex-start;width:fit-content;align-items:center;gap:4px;margin-top:2px;padding:3px 9px;border-radius:999px;background:#f0f0f2;color:#62626b;font:600 12px/16px var(--ism-font);border:0">'
+        +'<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
+        +esc(text)+'</div>';
 }
 function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined,group=null){
     if(!isNonReplyReason(status))return false;
