@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.176';
+const ISM_VERSION = '3.34.177';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -212,7 +212,7 @@ function npcContacts() {
     if (!key) return [];
     return settings().npcs
         .filter(n => n.name && (n.scope === 'global' || n.scope === key))
-        .map(n => ({ id: 'npc:' + n.id, type: 'npc', name: n.name, avatar: n.image || initialsAvatar(n.name), desc: n.desc || '', voice: n.voice || '' }));
+        .map(n => ({ id: 'npc:' + n.id, type: 'npc', name: n.name, avatar: n.image || initialsAvatar(n.name), desc: n.desc || '', voice: n.voice || '', voiceKo: n.voiceKo || '' }));
 }
 
 function groupThreads() {
@@ -1869,7 +1869,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
             `Members: ${[user, ...names].join(', ')}. ${user} is the user — never write ${user}'s messages.`,
             ...members.map(m => m.type === 'char'
                 ? `- ${m.name}: character card.${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`
-                : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`),
+                : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}${m.voiceKo && settings().outputLang === 'en' ? ' Korean translation style: ' + m.voiceKo : ''}${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`),
             ...(relOf(tid) ? [`Between the members right now: ${relOf(tid)}`] : []),
             ...HUMAN_RULES,
             timeContext(tid, now,!!job?.offline),
@@ -1908,7 +1908,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
         );
         if (tc?.type === 'npc') {
             lines.push(
-                `${name}:${tc.desc ? ` ${tc.desc}` : ''}${tc.voice ? ` Voice: ${tc.voice}` : ''}`,
+                `${name}:${tc.desc ? ` ${tc.desc}` : ''}${tc.voice ? ` Voice: ${tc.voice}` : ''}${tc.voiceKo && settings().outputLang === 'en' ? ` Korean translation style: ${tc.voiceKo}` : ''}`,
             );
         }
         if (relOf(tc?.id)) lines.push(`${name}'s relationship with ${user} right now: ${relOf(tc.id)}`);
@@ -2783,7 +2783,7 @@ function fixedTransferContext(tid, fixedLines, sections=[]) {
         if(id==='user')continue;
         const speaker=contactById(id);
         if(!speaker)continue;
-        const profile=[speaker.type==='char'?smsCardForSmallTask(speaker):'',speaker.desc||'',speaker.voice?'Voice: '+speaker.voice:'',relOf(id)?'Relationship with '+userName()+': '+relOf(id):''].filter(Boolean).join('\n');
+        const profile=[speaker.type==='char'?smsCardForSmallTask(speaker):'',speaker.desc||'',speaker.voice?'Voice: '+speaker.voice:'',speaker.voiceKo&&settings().outputLang==='en'?'Korean translation style: '+speaker.voiceKo:'',relOf(id)?'Relationship with '+userName()+': '+relOf(id):''].filter(Boolean).join('\n');
         if(profile)add('캐릭터 카드 및 말투','[Speaker: '+speaker.name+']\n'+profile);
         // An NPC without a profile may be part of the main character card.
         if(speaker.type==='npc'&&!speaker.desc&&!speaker.voice){
@@ -3656,8 +3656,12 @@ async function ensureVoices(tid) {
     const tc = contactById(tid);
     const members = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
     const s = settings();
+    // 다시 분석: 말투가 없거나, 한국어 말투가 없는 예전 형식이거나, 메인 이야기가 30개 넘게(독립 모드는 그 사람 문자 30개 넘게) 진행됐으면
+    const mainLen=linkedMainChat().length;
+    const sentCount=n=>Object.values(store()?.threads||{}).reduce((a,th)=>a+(th.messages||[]).filter(m=>m.sender==='npc:'+n.id).length,0);
+    const stale=n=>!n.voice||!n.voiceKo||(mainLinkEnabled()?mainLen-(n.voiceMain||0)>=30:sentCount(n)-(n.voiceTexts||0)>=30);
     const need = members.filter(m => m.type === 'npc').map(m => s.npcs.find(n => 'npc:' + n.id === m.id))
-        .filter(n => n && !n.voice && Date.now() - (voiceTried[n.id] || 0) > 30 * 60 * 1000);
+        .filter(n => n && stale(n) && Date.now() - (voiceTried[n.id] || 0) > 30 * 60 * 1000);
     if (!need.length || apiPaused()) return;
     need.forEach(n => { voiceTried[n.id] = Date.now(); });
     const context=need.map(n=>{
@@ -3671,9 +3675,10 @@ async function ensureVoices(tid) {
     }).join('\n\n');
     const prompt = [
         'Relevant evidence by NPC:',context,'',
-        'For each person below, write ONE short line (max 20 words, English) describing their stable abstract voice: tone, attitude, register, sentence rhythm, directness, humor, and general expressiveness. Describe punctuation, shorthand or emoji habits only in terms of their general tendency, including rare or no use. Do not quote or list specific words, nicknames, catchphrases, abbreviations, emoji, recurring jokes or sample messages. Do not infer a fixed habit from an isolated example. Base the description on how they actually speak in the story; if they never speak, infer cautiously from personality and role.',
+        'For each person below, write ONE line describing how they text, specific to THIS person (40–60 words, English): core personality; how they talk (talkative or terse, warm/teasing/sarcastic/blunt, formality, profanity and slang, regional English such as British or American, sentence length and rhythm); how they react when pleased, annoyed or flustered; and their general punctuation/emoji tendency. Be concrete about what makes them different from the others. No example sentences, quotes, catchphrases or sample messages. Do not infer a fixed habit from an isolated example. Base it on how they actually behave and speak in the story; if they never speak, infer cautiously from personality and role.',
+        'After the English, add " ||| " and the Korean speech style to use when their texts are translated into Korean (max 15 Korean words: 반말/존댓말, 어투, 끝맺음 느낌 — e.g. 무뚝뚝한 반말, 짧게 끊음 / 능글맞은 반말, 장난스럽게 놀림).',
         ...need.map(n => `- ${n.name}`),
-        'Output ONLY lines in the form "Name: voice", one per person.',
+        'Output ONLY lines in the form "Name: English voice ||| 한국어 말투", one per person.',
     ].filter(Boolean).join('\n');
     try {
         const r = String(await callRaw(prompt,{type:"말투 분석",tid}) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
@@ -3681,7 +3686,16 @@ async function ensureVoices(tid) {
         let changed = false;
         for (const n of need) {
             const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(n.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
-            if (m && m[1].trim()) { n.voice = m[1].trim().slice(0, 200); changed = true; dlog('npc voice', n.name, n.voice.slice(0, 60)); }
+            if (m && m[1].trim()) {
+                const [en, ko] = m[1].split('|||').map(x => String(x || '').trim());
+                if (!en) continue;
+                n.voice = en.slice(0, 450);
+                n.voiceKo = (ko || '').slice(0, 80);
+                n.voiceMain = mainLen;
+                n.voiceTexts = sentCount(n);
+                changed = true;
+                dlog('npc voice', n.name, n.voice.slice(0, 60), '/', n.voiceKo);
+            }
         }
         if (changed) save();
     } catch (e) { noteApiError(e); }
@@ -4621,7 +4635,7 @@ async function fillMissingTr(tid) {
         const tc = contactById(tid);
         const profiles = speakers.map(speaker => {
             const profile=speaker.type==='char'?smsCardForSmallTask(speaker):speaker.type==='npc'&&!speaker.desc?sub(npcCardExcerpt(speaker,700)):'';
-            return [speaker.name + ':', profile, speaker.desc || '', speaker.voice || '', relOf(speaker.id) ? 'Relationship with ' + userName() + ': ' + relOf(speaker.id) : ''].filter(Boolean).join('\n');
+            return [speaker.name + ':', profile, speaker.desc || '', speaker.voice || '', speaker.voiceKo ? 'Korean translation style: ' + speaker.voiceKo : '', relOf(speaker.id) ? 'Relationship with ' + userName() + ': ' + relOf(speaker.id) : ''].filter(Boolean).join('\n');
         });
         const prompt = [
             'Translate each text message into natural Korean texting (same meaning and length, nothing added, emoji kept in place). Preserve any @mention name exactly.',
