@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.173';
+const ISM_VERSION = '3.34.174';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9909,7 +9909,10 @@ function ensureBannerBacks() {
         $bannerBacks.push($b);
     }
 }
-function renderBannerStack(animate) {
+const BANNER_EASE = 'transform .45s cubic-bezier(.2, .95, .25, 1.08), opacity .3s ease';
+const backTransform = n => `translate(-50%, ${9 * n}px) scale(${(1 - 0.05 * n).toFixed(2)})`;
+/** mode: 'new' = 새 알림이 위에서 내려오고 앞 배너는 뒤로 밀림 / 'promote' = 뒤에 있던 게 앞으로 커지며 올라옴 */
+function renderBannerStack(mode) {
     if (!$banner?.[0]) return;
     const el = $banner[0];
     if (!bannerStack.length) {
@@ -9920,12 +9923,29 @@ function renderBannerStack(animate) {
         return;
     }
     const front = bannerStack[0];
+    const wasShown = $banner.hasClass('show');
     $banner.data('tid', front.tid).html(bannerEntryHtml(front));
-    el.style.transition = el.style.transform = el.style.opacity = '';
-    if (animate) { $banner.removeClass('show'); void el.offsetWidth; }
+    // 시작 위치를 애니메이션 없이 먼저 잡고 → 다음 프레임에 제자리로 움직임 (숨겼다 바로 띄우면 상쇄돼서 안 보였음)
+    el.style.transition = 'none';
+    if (mode === 'new') { el.style.transform = 'translate(-50%, -140%)'; el.style.opacity = '0'; }
+    else if (mode === 'promote' && wasShown) { el.style.transform = backTransform(1); el.style.opacity = '1'; }
+    else { el.style.transform = el.style.opacity = ''; }
     $banner.addClass('show');
+    void el.offsetWidth;
+    el.style.transition = BANNER_EASE;
+    el.style.transform = 'translate(-50%, 0)';
+    el.style.opacity = '1';
+    setTimeout(() => { if (!bannerDragging) el.style.transition = el.style.transform = el.style.opacity = ''; }, 480);
     ensureBannerBacks();
     const cls = themeClass();
+    // 새 알림이면 첫 번째 뒤 카드는 '방금까지 앞에 있던 배너' 자리에서 시작해 뒤로 밀려남
+    if (mode === 'new' && wasShown && bannerStack.length > 1 && $bannerBacks[0]) {
+        const b0 = $bannerBacks[0][0];
+        b0.style.transition = 'none';
+        b0.style.transform = 'translate(-50%, 0) scale(1)';
+        b0.style.opacity = '1';
+        void b0.offsetWidth;
+    }
     requestAnimationFrame(() => {
         const h = el.offsetHeight;
         $bannerBacks.forEach(($b, i) => {
@@ -9950,7 +9970,7 @@ function renderBannerStack(animate) {
                 height: h + 'px',
                 zIndex: String(30001 - n),
                 opacity: on ? '1' : '0',
-                transform: on ? `translate(-50%, ${9 * n}px) scale(${(1 - 0.05 * n).toFixed(2)})` : 'translate(-50%, -140%)',
+                transform: on ? backTransform(n) : 'translate(-50%, -140%)',
             });
         });
         if (bannerStack.length > 1) setTimeout(() => {
@@ -9963,7 +9983,7 @@ function renderBannerStack(animate) {
 /** 맨 앞 배너만 닫고, 뒤에 쌓인 게 있으면 그게 앞으로 나옴 */
 function dismissBannerFront() {
     bannerStack.shift();
-    renderBannerStack(false);
+    renderBannerStack('promote');
 }
 
 function showBanner(tid, msg) {
@@ -9984,7 +10004,7 @@ function showBanner(tid, msg) {
                 mention: mentionIds(tid, msg).includes('user'),
             });
             bannerStack = bannerStack.slice(0, BANNER_MAX);
-            renderBannerStack(true);
+            renderBannerStack('new');
             dlog('notify banner shown', { stack: bannerStack.length });
             // 애니메이션 뒤에도 숨겨져 있는지 실제 표시 상태 확인.
             setTimeout(() => {
@@ -10007,6 +10027,7 @@ function hideBanner() {
 
 /* 아이폰처럼 배너를 위로 밀어서 닫기 (터치·마우스) */
 let bannerSwipeUntil = 0;
+let bannerDragging = false;
 function bindBannerSwipe(el) {
     let st = null;
     const base = 'translate(-50%, 0)';
@@ -10017,6 +10038,7 @@ function bindBannerSwipe(el) {
     el.addEventListener('pointerdown', e => {
         if (!el.classList.contains('show') || (e.pointerType === 'mouse' && e.button !== 0)) return;
         st = { id: e.pointerId, y: e.clientY, t: performance.now(), dy: 0, moved: false };
+        bannerDragging = true;
         clearTimeout(bannerTimer); // 잡고 있는 동안은 자동으로 안 사라짐
         el.style.transition = 'none';
         try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
@@ -10032,6 +10054,7 @@ function bindBannerSwipe(el) {
     const end = e => {
         if (!st || e.pointerId !== st.id) return;
         const { dy, moved } = st;
+        bannerDragging = false;
         const v = dy / Math.max(1, performance.now() - st.t); // px/ms, 위가 음수
         st = null;
         try { el.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
