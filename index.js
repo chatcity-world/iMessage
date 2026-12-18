@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.178';
+const ISM_VERSION = '3.34.179';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9912,7 +9912,7 @@ function bannerEntryHtml(e) {
       <div class="ism-bn-body">
         <div class="ism-bn-top"><b>${esc(sender?.name)}</b><span>지금</span></div>
         ${sub ? `<div class="ism-bn-sub">${sub}</div>` : ''}
-        <div class="ism-bn-text" style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;line-height:19px;height:38px">${esc(e.text)}</div>
+        <div class="ism-bn-text" style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;line-height:19px">${esc(e.text)}</div>
       </div>`;
 }
 function ensureBannerBacks() {
@@ -9932,7 +9932,11 @@ function renderBannerStack(mode) {
     if (!bannerStack.length) {
         el.style.transition = el.style.transform = el.style.opacity = '';
         $banner.removeClass('show');
-        $bannerBacks.forEach($b => $b.removeClass('show'));
+        // 뒤 카드는 코드에서 직접 넣은 값(불투명·위치)까지 지워야 진짜 사라짐
+        $bannerBacks.forEach($b => {
+            $b.removeClass('show');
+            Object.assign($b[0].style, { opacity: '0', transform: 'translate(-50%, -140%)' });
+        });
         clearTimeout(bannerTimer);
         return;
     }
