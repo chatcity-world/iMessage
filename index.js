@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.172';
+const ISM_VERSION = '3.34.173';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1640,8 +1640,8 @@ function availabilityPeople(contacts){
 function availabilityRoster(tid){return availabilityPeople([contactById(tid)]);}
 function availabilityRevision(st){
     if(mainLinkEnabled()){
-        const chat=linkedMainChat();
-        return 'linked:'+chat.length+':'+hash(JSON.stringify(chat.slice(-2).map(m=>[m.name,m.is_user,m.mes])))+':'+effectiveTimeMode();
+        // 메인이 진행됐다고 전부 초기화하지 않음 — 그 사람이 새 메인 메시지에 나올 때만 무효 (availabilityActive)
+        return 'linked:v2:'+effectiveTimeMode();
     }
     return (inheritanceEnabled()?'inherited:relationship-only-v'+INHERITED_CONTEXT_SCHEMA:'independent')+':'+(st?.clockRevision||0);
 }
@@ -1662,9 +1662,18 @@ function availabilityEstimate(value){
     const n=/^\d{1,4}$/.test(String(minutes||'').trim())?Number(minutes):NaN;
     return {state:fitEstimatedTokens(state,12),minutes: Number.isInteger(n)&&n>=1&&n<=AVAILABILITY_MAX_MIN?n:AVAILABILITY_ESTIMATE_DEFAULT_MIN};
 }
+/** 메인 반영 모드: 상태를 정한 뒤 새 메인 메시지에 그 사람이 나왔거나 메인이 되감겼으면 새 근거 → 무효 */
+function availabilityStoryChanged(r){
+    if(!mainLinkEnabled()||!Number.isInteger(r?.mainLen))return false;
+    const chat=linkedMainChat();
+    if(chat.length<r.mainLen)return true;
+    const names=[r.name,String(r.name||'').split(/\s+/)[0]].filter(n=>n&&n.length>=2).map(n=>n.toLowerCase());
+    if(!names.length)return false;
+    return chat.slice(r.mainLen).some(m=>!m.is_system&&names.some(n=>String(m.mes||'').toLowerCase().includes(n)));
+}
 function availabilityActive(r,revision,reference){
     return !!(r?.state&&r.revision===revision&&Number.isFinite(r.at)&&Number.isFinite(r.until)&&
-        reference>=r.at&&r.until>r.at&&r.until-r.at<=AVAILABILITY_MAX_MIN*60000&&reference<r.until);
+        reference>=r.at&&r.until>r.at&&r.until-r.at<=AVAILABILITY_MAX_MIN*60000&&reference<r.until&&!availabilityStoryChanged(r));
 }
 function availabilityStateRule(people,allowed=null){
     const roster=people.map((p,i)=>!allowed||allowed.has(p.id)?(i+1)+'='+p.name:'').filter(Boolean).join(', ');
@@ -1708,6 +1717,8 @@ function rememberAvailability(snapshot,states,writers=[]){
         const id=people[n-1]?.id;
         if(!id||!contactById(id)||records[id]?.wallAt>wallAt)continue;
         if(tid&&!threadPeople(tid).includes(id))continue;
+        // 이미 정해진 상태는 종료 시각까지 고정. 실제로 문자를 보냈거나(폰 사용) 끝났거나 새 근거가 있을 때만 바뀜
+        if(!writersSet.has(id)&&availabilityActive(records[id],revision,at))continue;
         const estimate=availabilityEstimate(value);
         if(!estimate){
             // An explicit unknown is an assessment, not an availability constraint.
@@ -1715,7 +1726,7 @@ function rememberAvailability(snapshot,states,writers=[]){
                 records[id]={assessment:'unknown',at,wallAt,revision,tid};changed=true;
             }else if(records[id]){delete records[id];changed=true;}
         }else{
-            records[id]={state:estimate.state,at,until:at+estimate.minutes*60000,wallAt,revision,tid};changed=true;
+            records[id]={state:estimate.state,at,until:at+estimate.minutes*60000,wallAt,revision,tid,name:contactById(id)?.name||'',mainLen:mainLinkEnabled()?linkedMainChat().length:undefined};changed=true;
         }
     }
     // Bounded per mailbox, no accumulated state history. Do not delete a record
