@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.164';
+const ISM_VERSION = '3.34.165';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -7444,7 +7444,11 @@ function bindUI() {
         if (Date.now() < swallowClicksUntil) { e.stopPropagation(); e.preventDefault(); }
     }, true);
 
-    $banner.on('click', () => { const tid = $banner.data('tid'); hideBanner(); openPhone(tid); });
+    $banner.on('click', () => {
+        if (Date.now() < bannerSwipeUntil) return; // 끌다가 놓은 건 누른 걸로 안 침
+        const tid = $banner.data('tid'); hideBanner(); openPhone(tid);
+    });
+    bindBannerSwipe($banner[0]);
     window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', applyLook);
 }
 
@@ -9788,6 +9792,7 @@ function showBanner(tid, msg) {
                 ${isGroup ? `<div class="ism-bn-sub">${esc(tc.name)}${mentionIds(tid,msg).includes('user') ? ' · @나를 언급함' : ''}</div>` : ''}
                 <div class="ism-bn-text">${msg.img || msg.pic ? '사진' : esc(msg.text)}</div>
               </div>`);
+            $banner[0].style.transition = $banner[0].style.transform = $banner[0].style.opacity = '';
             $banner.removeClass('show');
             void $banner[0].offsetWidth;
             $banner.addClass('show');
@@ -9807,7 +9812,59 @@ function showBanner(tid, msg) {
     if (s.sound) playChime();
 }
 
-function hideBanner() { $banner?.removeClass('show'); }
+function hideBanner() {
+    if (!$banner?.[0]) return;
+    $banner[0].style.transition = $banner[0].style.transform = $banner[0].style.opacity = '';
+    $banner.removeClass('show');
+}
+
+/* 아이폰처럼 배너를 위로 밀어서 닫기 (터치·마우스) */
+let bannerSwipeUntil = 0;
+function bindBannerSwipe(el) {
+    let st = null;
+    const base = 'translate(-50%, 0)';
+    const restartTimer = () => {
+        clearTimeout(bannerTimer);
+        bannerTimer = setTimeout(hideBanner, Math.max(2, +settings().bannerDuration || 5) * 1000);
+    };
+    el.addEventListener('pointerdown', e => {
+        if (!el.classList.contains('show') || (e.pointerType === 'mouse' && e.button !== 0)) return;
+        st = { id: e.pointerId, y: e.clientY, t: performance.now(), dy: 0, moved: false };
+        clearTimeout(bannerTimer); // 잡고 있는 동안은 자동으로 안 사라짐
+        el.style.transition = 'none';
+        try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+    });
+    el.addEventListener('pointermove', e => {
+        if (!st || e.pointerId !== st.id) return;
+        const raw = e.clientY - st.y;
+        st.dy = raw < 0 ? raw : raw * 0.2; // 아래로는 살짝만 늘어남
+        if (Math.abs(raw) > 6) st.moved = true;
+        el.style.transform = `translate(-50%, ${st.dy}px)`;
+        e.preventDefault();
+    });
+    const end = e => {
+        if (!st || e.pointerId !== st.id) return;
+        const { dy, moved } = st;
+        const v = dy / Math.max(1, performance.now() - st.t); // px/ms, 위가 음수
+        st = null;
+        try { el.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+        if (moved) bannerSwipeUntil = Date.now() + 350;
+        el.style.transition = 'transform .3s cubic-bezier(.2, .9, .3, 1), opacity .25s ease';
+        if (dy < -40 || (dy < -10 && v < -0.5)) {
+            el.style.transform = 'translate(-50%, -140%)';
+            el.style.opacity = '0';
+            clearTimeout(bannerTimer);
+            setTimeout(hideBanner, 300);
+            dlog('notify banner swiped');
+        } else {
+            el.style.transform = base;
+            setTimeout(() => { if (!st) el.style.transition = el.style.transform = ''; }, 320);
+            if (el.classList.contains('show')) restartTimer();
+        }
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+}
 
 let audioCtx = null;
 /** iOS: 사용자 터치 때 오디오를 미리 깨워 둬야 나중에 알림음이 남 */
