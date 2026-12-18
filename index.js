@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.194';
+const ISM_VERSION = '3.34.195';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4969,7 +4969,13 @@ function processDetachedReplies(){
                 const plannedAt=historical?Math.max(r.sinceAt,gap.from):Date.now(),roster=replyRoster(tid);
                 const stateSnapshot=availabilitySnapshot(availabilityRoster(tid),plannedAt,tid);
                 let plan=null,planFailure='';
-                try{
+                // 대화 중(5분 안에 상대 문자가 있었고, 폰 볼 수 있는 사람이 있음)이면 시각 판단 없이 바로 답장 생성.
+                // 답장 쓸 때 AI가 지금은 안 답함([NO_REPLY]/[SEEN])을 고를 수 있음
+                const lastOther=th.messages.findLast(m=>m.sender!=='user');
+                const chatting=!historical&&lastOther&&Date.now()-(phoneMessageCreated(lastOther)||0)<5*60000&&
+                    availabilityRoster(tid).some(p=>personPhoneFree(p.id)===true);
+                if(chatting){plan={dueAt:plannedAt};dlog('reply plan skipped','대화 중 → 바로 답장 생성');}
+                else try{
                     const raw=await callRaw(detachedReplyPlanPrompt(tid,plannedAt),{type:'답장 시각 판단',tid});
                     plan=parseDetachedReplyPlan(raw,plannedAt,roster);
                     if(!plan){const detail=splitDecisionReason(raw).reason;if(detail)planFailure='판단 태그 오류 · '+detail;}
