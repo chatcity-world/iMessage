@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.168';
+const ISM_VERSION = '3.34.169';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9817,9 +9817,15 @@ function renderBannerStack(animate) {
     requestAnimationFrame(() => {
         const h = el.offsetHeight;
         $bannerBacks.forEach(($b, i) => {
-            $b.removeClass('ism-dark ism-light').addClass(cls).css('height', h + 'px');
-            $b.toggleClass('show', i < bannerStack.length - 1);
-            $b[0].style.setProperty('--ism-bn-i', String(i + 1));
+            const n = i + 1, on = i < bannerStack.length - 1;
+            $b.removeClass('ism-dark ism-light').addClass(cls).toggleClass('show', on);
+            // 사파리는 z-index·scale 안의 calc(변수)를 못 읽는 경우가 있어 숫자로 직접 넣음
+            Object.assign($b[0].style, {
+                height: h + 'px',
+                zIndex: String(30001 - n),
+                opacity: on ? '1' : '0',
+                transform: on ? `translate(-50%, ${9 * n}px) scale(${(1 - 0.05 * n).toFixed(2)})` : 'translate(-50%, -140%)',
+            });
         });
     });
     clearTimeout(bannerTimer);
