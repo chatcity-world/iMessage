@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.174';
+const ISM_VERSION = '3.34.173';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4199,7 +4199,6 @@ async function runPhoneJob(job) {
             // 시간: 실제 사람처럼 흐르게. 같은 사람이 연달아 치면 몇 초, 다른 사람이 받아치면 10~40초 정도 흐름
             // (초 단위로 쌓다가 분이 넘어가면 시간이 바뀜 → 같은 분에 몰리기도, 1~2분씩 벌어지기도 함)
             let baseMs = null, accSec = 0, burstSender = null, idleOpened=false;
-            job.bannerDelivering=true;
             for (let i = 0; i < items.length; i++) {
                 if(!mainLinkJobValid(job)||!pfpJobValid(job))break;
                 if(job.idleStarters&&!idleOpened&&!idleJobStarters(job).includes(items[i].sender)){setTyping(job.tid,false);break;}
@@ -4293,7 +4292,6 @@ async function runPhoneJob(job) {
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
                 if(!job.offline){setTyping(job.tid, false);rerender();if (!isUser) notifyIncoming(job, msg);}
             }
-            job.bannerDelivering=false;
             if(groupResult&&mainLinkJobValid(job)&&store()?.threads?.[job.tid]===th){
                 logReplyReason(job.tid,'silent','',null,replyMessageId,groupResult);
             }
@@ -9883,7 +9881,7 @@ function notifyIncoming(job, msg) {
     dlog('notify incoming', { thread: threadName(job.tid), visible, requested: job.notify !== false });
     // 수동 생성/재생성/재초대 요청이어도, 기다리는 중 방을 나갔다면 새 문자는 알림을 띄움.
     if (visible) return;
-    showBanner(job.tid, msg, job);
+    showBanner(job.tid, msg);
 }
 
 /* 알림 배너: 아이폰처럼 최근 3개까지 쌓임 (맨 앞만 내용이 보이고, 뒤는 살짝 작게 겹쳐 보임) */
@@ -9911,83 +9909,64 @@ function ensureBannerBacks() {
         $bannerBacks.push($b);
     }
 }
-function hideBannerBack($b){
-    $b.removeClass('show');
-    // Inline styles from previous renders must also be reset. Removing only
-    // the class leaves the old opacity/transform active on cached CSS.
-    Object.assign($b[0].style,{display:'none',opacity:'0',visibility:'hidden'});
-}
-function scheduleBannerTimeout(){
-    clearTimeout(bannerTimer);
-    if(!bannerStack.length)return;
-    const serial=bannerSerial;
-    const duration=Math.max(2,+settings().bannerDuration||5)*1000;
-    const started=Date.now();
-    const expire=()=>{
-        if(serial!==bannerSerial||!bannerStack.length)return;
-        // A bubble can take up to 7.5 seconds to follow the previous one.
-        // Keep the same stack during that delivery, but don't retain a stale
-        // stack forever if a network call or aborted job gets stuck.
-        const delivering=bannerStack.some(e=>e.job?.bannerDelivering&&activePhoneJobs.get(e.tid)===e.job);
-        if(delivering&&Date.now()-started<Math.max(duration,8500)){
-            bannerTimer=setTimeout(expire,350);return;
-        }
-        hideBanner();
-    };
-    bannerTimer=setTimeout(expire,duration);
-}
 function renderBannerStack(animate) {
     if (!$banner?.[0]) return;
-    const el=$banner[0];
-    const wasVisible=$banner.hasClass('show');
-    if(!bannerStack.length){
-        el.style.transition=el.style.transform=el.style.opacity='';
+    const el = $banner[0];
+    if (!bannerStack.length) {
+        el.style.transition = el.style.transform = el.style.opacity = '';
         $banner.removeClass('show');
-        $bannerBacks.forEach(hideBannerBack);
-        clearTimeout(bannerTimer);bannerTimer=null;
+        $bannerBacks.forEach($b => $b.removeClass('show'));
+        clearTimeout(bannerTimer);
         return;
     }
-    const front=bannerStack[0];
-    $banner.data('tid',front.tid).html(bannerEntryHtml(front));
-    el.style.transition=el.style.transform=el.style.opacity='';
-    // Only the first banner enters from above. Replaying the entrance for
-    // every bubble exposes the underlying cards before the new front settles.
-    if(animate&&!wasVisible){void el.offsetWidth;}
+    const front = bannerStack[0];
+    $banner.data('tid', front.tid).html(bannerEntryHtml(front));
+    el.style.transition = el.style.transform = el.style.opacity = '';
+    if (animate) { $banner.removeClass('show'); void el.offsetWidth; }
     $banner.addClass('show');
     ensureBannerBacks();
-    const cls=themeClass(),h=el.offsetHeight,w=el.offsetWidth;
-    const style=getComputedStyle(el);
-    const frontZ=Number.parseInt(style.zIndex,10)||2147483647;
-    const radius=style.borderTopLeftRadius||'22px';
-    $bannerBacks.forEach(($b,i)=>{
-        const n=i+1,on=i<bannerStack.length-1;
-        $b.removeClass('ism-dark ism-light').addClass(cls);
-        if(!on){hideBannerBack($b);return;}
-        $b.addClass('show');
-        const back=$b[0],dark=cls==='ism-dark';
-        Object.assign(back.style,{
-            display:'block',visibility:'visible',position:'fixed',left:'50%',
-            top:style.top,width:Math.max(0,w-14*n)+'px',height:h+'px',
-            boxSizing:'border-box',borderRadius:radius,
-            // Opaque neutral backing avoids main-chat text/colors showing
-            // through the thin visible edges on iOS.
-            background:dark?(n===1?'#3f3f42':'#4a4a4d'):(n===1?'#e4e4e7':'#dcdce0'),
-            backdropFilter:'none',webkitBackdropFilter:'none',
-            boxShadow:'0 5px 13px rgba(0,0,0,.10)',pointerEvents:'none',
-            opacity:'1',transform:'translate(-50%, '+(8*n)+'px)',
-            transition:'none'
+    const cls = themeClass();
+    requestAnimationFrame(() => {
+        const h = el.offsetHeight;
+        $bannerBacks.forEach(($b, i) => {
+            const n = i + 1, on = i < bannerStack.length - 1;
+            $b.removeClass('ism-dark ism-light').addClass(cls).toggleClass('show', on);
+            // 스타일 파일이 캐시돼 있어도 보이게 위치·모양·색을 전부 코드에서 직접 넣음
+            const fr = { width: el.offsetWidth };
+            const dark = cls === 'ism-dark';
+            Object.assign($b[0].style, {
+                position: 'fixed',
+                left: '50%',
+                top: getComputedStyle(el).top,
+                width: fr.width + 'px',
+                boxSizing: 'border-box',
+                borderRadius: '22px',
+                background: dark ? 'rgba(52, 52, 54, 0.92)' : 'rgba(228, 228, 230, 0.92)',
+                backdropFilter: 'saturate(180%) blur(28px)',
+                webkitBackdropFilter: 'saturate(180%) blur(28px)',
+                boxShadow: '0 8px 26px rgba(0, 0, 0, .16)',
+                pointerEvents: 'none',
+                transition: 'transform .4s cubic-bezier(.2, .95, .25, 1.05), opacity .3s ease',
+                height: h + 'px',
+                zIndex: String(30001 - n),
+                opacity: on ? '1' : '0',
+                transform: on ? `translate(-50%, ${9 * n}px) scale(${(1 - 0.05 * n).toFixed(2)})` : 'translate(-50%, -140%)',
+            });
         });
-        back.style.setProperty('z-index',String(frontZ-n),'important');
+        if (bannerStack.length > 1) setTimeout(() => {
+            dlog('notify banner backs', $bannerBacks.map($b => { const r = $b[0].getBoundingClientRect(), cs = getComputedStyle($b[0]); return { pos: cs.position, op: cs.opacity, z: cs.zIndex, y: Math.round(r.top), b: Math.round(r.bottom), h: Math.round(r.height) }; }));
+        }, 500);
     });
-    scheduleBannerTimeout();
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(dismissBannerFront, Math.max(2, +settings().bannerDuration || 5) * 1000);
 }
-/** A manual swipe removes only the front; automatic expiration clears the stack. */
+/** 맨 앞 배너만 닫고, 뒤에 쌓인 게 있으면 그게 앞으로 나옴 */
 function dismissBannerFront() {
     bannerStack.shift();
     renderBannerStack(false);
 }
 
-function showBanner(tid, msg, job=null) {
+function showBanner(tid, msg) {
     const s = settings();
     const serial = ++bannerSerial;
     dlog('notify start', { banner: !!s.bannerEnabled, sound: !!s.sound });
@@ -9999,7 +9978,7 @@ function showBanner(tid, msg, job=null) {
             applyLook();
             // 실제 아이폰처럼 같은 방 문자도 하나씩 따로 쌓임
             bannerStack.unshift({
-                tid, sender: msg.sender, job,
+                tid, sender: msg.sender,
                 text: msg.img || msg.pic ? '사진' : String(msg.text || ''),
                 count: 1,
                 mention: mentionIds(tid, msg).includes('user'),
@@ -10022,7 +10001,6 @@ function showBanner(tid, msg, job=null) {
 
 /** 배너 전부 닫기 (방 열기·채팅 바뀜 등) */
 function hideBanner() {
-    ++bannerSerial;
     bannerStack = [];
     renderBannerStack(false);
 }
@@ -10032,7 +10010,10 @@ let bannerSwipeUntil = 0;
 function bindBannerSwipe(el) {
     let st = null;
     const base = 'translate(-50%, 0)';
-    const restartTimer=scheduleBannerTimeout;
+    const restartTimer = () => {
+        clearTimeout(bannerTimer);
+        bannerTimer = setTimeout(dismissBannerFront, Math.max(2, +settings().bannerDuration || 5) * 1000);
+    };
     el.addEventListener('pointerdown', e => {
         if (!el.classList.contains('show') || (e.pointerType === 'mouse' && e.button !== 0)) return;
         st = { id: e.pointerId, y: e.clientY, t: performance.now(), dy: 0, moved: false };
@@ -10060,8 +10041,7 @@ function bindBannerSwipe(el) {
             el.style.transform = 'translate(-50%, -140%)';
             el.style.opacity = '0';
             clearTimeout(bannerTimer);
-            const serial=bannerSerial;
-            setTimeout(()=>{if(serial===bannerSerial)dismissBannerFront();},300);
+            setTimeout(dismissBannerFront, 300);
             dlog('notify banner swiped');
         } else {
             el.style.transform = base;
