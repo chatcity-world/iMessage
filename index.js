@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.188';
+const ISM_VERSION = '3.34.189';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1645,7 +1645,22 @@ function availabilityRevision(st){
     }
     return (inheritanceEnabled()?'inherited:relationship-only-v'+INHERITED_CONTEXT_SCHEMA:'independent')+':'+(st?.clockRevision||0);
 }
-function availabilitySnapshot(people,reference=storyNow().getTime(),tid=''){
+/** 상태 시계: 연동 모드는 '폰 시계' = 메인 채팅 시간과 마지막 문자 시간 중 더 늦은 것 (문자 시간을 바꾸면 그대로 반영) */
+function availabilityClock(){
+    const t=storyNow().getTime();
+    if(!mainLinkEnabled())return t;
+    const l=lastMessageTime()?.getTime();
+    return Number.isFinite(l)?Math.max(t,l):t;
+}
+/** 지금 폰을 볼 수 있는지: 상태에 적힌 폰 여부. 상태가 없으면 null (판단해서 상태를 만들어야 함) */
+const BUSY_STATE_RE=/\b(?:no phone|not checking|phone away|asleep|sleeping|in class|in lecture|lecture|training|practice|in a game|match|driving|working|at work|in a meeting|meeting|exam|showering|busy)\b/i;
+function personPhoneFree(id){
+    const st=store(),r=st?.availabilityByMode?.[relationshipStoreKey()]?.[id];
+    if(!availabilityActive(r,availabilityRevision(st),availabilityClock()))return null;
+    if(typeof r.phone==='boolean')return r.phone;
+    return !BUSY_STATE_RE.test(String(r.state||''));
+}
+function availabilitySnapshot(people,reference=availabilityClock(),tid=''){
     const st=store();
     return {st,key:relationshipStoreKey(),revision:availabilityRevision(st),epoch:mainLinkEpoch,people:people.map(({id,name})=>({id,name})),
         at:reference,wallAt:Date.now(),tid,clearEpoch:tid?threadClearEpoch(st,tid):0};
@@ -1678,9 +1693,9 @@ function availabilityActive(r,revision,reference){
 function availabilityStateRule(people,allowed=null){
     const roster=people.map((p,i)=>!allowed||allowed.has(p.id)?(i+1)+'='+p.name:'').filter(Boolean).join(', ');
     if(!roster)return '';
-    return 'After the normal output, append <states>N:short state | remaining minutes; N:short state | remaining minutes</states> using these person numbers: '+roster+'. Before deciding who texts or when, simulate a plausible current activity and phone access for EVERY listed person, even non-writers, ineligible starters and when no room is selected. Their lives progress without user contact. Prioritize established facts and upcoming shared commitments; otherwise infer a tentative ordinary routine from each person’s occupation, personality, habits and own local time (or the configured clock as a flexible default, not a location claim). Lack of recent messages or direct observation is normal: choose a plausible routine state, busy or free, rather than unknown. Do not invent specific appointments, locations, companions or major events. Reserve unknown only for genuinely irreconcilable evidence or an unusable clock; unknown alone does not imply unavailability. Use these estimates for the reply/first-text decision, but phone access does not imply willingness to text. Record physical activity/phone access NOW, max 6 words. Estimate remaining minutes until it likely changes (1–1440, ? if unclear), measured from the current clock, not the reply time. Preserve the remaining duration of an active estimate unless new evidence changes it. Once it expires, infer a fresh plausible routine or transition without treating it as a confirmed event; do not perpetuate earlier sleep or busyness by default. Reassess availability then: either reply or initiate if natural, not automatically. Combine numbers only for supported shared activity AND end time; exceptions separate. New evidence overrides any estimate. Keep metadata and estimated end out of messages/reasons; brief current activity may explain silence.';
+    return 'After the normal output, append <states>N:short state | remaining minutes | phone yes/no; N:short state | remaining minutes | phone yes/no</states> using these person numbers: '+roster+'. Before deciding who texts or when, simulate a plausible current activity and phone access for EVERY listed person, even non-writers, ineligible starters and when no room is selected. Their lives progress without user contact. Prioritize established facts and upcoming shared commitments; otherwise infer a tentative ordinary routine from each person’s occupation, personality, habits and own local time (or the configured clock as a flexible default, not a location claim). Lack of recent messages or direct observation is normal: choose a plausible routine state, busy or free, rather than unknown. Do not invent specific appointments, locations, companions or major events. Reserve unknown only for genuinely irreconcilable evidence or an unusable clock; unknown alone does not imply unavailability. Use these estimates for the reply/first-text decision, but phone access does not imply willingness to text. Record physical activity/phone access NOW, max 6 words; phone yes if they could glance at messages now, no if not. Estimate remaining minutes until it likely changes (1–1440, ? if unclear), measured from the current clock, not the reply time. Preserve the remaining duration of an active estimate unless new evidence changes it. Once it expires, infer a fresh plausible routine or transition without treating it as a confirmed event; do not perpetuate earlier sleep or busyness by default. Reassess availability then: either reply or initiate if natural, not automatically. Combine numbers only for supported shared activity AND end time; exceptions separate. New evidence overrides any estimate. Keep metadata and estimated end out of messages/reasons; brief current activity may explain silence.';
 }
-function availabilityHints(people,reference=storyNow().getTime()){
+function availabilityHints(people,reference=availabilityClock()){
     const st=store(),key=relationshipStoreKey(),revision=availabilityRevision(st),records=st?.availabilityByMode?.[key];
     if(!records)return '';
     const groups=new Map();
@@ -1715,7 +1730,7 @@ function rememberAvailability(snapshot,states,writers=[]){
         const r=records[p.id];
         // 이번 답장에서 AI가 이미 정해 둔 상태면 메시지 전달 때 덮어쓰지 않음
         if(!states&&r?.writer&&Date.now()-(r.wallAt||0)<10*60000&&availabilityActive(r,revision,at))return;
-        updated.set(i+1,'phone used | '+AVAILABILITY_PHONE_USE_MIN);
+        updated.set(i+1,'phone used | '+AVAILABILITY_PHONE_USE_MIN+' | phone yes');
     });
     if(!updated.size)return false;
     let changed=false;
@@ -1732,7 +1747,9 @@ function rememberAvailability(snapshot,states,writers=[]){
                 records[id]={assessment:'unknown',at,wallAt,revision,tid};changed=true;
             }else if(records[id]){delete records[id];changed=true;}
         }else{
-            records[id]={state:estimate.state,at,until:at+estimate.minutes*60000,wallAt,revision,tid,name:contactById(id)?.name||'',mainLen:mainLinkEnabled()?linkedMainChat().length:undefined,writer:writersSet.has(id)||undefined};changed=true;
+            const phoneRaw=String(value||'').split('|')[2]||'';
+            const phone=/\byes\b/i.test(phoneRaw)?true:/\bno\b/i.test(phoneRaw)?false:undefined;
+            records[id]={state:estimate.state,phone,at,until:at+estimate.minutes*60000,wallAt,revision,tid,name:contactById(id)?.name||'',mainLen:mainLinkEnabled()?linkedMainChat().length:undefined,writer:writersSet.has(id)||undefined};changed=true;
         }
     }
     // Bounded per mailbox, no accumulated state history. Do not delete a record
@@ -4059,7 +4076,7 @@ async function runPhoneJob(job) {
                 if(groupJob&&replyMessageId&&!job.pfpSenders)groupResult={roster:replyRoster(job.tid),responders:new Set()};
                 const promptSections=[];
                 let prompt = buildQuietPrompt(job.tid, job.task,promptSections,job);
-                let stateSnapshot=!job.offline&&!job.fixedLines&&job_allowsNoReply(job)?availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid):null;
+                let stateSnapshot=!job.offline&&!job.fixedLines&&job_allowsNoReply(job)?availabilitySnapshot(availabilityRoster(job.tid),availabilityClock(),job.tid):null;
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw;
                 try {
@@ -4086,7 +4103,7 @@ async function runPhoneJob(job) {
                     if(groupResult)groupResult.roster=replyRoster(job.tid);
                     const retrySections=[];
                     let p2 = buildQuietPrompt(job.tid, job.task,retrySections,job);
-                    if(stateSnapshot)stateSnapshot=availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid);
+                    if(stateSnapshot)stateSnapshot=availabilitySnapshot(availabilityRoster(job.tid),availabilityClock(),job.tid);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
                     raw = String(await callTexts(job.tid, p2, null,retrySections,job.fixedLines,job.task,job) || '');
                 }
@@ -4284,7 +4301,7 @@ async function runPhoneJob(job) {
                     attachReply(job.tid,pmsg,items[i].replyTo);
                     pushPhoneMessage(th,pmsg,job.tid,job.idleBatch?job.idleActivity:null);idleOpened=true;
                     groupResult?.responders.add(pmsg.sender);
-                    if(!job.fixedLines)rememberAvailability(availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid),null,[pmsg.sender]);
+                    if(!job.fixedLines)rememberAvailability(availabilitySnapshot(availabilityRoster(job.tid),availabilityClock(),job.tid),null,[pmsg.sender]);
                     setTyping(job.tid, false);
                     rerender();
                     notifyIncoming(job, pmsg);
@@ -4309,7 +4326,7 @@ async function runPhoneJob(job) {
                 pushPhoneMessage(th,msg,job.tid,job.idleBatch?job.idleActivity:null);idleOpened=true;
                 if(!isUser){
                     groupResult?.responders.add(msg.sender);
-                    if(!job.offline&&!job.fixedLines)rememberAvailability(availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid),null,[msg.sender]);
+                    if(!job.offline&&!job.fixedLines)rememberAvailability(availabilitySnapshot(availabilityRoster(job.tid),availabilityClock(),job.tid),null,[msg.sender]);
                 }
                 if (isUser) th.messages.forEach(m => { if (m.sender !== 'user') m.read = true; });
                 if(!job.offline){setTyping(job.tid, false);rerender();if (!isUser) notifyIncoming(job, msg);}
@@ -4746,7 +4763,7 @@ async function checkPendingReply(job) {
     if(!pendingRetryValid(job)||apiPaused())return false;
     const roster=replyRoster(job.tid);
     let outcome='READY',reason='',reasons,states,validDecision=false;
-    const stateSnapshot=availabilitySnapshot(availabilityRoster(job.tid),storyNow().getTime(),job.tid);
+    const stateSnapshot=availabilitySnapshot(availabilityRoster(job.tid),availabilityClock(),job.tid);
     try {
         const prompt=pendingRetryPrompt(job.tid);
         const decision=splitDecisionReason(await callRaw(prompt,{type:'미응답 재시도 판단',tid:job.tid}));
@@ -5191,7 +5208,7 @@ const STATE_RETRY_NO_STATE=30*60*1000;  // 판단했는데도 상태가 안 나�
 // 그 사람 상태가 끝나는 실제 시각. 진행 중인 상태가 없으면 null (= 지금 판단해서 상태 만들기)
 function personStateEndAt(id,at=Date.now()){
     const st=store(),records=st?.availabilityByMode?.[relationshipStoreKey()];
-    const ref=storyNow().getTime(),r=records?.[id];
+    const ref=availabilityClock(),r=records?.[id];
     if(!availabilityActive(r,availabilityRevision(st),ref))return null;
     // 상태 시계 기준 (연동 모드는 메인 채팅 시간 — 메인이 진행돼야 끝남)
     return at+(r.until-ref);
@@ -5212,7 +5229,8 @@ function idleStateDueAt(st,id,at=Date.now()){
 }
 function idleDuePeople(st,rooms=idleCandidateRooms(st),at=Date.now()){
     // 연동 모드: 예전처럼 2→5→10→15→30분 간격
-    if(mainLinkEnabled())return availabilityPeople(rooms).filter(p=>idlePersonDueAt(st?.idlePeople?.[p.id])<=at);
+    // 연동 모드: 폰 볼 수 있는 사람(또는 상태 아직 없는 사람)만, 2→5→10→15→30분 간격(조용할수록 길게)
+    if(mainLinkEnabled())return availabilityPeople(rooms).filter(p=>personPhoneFree(p.id)!==false&&idlePersonDueAt(st?.idlePeople?.[p.id])<=at);
     return availabilityPeople(rooms).filter(p=>idleStateDueAt(st,p.id,at)<=at);
 }
 function idleAutoDueAt(st){
@@ -5220,7 +5238,7 @@ function idleAutoDueAt(st){
     const people=availabilityPeople(idleCandidateRooms(st));
     // At most one regular selection per two minutes across ALL contacts. Staggered
     // deadlines are coalesced; there is no API call or timer per person.
-    if(mainLinkEnabled())return Math.max((st.autoAt||0)+IDLE_AUTO_INTERVALS[0],Math.min(Infinity,...people.map(p=>idlePersonDueAt(st.idlePeople?.[p.id]))));
+    if(mainLinkEnabled())return Math.max((st.autoAt||0)+IDLE_AUTO_INTERVALS[0],Math.min(Infinity,...people.filter(p=>personPhoneFree(p.id)!==false).map(p=>idlePersonDueAt(st.idlePeople?.[p.id]))));
     const now=Date.now();
     return Math.min(Infinity,...people.map(p=>idleStateDueAt(st,p.id,now)));
 }
@@ -5393,93 +5411,75 @@ function initIdleClock() {
 }
 /* ---------- 단톡 수다: 갠톡 선톡과 따로, 단톡별로 '지금 떠들 만한가' 가볍게 판단 → 그럴 때만 실제 대화 생성 ---------- */
 let groupChatBusy = false;
-/* 메인채팅 연동 모드: 예전처럼 시간 간격 (2~8분 / 떠든 뒤 3~10분 / 조용하면 17분 뒤 한 번 더, 그래도 조용하면 멈춤) */
-const GROUP_FIRST = [2, 8];            // 처음 차례: 2~8분 뒤
-const GROUP_AFTER_CHAT = [3, 10];      // 떠든 뒤: 3~10분 뒤 다시
-const GROUP_QUIET_RETRY = 17;          // 조용하면 17분 뒤 딱 한 번 더, 그래도 조용하면 멈춤 (새 활동이 있으면 처음부터)
+/* 메인채팅 연동 모드: 폰 볼 수 있는 멤버가 있을 때만, 2~8분마다. 조용하면 15분 → 30분으로 점점 드물게, 떠들면 다시 2~8분 */
+const GROUP_LIVE = [2, 8];
+const GROUP_QUIET_STEPS = [15, 30];
 const randMin = ([a, b]) => (a + Math.random() * (b - a)) * 60 * 1000;
-function groupChatRecordTimed(st, gid, at = Date.now()) {
-    const all = st.groupChat ||= {};
-    return all[gid] ||= { nextAt: at + randMin(GROUP_FIRST), quiet: 0 };
-}
 async function groupChatTickTimed() {
     const st = available() ? store() : null;
     if (!st || groupChatBusy || autoBusy || !phoneWorkAvailable()) return;
     const s = settings();
     if (!s.enabled || !s.autoFirst || apiPaused() || mainBusy() || document.visibilityState !== 'visible') return;
-    // 메인 반영 모드: 메인 롤플 중(최근 10분 안에 메인 진행)엔 쉼
-    if (mainLinkEnabled() && Date.now() - (st.lastMainAt || 0) < 10 * 60 * 1000) return;
+    // 메인 롤플 중(최근 10분 안에 메인 진행)엔 쉼
+    if (Date.now() - (st.lastMainAt || 0) < 10 * 60 * 1000) return;
     const now = Date.now();
-    const groups = groupThreads().filter(g => groupMembers(g).length >= 2 && (mainLinkEnabled() || !st.threads?.[g.id]?.pending));
+    const groups = groupThreads().filter(g => groupMembers(g).length >= 2);
+    const all = st.groupChat ||= {};
     let changed = false;
-    for (const g of groups) { if (!st.groupChat?.[g.id]) { groupChatRecordTimed(st, g.id, now); changed = true; } }
-    for (const id of Object.keys(st.groupChat || {})) if (!groups.some(g => g.id === id)) { delete st.groupChat[id]; changed = true; }
-    // 멈춘 단톡: 그 단톡에 새 문자가 오갔거나(내가 쓴 것 포함), 메인 반영 모드에서 메인이 진행됐으면 처음 차례부터 다시
     for (const g of groups) {
-        const r = st.groupChat[g.id];
-        if (!r?.stopped) continue;
         const lastId = threadMessages(g.id).at(-1)?.id || null;
-        if (lastId !== r.lastId || (mainLinkEnabled() && (st.lastMainAt || 0) > (r.stoppedAt || 0))) {
-            st.groupChat[g.id] = { nextAt: now + randMin(GROUP_FIRST), quiet: 0 };
-            changed = true;
-        }
+        let r = all[g.id];
+        if (!r || r.stopped || r.nextAt === undefined) { r = all[g.id] = { nextAt: now + randMin(GROUP_LIVE), quiet: 0, lastId }; changed = true; }
+        // 단톡에 새 문자가 오갔으면(나 포함) 다시 짧게
+        if (r.lastId !== lastId) { r.lastId = lastId; r.quiet = 0; r.nextAt = Math.min(Number.isFinite(r.nextAt) ? r.nextAt : Infinity, now + randMin(GROUP_LIVE)); changed = true; }
     }
+    for (const id of Object.keys(all)) if (!groups.some(g => g.id === id)) { delete all[id]; changed = true; }
     if (changed) void persist();
-    // 차례가 된 단톡 중 가장 오래 기다린 것 하나만
-    const due = groups.filter(g => !st.groupChat[g.id].stopped && st.groupChat[g.id].nextAt <= now && !roomHasWork(g.id))
-        .sort((a, b) => st.groupChat[a.id].nextAt - st.groupChat[b.id].nextAt)[0];
+    // 차례가 됐고, 폰 볼 수 있는 멤버(또는 상태 없는 멤버)가 있는 단톡 하나
+    const free = g => availabilityPeople([g]).some(p => personPhoneFree(p.id) !== false);
+    const due = groups.filter(g => all[g.id].nextAt <= now && !roomHasWork(g.id) && free(g))
+        .sort((a, b) => all[a.id].nextAt - all[b.id].nextAt)[0];
     if (!due) return;
-    const rec = st.groupChat[due.id];
-    // 방금(3분 안) 대화가 오간 방은 이미 살아 있음 → 조금 뒤로
+    const rec = all[due.id];
     const last = threadMessages(due.id).at(-1);
     const lastAt = phoneMessageCreated(last) || 0;
-    if (lastAt && now - lastAt < 3 * 60 * 1000) { rec.nextAt = lastAt + randMin(GROUP_AFTER_CHAT); void persist(); return; }
     groupChatBusy = true; autoBusy = true;
     const epoch = mainLinkEpoch;
     const valid = () => store() === st && epoch === mainLinkEpoch && settings().enabled && settings().autoFirst && document.visibilityState === 'visible' && !mainBusy();
-    let chat = false;
     try {
-        const nowD = mainLinkEnabled() ? storyNow() : displayNow();
+        const nowD = new Date(availabilityClock());
         const members = availabilityPeople([due]);
         const recent = threadMessages(due.id).slice(-8).map(m => lineForPrompt(m, due.id).slice(0, 200)).join('\n');
         const quietFor = lastAt ? Math.round((now - lastAt) / 60000) : null;
+        const story = linkedMainChat().filter(m => !m.is_system && m.mes).slice(-2)
+            .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(-800)}`).join('\n\n');
         const prompt = [
             `A group chat on ${userName()}'s phone: "${due.name}". Members: ${members.map(p => p.name).join(', ')}.`,
-            // 메인 반영 모드: 최근 장면(끝부분만)으로 누가 같이 있는지 판단 — 같이 있으면 단톡 대신 직접 얘기함
-            mainLinkEnabled() ? (() => {
-                const story = linkedMainChat().filter(m => !m.is_system && m.mes).slice(-2)
-                    .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(-800)}`).join('\n\n');
-                return story ? `Latest story:\n${story}\nMembers who are physically together (with each other or with ${userName()}) talk in person, not in this group chat.` : '';
-            })() : '',
-            mainLinkEnabled() ? timeContext('', nowD) : idleStoryContext(),
+            story ? `Latest story:\n${story}\nMembers who are physically together (with each other or with ${userName()}) talk in person, not in this group chat.` : '',
+            timeContext('', nowD),
             availabilityHints(members, nowD.getTime()),
             routineHintsForCandidates([due]),
             quietFor !== null ? `Last message in this group: about ${quietFor} min ago (real time).` : 'No messages in this group yet.',
             recent ? `Recent messages:\n${recent}` : '',
-            'Would the members of THIS group naturally start chatting among themselves right now? Judge from what kind of group it is (friends, family, work, class/project, team — infer from its name and history), the day of week and time (e.g. a work group stays quiet on weekends and late at night; friends may chat in the evening), what the members are doing now, and how lively this group usually is. Quiet is normal and often right.',
-            'Answer ONLY <chat>YES</chat> or <chat>NO</chat>.',
+            'Would the members of THIS group naturally start chatting among themselves right now? Only members who can check their phone now would text. Judge from what kind of group it is (friends, family, work, class/project, team — infer from its name and history), the day of week and time, what the members are doing now, and how lively this group usually is. Quiet is normal and often right.',
+            'Answer <chat>YES</chat> or <chat>NO</chat>.',
+            availabilityStateRule(members),
         ].filter(Boolean).join('\n');
+        const stateSnapshot = availabilitySnapshot(members, nowD.getTime());
         const raw = String(await callRaw(prompt, { type: '단톡 수다 판단', tid: due.id }) || '');
         if (!valid()) return;
-        chat = /<chat>\s*YES\s*<\/chat>/i.test(raw) || (!/<chat>/i.test(raw) && /^\s*YES\b/i.test(raw));
+        rememberAvailability(stateSnapshot, splitDecisionReason(raw).states);
+        const chat = /<chat>\s*YES\s*<\/chat>/i.test(raw) || (!/<chat>/i.test(raw) && /^\s*YES\b/i.test(raw));
+        if (chat) { rec.quiet = 0; rec.nextAt = Date.now() + randMin(GROUP_LIVE); }
+        else { rec.nextAt = Date.now() + GROUP_QUIET_STEPS[Math.min(rec.quiet || 0, GROUP_QUIET_STEPS.length - 1)] * 60 * 1000; rec.quiet = (rec.quiet || 0) + 1; }
         logDecision?.(chat ? '단톡 수다' : '단톡 조용', due.name, '');
-        dlog('group chatter', due.name, chat ? 'YES' : 'NO', `(조용 ${rec.quiet || 0}회)`);
+        dlog('group chatter', due.name, chat ? 'YES' : 'NO', `(조용 ${rec.quiet}회, 다음 ${Math.round((rec.nextAt - Date.now()) / 60000)}분 뒤 — 폰 볼 수 있는 멤버 있을 때만)`);
         if (chat) {
-            rec.quiet = 0;
-            rec.nextAt = Date.now() + randMin(GROUP_AFTER_CHAT);
             generateTexts(due.id,
                 initiateTask(due.id) + ' This is spontaneous chatter among the members; the user need not be involved. Only members who are actually free would text; busy members stay quiet. If, after all, nobody would text now, output [NO_REPLY].',
                 { notify: true, allowNoReply: true });
-        } else if (!rec.quiet) {
-            rec.quiet = 1;
-            rec.nextAt = Date.now() + GROUP_QUIET_RETRY * 60 * 1000;
-        } else {
-            // 두 번 연속 조용 → 멈춤. 새 활동이 생기면 위에서 다시 시작
-            rec.stopped = true;
-            rec.stoppedAt = Date.now();
-            rec.lastId = threadMessages(due.id).at(-1)?.id || null;
-            dlog('group chatter', due.name, '멈춤 (새 활동 생기면 다시)');
         }
+        rec.lastId = threadMessages(due.id).at(-1)?.id || null;
         await persist();
     } catch (e) {
         dlog('group chatter error', String(e?.message || e).slice(0, 120));
@@ -5487,7 +5487,7 @@ async function groupChatTickTimed() {
         rec.nextAt = Date.now() + 20 * 60 * 1000;
     } finally {
         groupChatBusy = false; autoBusy = false;
-        pumpPhoneQueue(); // 판단 중 막혀 있던 생성 작업 시작
+        pumpPhoneQueue();
     }
 }
 
@@ -9059,7 +9059,7 @@ let debugTab='log', debugTokenId=null;
 // Do not generate state, send requests, or expose estimated end times in chats.
 function debugAvailabilityText(){
     const st=store();
-    const now=storyNow().getTime(),revision=availabilityRevision(st);
+    const now=availabilityClock(),revision=availabilityRevision(st);
     const records=st?.availabilityByMode?.[relationshipStoreKey()]||{};
     const clock=mainLinkEnabled()?'서사 시각':'기기 시각';
     const fmt=at=>{
