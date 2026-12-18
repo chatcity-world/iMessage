@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.171';
+const ISM_VERSION = '3.34.172';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9920,14 +9920,31 @@ function renderBannerStack(animate) {
         $bannerBacks.forEach(($b, i) => {
             const n = i + 1, on = i < bannerStack.length - 1;
             $b.removeClass('ism-dark ism-light').addClass(cls).toggleClass('show', on);
-            // 사파리는 z-index·scale 안의 calc(변수)를 못 읽는 경우가 있어 숫자로 직접 넣음
+            // 스타일 파일이 캐시돼 있어도 보이게 위치·모양·색을 전부 코드에서 직접 넣음
+            const fr = { width: el.offsetWidth };
+            const dark = cls === 'ism-dark';
             Object.assign($b[0].style, {
+                position: 'fixed',
+                left: '50%',
+                top: getComputedStyle(el).top,
+                width: fr.width + 'px',
+                boxSizing: 'border-box',
+                borderRadius: '22px',
+                background: dark ? 'rgba(52, 52, 54, 0.92)' : 'rgba(228, 228, 230, 0.92)',
+                backdropFilter: 'saturate(180%) blur(28px)',
+                webkitBackdropFilter: 'saturate(180%) blur(28px)',
+                boxShadow: '0 8px 26px rgba(0, 0, 0, .16)',
+                pointerEvents: 'none',
+                transition: 'transform .4s cubic-bezier(.2, .95, .25, 1.05), opacity .3s ease',
                 height: h + 'px',
                 zIndex: String(30001 - n),
                 opacity: on ? '1' : '0',
                 transform: on ? `translate(-50%, ${9 * n}px) scale(${(1 - 0.05 * n).toFixed(2)})` : 'translate(-50%, -140%)',
             });
         });
+        if (bannerStack.length > 1) setTimeout(() => {
+            dlog('notify banner backs', $bannerBacks.map($b => { const r = $b[0].getBoundingClientRect(), cs = getComputedStyle($b[0]); return { pos: cs.position, op: cs.opacity, z: cs.zIndex, y: Math.round(r.top), b: Math.round(r.bottom), h: Math.round(r.height) }; }));
+        }, 500);
     });
     clearTimeout(bannerTimer);
     bannerTimer = setTimeout(dismissBannerFront, Math.max(2, +settings().bannerDuration || 5) * 1000);
