@@ -556,6 +556,9 @@ body.ism-lock { overflow: hidden; }
     opacity: 0;
     transition: transform .45s cubic-bezier(.2, .95, .25, 1.08), opacity .3s ease;
     pointer-events: none;
+    touch-action: none; /* 위로 밀어서 닫기 */
+    user-select: none;
+    -webkit-user-select: none;
 }
 
 #ism-banner.show {
