@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.197';
+const ISM_VERSION = '3.34.198';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4369,6 +4369,17 @@ async function runPhoneJob(job) {
                 const active = [...new Set(items.filter(x => x.sender !== 'user' && !x.leave && !x.groupAction && !x.wallpaperAction && threadPeople(job.tid).includes(x.sender)).map(x => x.sender))];
                 for (const who of active) nudgeUnansweredDm(who, job.tid);
             }
+            // 답장 쓰는 동안 내가 더 보낸 문자(AI가 못 본 것) → 전달이 끝난 뒤 이어서 답장
+            // (연동 모드는 내 문자마다 답장 작업이 따로 줄 서서 이미 처리됨 → 독립 모드만)
+            if(!mainLinkEnabled()&&!job.offline&&mainLinkJobValid(job)&&replyTarget?.sender==='user'&&items.some(x=>x.sender!=='user')){
+                const msgs=threadMessages(job.tid),ti=msgs.findIndex(m=>m.id===replyTarget.id);
+                const late=ti>=0?msgs.slice(ti+1).filter(m=>m.sender==='user'):[];
+                if(late.length&&msgs.at(-1)?.sender!=='user'){
+                    const quoted=late.map(m=>'"'+String(m.text||'[photo]').replace(/\s+/g,' ').slice(0,200)+'"').join(', ');
+                    dlog('follow-up reply',threadName(job.tid),late.length+'개 (답장 중에 보낸 문자)');
+                    generateTexts(job.tid,`While those replies were being written, ${userName()} also sent: ${quoted} (shown above, before the latest replies). They have not been answered yet. Reply to them now, continuing naturally from what was just said; do not repeat what was already said. Only if nobody would reply, output [NO_REPLY].`,{allowNoReply:true});
+                }
+            }
     } while(false);
 }
 let queueDrainWaiters=[];
@@ -5286,8 +5297,9 @@ function nudgeDirectChats(ids,fromTid){
         const c=contactById(id);
         if(!c||c.type==='group'||id===fromTid)continue;
         const th=st.threads?.[id],last=th?.messages?.at(-1),r=th?.detachedReply;
-        if(th?.pending&&last?.sender==='user'&&r&&!mainLinkEnabled()){
-            if(r.state==='waiting'&&r.dueAt>now){r.dueAt=now;changed=true;dlog('dm nudge',c.name,'단톡에서 폰 봄 → 갠톡 답장 지금');}
+        if(last?.sender==='user'){
+            // 밀린 내 문자: 독립 모드는 답장 예약을 지금으로, 연동 모드는 기존 갠톡 답장 재촉(nudgeUnansweredDm)이 처리
+            if(th?.pending&&r&&!mainLinkEnabled()&&r.state==='waiting'&&r.dueAt>now){r.dueAt=now;changed=true;dlog('dm nudge',c.name,'단톡에서 폰 봄 → 갠톡 답장 지금');}
             continue;
         }
         const p=st.idlePeople?.[id];
