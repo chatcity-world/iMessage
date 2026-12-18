@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.189';
+const ISM_VERSION = '3.34.190';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1791,6 +1791,19 @@ function logDecision(label,target,reason) {
 }
 // Display existing reply decisions only. This metadata is never used to
 // determine availability, schedule a reply or build any model prompt.
+/** 미응답 기록에 남길 그 순간의 상태 (상태 · 폰 여부 · 끝나는 시각) */
+function stateForReason(id){
+    const st=store(),r=st?.availabilityByMode?.[relationshipStoreKey()]?.[id];
+    if(!availabilityActive(r,availabilityRevision(st),availabilityClock()))return undefined;
+    return {state:r.state,phone:typeof r.phone==='boolean'?r.phone:undefined,until:r.until};
+}
+function stateReasonHTML(x){
+    if(!x?.state)return '';
+    const d=new Date(x.until);
+    const end=Number.isFinite(d.getTime())?fmtClock(d)+'까지':'';
+    const phone=x.phone===true?'폰 봄':x.phone===false?'폰 못 봄':'';
+    return '<div class="ism-reasons-due">'+esc([x.state,phone,end].filter(Boolean).join(' · '))+'</div>';
+}
 function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined,group=null){
     if(!isNonReplyReason(status))return false;
     const th=store()?.threads?.[tid];
@@ -1807,7 +1820,7 @@ function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined,group=n
     if(related&&group?.roster?.length){
         const target=th.messages.find(m=>m.id===related&&m.sender==='user');
         if(!target)return false;
-        entry.members=groupNonWriters(tid,target,group.roster,group.reasons,group.responders);
+        entry.members=groupNonWriters(tid,target,group.roster,group.reasons,group.responders).map(m=>({...m,avail:stateForReason(m.id)}));
         // Keep a single result per user turn, replacing any earlier wait decision.
         const prior=history.filter(e=>e.messageId!==related);
         th.replyReasonHistory=entry.members.length?[...prior.slice(-39),entry]:prior;
@@ -1815,6 +1828,8 @@ function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined,group=n
         return true;
     }
     if(Number.isFinite(dueAt)&&dueAt>0)entry.dueAt=dueAt;
+    const who=contactById(tid);
+    if(who&&who.type!=='group')entry.avail=stateForReason(who.id);
     th.replyReasonHistory=[...history.slice(-39),entry];
     refreshReplyReasons(tid);
     return true;
@@ -9255,7 +9270,7 @@ function replyReasonsHTML(history){
                 const status=isNonReplyReason(m.status)?m.status:'unknown';
                 const label=REPLY_REASON_STATUSES[status];
                 return '<div class="ism-reasons-person"><div class="ism-reasons-rowhead"><strong>'+esc(m.name)+'</strong><span class="ism-reasons-status" data-status="'+status+'">'+esc(label)+'</span></div>'
-                    +(m.reason?'<p class="ism-reasons-text">'+esc(m.reason)+'</p>':'')+'</div>';
+                    +(m.reason?'<p class="ism-reasons-text">'+esc(m.reason)+'</p>':'')+stateReasonHTML(m.avail)+'</div>';
             }).join('');
             const note=e.reason&&!e.members.some(m=>m.reason)?'<p class="ism-reasons-text">'+esc(e.reason)+'</p>':'';
             html+='<article class="ism-reasons-row ism-reasons-group"><div class="ism-reasons-rowhead"><span>미응답 '+e.members.length+'명</span><time>'+esc(fmtClock(new Date(e.at)))+'</time></div>'+note+members+'</article>';
@@ -9264,6 +9279,7 @@ function replyReasonsHTML(history){
         const due=Number.isFinite(e.dueAt)&&e.dueAt>0?new Date(e.dueAt):null;
         html+='<article class="ism-reasons-row"><div class="ism-reasons-rowhead"><span class="ism-reasons-status" data-status="'+esc(e.status)+'">'+esc(REPLY_REASON_STATUSES[e.status])+'</span><time>'+esc(fmtClock(new Date(e.at)))+'</time></div>'
             +'<p class="ism-reasons-text'+(!e.reason?' is-empty':'')+'">'+esc(e.reason||'사유가 제공되지 않았어요.')+'</p>'
+            +stateReasonHTML(e.avail)
             +(due&&Number.isFinite(due.getTime())?'<div class="ism-reasons-due">답장 예정 · '+esc(replyReasonDate(e.dueAt)+' '+fmtClock(due))+'</div>':'')+'</article>';
     }
     return html;
