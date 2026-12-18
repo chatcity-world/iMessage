@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.169';
+const ISM_VERSION = '3.34.170';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -5095,8 +5095,9 @@ function storyTick() {
 
 // Per-person real-wall-clock activity and backoff, with a single batched first-text check.
 const IDLE_AUTO_INTERVALS = [2, 5, 10, 15, 30].map(m => m * 60 * 1000);
-function idleCandidateRooms(st){
-    return [...visibleContacts(),...groupThreads().filter(g=>groupMembers(g).length)]
+function idleCandidateRooms(st,{groups=false}={}){
+    // 실시간 선톡 판단은 갠톡만. 단톡은 groupChatTick(단톡 수다)이 따로 맡음. 부재 중 몰아보기만 단톡 포함.
+    return [...visibleContacts(),...(groups?groupThreads().filter(g=>groupMembers(g).length):[])]
         .filter(c=>mainLinkEnabled()||!st?.threads?.[c.id]?.pending);
 }
 function idleMessagePeople(tid,m){
@@ -5264,9 +5265,9 @@ async function maybeOfflineCatchup(st){
     const valid=()=>store()===st&&epoch===mainLinkEpoch&&!mainLinkEnabled()&&settings().enabled&&document.visibilityState==='visible'&&st.offlineGap===gap;
     if(!valid())return;
     ensureIdleClock(st);
-    const people=idleDuePeople(st,idleCandidateRooms(st),gap.to);
+    const people=idleDuePeople(st,idleCandidateRooms(st,{groups:true}),gap.to);
     const ids=new Set(people.map(p=>p.id));
-    const rooms=idleCandidateRooms(st).filter(c=>!roomHasWork(c.id)).map(c=>{
+    const rooms=idleCandidateRooms(st,{groups:true}).filter(c=>!roomHasWork(c.id)).map(c=>{
         const last=threadMessages(c.id).at(-1);
         const lastAt=phoneMessageCreated(last)||fromStamp(last?.time)?.getTime()||0;
         const starters=threadPeople(c.id).filter(id=>ids.has(id)&&st.idlePeople?.[id]?.activityAt<=gap.to);
@@ -5328,6 +5329,90 @@ function initIdleClock() {
     if(!mainLinkEnabled()&&st?.offlineGap){void maybeOfflineCatchup(st);return;}
     if (idleAutoReady(st)) maybeInitiate('return');
 }
+/* ---------- 단톡 수다: 갠톡 선톡과 따로, 단톡별로 '지금 떠들 만한가' 가볍게 판단 → 그럴 때만 실제 대화 생성 ---------- */
+const GROUP_FIRST = [10, 20];          // 처음 차례: 10~20분 뒤
+const GROUP_AFTER_CHAT = [3, 10];      // 떠든 뒤: 3~10분 뒤 다시
+const GROUP_QUIET = [20, 40, 60];      // 조용함이 이어지면 점점 덜 물어봄 (분)
+let groupChatBusy = false;
+const randMin = ([a, b]) => (a + Math.random() * (b - a)) * 60 * 1000;
+function groupChatRecord(st, gid, at = Date.now()) {
+    const all = st.groupChat ||= {};
+    return all[gid] ||= { nextAt: at + randMin(GROUP_FIRST), quiet: 0 };
+}
+async function groupChatTick() {
+    const st = available() ? store() : null;
+    if (!st || groupChatBusy || autoBusy || !phoneWorkAvailable()) return;
+    const s = settings();
+    if (!s.enabled || !s.autoFirst || apiPaused() || mainBusy() || document.visibilityState !== 'visible') return;
+    // 메인 반영 모드: 메인 롤플 중(최근 10분 안에 메인 진행)엔 쉼
+    if (mainLinkEnabled() && Date.now() - (st.lastMainAt || 0) < 10 * 60 * 1000) return;
+    const now = Date.now();
+    const groups = groupThreads().filter(g => groupMembers(g).length >= 2 && (mainLinkEnabled() || !st.threads?.[g.id]?.pending));
+    let changed = false;
+    for (const g of groups) { if (!st.groupChat?.[g.id]) { groupChatRecord(st, g.id, now); changed = true; } }
+    for (const id of Object.keys(st.groupChat || {})) if (!groups.some(g => g.id === id)) { delete st.groupChat[id]; changed = true; }
+    if (changed) void persist();
+    // 차례가 된 단톡 중 가장 오래 기다린 것 하나만
+    const due = groups.filter(g => st.groupChat[g.id].nextAt <= now && !roomHasWork(g.id))
+        .sort((a, b) => st.groupChat[a.id].nextAt - st.groupChat[b.id].nextAt)[0];
+    if (!due) return;
+    const rec = st.groupChat[due.id];
+    // 방금(3분 안) 대화가 오간 방은 이미 살아 있음 → 조금 뒤로
+    const last = threadMessages(due.id).at(-1);
+    const lastAt = phoneMessageCreated(last) || 0;
+    if (lastAt && now - lastAt < 3 * 60 * 1000) { rec.nextAt = lastAt + randMin(GROUP_AFTER_CHAT); void persist(); return; }
+    groupChatBusy = true; autoBusy = true;
+    const epoch = mainLinkEpoch;
+    const valid = () => store() === st && epoch === mainLinkEpoch && settings().enabled && settings().autoFirst && document.visibilityState === 'visible' && !mainBusy();
+    let chat = false;
+    try {
+        const nowD = mainLinkEnabled() ? storyNow() : displayNow();
+        const members = availabilityPeople([due]);
+        const recent = threadMessages(due.id).slice(-8).map(m => lineForPrompt(m, due.id).slice(0, 200)).join('\n');
+        const quietFor = lastAt ? Math.round((now - lastAt) / 60000) : null;
+        const prompt = [
+            `A group chat on ${userName()}'s phone: "${due.name}". Members: ${members.map(p => p.name).join(', ')}.`,
+            // 메인 반영 모드: 최근 장면(끝부분만)으로 누가 같이 있는지 판단 — 같이 있으면 단톡 대신 직접 얘기함
+            mainLinkEnabled() ? (() => {
+                const story = linkedMainChat().filter(m => !m.is_system && m.mes).slice(-2)
+                    .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(-800)}`).join('\n\n');
+                return story ? `Latest story:\n${story}\nMembers who are physically together (with each other or with ${userName()}) talk in person, not in this group chat.` : '';
+            })() : '',
+            mainLinkEnabled() ? timeContext('', nowD) : idleStoryContext(),
+            availabilityHints(members, nowD.getTime()),
+            routineHintsForCandidates([due]),
+            quietFor !== null ? `Last message in this group: about ${quietFor} min ago (real time).` : 'No messages in this group yet.',
+            recent ? `Recent messages:\n${recent}` : '',
+            'Would the members of THIS group naturally start chatting among themselves right now? Judge from what kind of group it is (friends, family, work, class/project, team — infer from its name and history), the day of week and time (e.g. a work group stays quiet on weekends and late at night; friends may chat in the evening), what the members are doing now, and how lively this group usually is. Quiet is normal and often right.',
+            'Answer ONLY <chat>YES</chat> or <chat>NO</chat>.',
+        ].filter(Boolean).join('\n');
+        const raw = String(await callRaw(prompt, { type: '단톡 수다 판단', tid: due.id }) || '');
+        if (!valid()) return;
+        chat = /<chat>\s*YES\s*<\/chat>/i.test(raw) || (!/<chat>/i.test(raw) && /^\s*YES\b/i.test(raw));
+        logDecision?.(chat ? '단톡 수다' : '단톡 조용', due.name, '');
+        dlog('group chatter', due.name, chat ? 'YES' : 'NO', `(조용 ${rec.quiet}회)`);
+        if (chat) {
+            rec.quiet = 0;
+            rec.nextAt = Date.now() + randMin(GROUP_AFTER_CHAT);
+            generateTexts(due.id,
+                initiateTask(due.id) + ' This is spontaneous chatter among the members; the user need not be involved. Only members who are actually free would text; busy members stay quiet. If, after all, nobody would text now, output [NO_REPLY].',
+                { notify: true, allowNoReply: true });
+        } else {
+            const i = Math.min(rec.quiet, GROUP_QUIET.length - 1);
+            rec.quiet++;
+            rec.nextAt = Date.now() + GROUP_QUIET[i] * 60 * 1000;
+        }
+        await persist();
+    } catch (e) {
+        dlog('group chatter error', String(e?.message || e).slice(0, 120));
+        noteApiError(e);
+        rec.nextAt = Date.now() + 20 * 60 * 1000;
+    } finally {
+        groupChatBusy = false; autoBusy = false;
+        pumpPhoneQueue(); // 판단 중 막혀 있던 생성 작업 시작
+    }
+}
+
 function idleStoryContext() {
     const now = displayNow();
     if(!mainLinkEnabled())return timeContext('',now);
@@ -5350,6 +5435,7 @@ setInterval(() => {
         else { maybeInitiate('pfp'); return; }
     }
     if (++pfpTick % 4 === 0) checkPfps(); // 2분마다 프사 확인
+    void groupChatTick(); // 단톡 수다 (갠톡 선톡과 별개)
     const st = available() ? store() : null;
     if (ensureIdleClock(st)) void persist();
     if (idleAutoReady(st)) maybeInitiate('idle');
