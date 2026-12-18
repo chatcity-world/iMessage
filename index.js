@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.187';
+const ISM_VERSION = '3.34.188';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -5211,6 +5211,8 @@ function idleStateDueAt(st,id,at=Date.now()){
     return Math.max(r.activityAt,(r.lastCheckAt||0)?(r.lastCheckAt+STATE_RETRY_NO_STATE):0);
 }
 function idleDuePeople(st,rooms=idleCandidateRooms(st),at=Date.now()){
+    // 연동 모드: 예전처럼 2→5→10→15→30분 간격
+    if(mainLinkEnabled())return availabilityPeople(rooms).filter(p=>idlePersonDueAt(st?.idlePeople?.[p.id])<=at);
     return availabilityPeople(rooms).filter(p=>idleStateDueAt(st,p.id,at)<=at);
 }
 function idleAutoDueAt(st){
@@ -5218,6 +5220,7 @@ function idleAutoDueAt(st){
     const people=availabilityPeople(idleCandidateRooms(st));
     // At most one regular selection per two minutes across ALL contacts. Staggered
     // deadlines are coalesced; there is no API call or timer per person.
+    if(mainLinkEnabled())return Math.max((st.autoAt||0)+IDLE_AUTO_INTERVALS[0],Math.min(Infinity,...people.map(p=>idlePersonDueAt(st.idlePeople?.[p.id]))));
     const now=Date.now();
     return Math.min(Infinity,...people.map(p=>idleStateDueAt(st,p.id,now)));
 }
@@ -5389,13 +5392,112 @@ function initIdleClock() {
     if (idleAutoReady(st)) maybeInitiate('return');
 }
 /* ---------- 단톡 수다: 갠톡 선톡과 따로, 단톡별로 '지금 떠들 만한가' 가볍게 판단 → 그럴 때만 실제 대화 생성 ---------- */
-// 다음 판단은 멤버 중 누군가의 상태가 끝나는 때. 상태 없는 멤버가 있으면 바로 판단해서 상태를 만듦
 let groupChatBusy = false;
+/* 메인채팅 연동 모드: 예전처럼 시간 간격 (2~8분 / 떠든 뒤 3~10분 / 조용하면 17분 뒤 한 번 더, 그래도 조용하면 멈춤) */
+const GROUP_FIRST = [2, 8];            // 처음 차례: 2~8분 뒤
+const GROUP_AFTER_CHAT = [3, 10];      // 떠든 뒤: 3~10분 뒤 다시
+const GROUP_QUIET_RETRY = 17;          // 조용하면 17분 뒤 딱 한 번 더, 그래도 조용하면 멈춤 (새 활동이 있으면 처음부터)
+const randMin = ([a, b]) => (a + Math.random() * (b - a)) * 60 * 1000;
+function groupChatRecordTimed(st, gid, at = Date.now()) {
+    const all = st.groupChat ||= {};
+    return all[gid] ||= { nextAt: at + randMin(GROUP_FIRST), quiet: 0 };
+}
+async function groupChatTickTimed() {
+    const st = available() ? store() : null;
+    if (!st || groupChatBusy || autoBusy || !phoneWorkAvailable()) return;
+    const s = settings();
+    if (!s.enabled || !s.autoFirst || apiPaused() || mainBusy() || document.visibilityState !== 'visible') return;
+    // 메인 반영 모드: 메인 롤플 중(최근 10분 안에 메인 진행)엔 쉼
+    if (mainLinkEnabled() && Date.now() - (st.lastMainAt || 0) < 10 * 60 * 1000) return;
+    const now = Date.now();
+    const groups = groupThreads().filter(g => groupMembers(g).length >= 2 && (mainLinkEnabled() || !st.threads?.[g.id]?.pending));
+    let changed = false;
+    for (const g of groups) { if (!st.groupChat?.[g.id]) { groupChatRecordTimed(st, g.id, now); changed = true; } }
+    for (const id of Object.keys(st.groupChat || {})) if (!groups.some(g => g.id === id)) { delete st.groupChat[id]; changed = true; }
+    // 멈춘 단톡: 그 단톡에 새 문자가 오갔거나(내가 쓴 것 포함), 메인 반영 모드에서 메인이 진행됐으면 처음 차례부터 다시
+    for (const g of groups) {
+        const r = st.groupChat[g.id];
+        if (!r?.stopped) continue;
+        const lastId = threadMessages(g.id).at(-1)?.id || null;
+        if (lastId !== r.lastId || (mainLinkEnabled() && (st.lastMainAt || 0) > (r.stoppedAt || 0))) {
+            st.groupChat[g.id] = { nextAt: now + randMin(GROUP_FIRST), quiet: 0 };
+            changed = true;
+        }
+    }
+    if (changed) void persist();
+    // 차례가 된 단톡 중 가장 오래 기다린 것 하나만
+    const due = groups.filter(g => !st.groupChat[g.id].stopped && st.groupChat[g.id].nextAt <= now && !roomHasWork(g.id))
+        .sort((a, b) => st.groupChat[a.id].nextAt - st.groupChat[b.id].nextAt)[0];
+    if (!due) return;
+    const rec = st.groupChat[due.id];
+    // 방금(3분 안) 대화가 오간 방은 이미 살아 있음 → 조금 뒤로
+    const last = threadMessages(due.id).at(-1);
+    const lastAt = phoneMessageCreated(last) || 0;
+    if (lastAt && now - lastAt < 3 * 60 * 1000) { rec.nextAt = lastAt + randMin(GROUP_AFTER_CHAT); void persist(); return; }
+    groupChatBusy = true; autoBusy = true;
+    const epoch = mainLinkEpoch;
+    const valid = () => store() === st && epoch === mainLinkEpoch && settings().enabled && settings().autoFirst && document.visibilityState === 'visible' && !mainBusy();
+    let chat = false;
+    try {
+        const nowD = mainLinkEnabled() ? storyNow() : displayNow();
+        const members = availabilityPeople([due]);
+        const recent = threadMessages(due.id).slice(-8).map(m => lineForPrompt(m, due.id).slice(0, 200)).join('\n');
+        const quietFor = lastAt ? Math.round((now - lastAt) / 60000) : null;
+        const prompt = [
+            `A group chat on ${userName()}'s phone: "${due.name}". Members: ${members.map(p => p.name).join(', ')}.`,
+            // 메인 반영 모드: 최근 장면(끝부분만)으로 누가 같이 있는지 판단 — 같이 있으면 단톡 대신 직접 얘기함
+            mainLinkEnabled() ? (() => {
+                const story = linkedMainChat().filter(m => !m.is_system && m.mes).slice(-2)
+                    .map(m => `${m.is_user ? userName() : (m.name || '')}: ${String(m.mes).replace(/<[^>]+>/g, '').slice(-800)}`).join('\n\n');
+                return story ? `Latest story:\n${story}\nMembers who are physically together (with each other or with ${userName()}) talk in person, not in this group chat.` : '';
+            })() : '',
+            mainLinkEnabled() ? timeContext('', nowD) : idleStoryContext(),
+            availabilityHints(members, nowD.getTime()),
+            routineHintsForCandidates([due]),
+            quietFor !== null ? `Last message in this group: about ${quietFor} min ago (real time).` : 'No messages in this group yet.',
+            recent ? `Recent messages:\n${recent}` : '',
+            'Would the members of THIS group naturally start chatting among themselves right now? Judge from what kind of group it is (friends, family, work, class/project, team — infer from its name and history), the day of week and time (e.g. a work group stays quiet on weekends and late at night; friends may chat in the evening), what the members are doing now, and how lively this group usually is. Quiet is normal and often right.',
+            'Answer ONLY <chat>YES</chat> or <chat>NO</chat>.',
+        ].filter(Boolean).join('\n');
+        const raw = String(await callRaw(prompt, { type: '단톡 수다 판단', tid: due.id }) || '');
+        if (!valid()) return;
+        chat = /<chat>\s*YES\s*<\/chat>/i.test(raw) || (!/<chat>/i.test(raw) && /^\s*YES\b/i.test(raw));
+        logDecision?.(chat ? '단톡 수다' : '단톡 조용', due.name, '');
+        dlog('group chatter', due.name, chat ? 'YES' : 'NO', `(조용 ${rec.quiet || 0}회)`);
+        if (chat) {
+            rec.quiet = 0;
+            rec.nextAt = Date.now() + randMin(GROUP_AFTER_CHAT);
+            generateTexts(due.id,
+                initiateTask(due.id) + ' This is spontaneous chatter among the members; the user need not be involved. Only members who are actually free would text; busy members stay quiet. If, after all, nobody would text now, output [NO_REPLY].',
+                { notify: true, allowNoReply: true });
+        } else if (!rec.quiet) {
+            rec.quiet = 1;
+            rec.nextAt = Date.now() + GROUP_QUIET_RETRY * 60 * 1000;
+        } else {
+            // 두 번 연속 조용 → 멈춤. 새 활동이 생기면 위에서 다시 시작
+            rec.stopped = true;
+            rec.stoppedAt = Date.now();
+            rec.lastId = threadMessages(due.id).at(-1)?.id || null;
+            dlog('group chatter', due.name, '멈춤 (새 활동 생기면 다시)');
+        }
+        await persist();
+    } catch (e) {
+        dlog('group chatter error', String(e?.message || e).slice(0, 120));
+        noteApiError(e);
+        rec.nextAt = Date.now() + 20 * 60 * 1000;
+    } finally {
+        groupChatBusy = false; autoBusy = false;
+        pumpPhoneQueue(); // 판단 중 막혀 있던 생성 작업 시작
+    }
+}
+
+/* 독립 모드: 다음 판단은 멤버 중 누군가의 상태가 끝나는 때. 상태 없는 멤버가 있으면 바로 판단해서 상태를 만듦 */
 function groupChatRecord(st, gid, at = Date.now()) {
     const all = st.groupChat ||= {};
     return all[gid] ||= { nextAt: at };
 }
 async function groupChatTick() {
+    if (mainLinkEnabled()) return groupChatTickTimed();
     const st = available() ? store() : null;
     if (!st || groupChatBusy || autoBusy || !phoneWorkAvailable()) return;
     const s = settings();
