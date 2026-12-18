@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.170';
+const ISM_VERSION = '3.34.171';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -5330,9 +5330,9 @@ function initIdleClock() {
     if (idleAutoReady(st)) maybeInitiate('return');
 }
 /* ---------- 단톡 수다: 갠톡 선톡과 따로, 단톡별로 '지금 떠들 만한가' 가볍게 판단 → 그럴 때만 실제 대화 생성 ---------- */
-const GROUP_FIRST = [10, 20];          // 처음 차례: 10~20분 뒤
+const GROUP_FIRST = [2, 8];            // 처음 차례: 2~8분 뒤
 const GROUP_AFTER_CHAT = [3, 10];      // 떠든 뒤: 3~10분 뒤 다시
-const GROUP_QUIET = [20, 40, 60];      // 조용함이 이어지면 점점 덜 물어봄 (분)
+const GROUP_QUIET_RETRY = 17;          // 조용하면 17분 뒤 딱 한 번 더, 그래도 조용하면 멈춤 (새 활동이 있으면 처음부터)
 let groupChatBusy = false;
 const randMin = ([a, b]) => (a + Math.random() * (b - a)) * 60 * 1000;
 function groupChatRecord(st, gid, at = Date.now()) {
@@ -5351,9 +5351,19 @@ async function groupChatTick() {
     let changed = false;
     for (const g of groups) { if (!st.groupChat?.[g.id]) { groupChatRecord(st, g.id, now); changed = true; } }
     for (const id of Object.keys(st.groupChat || {})) if (!groups.some(g => g.id === id)) { delete st.groupChat[id]; changed = true; }
+    // 멈춘 단톡: 그 단톡에 새 문자가 오갔거나(내가 쓴 것 포함), 메인 반영 모드에서 메인이 진행됐으면 처음 차례부터 다시
+    for (const g of groups) {
+        const r = st.groupChat[g.id];
+        if (!r?.stopped) continue;
+        const lastId = threadMessages(g.id).at(-1)?.id || null;
+        if (lastId !== r.lastId || (mainLinkEnabled() && (st.lastMainAt || 0) > (r.stoppedAt || 0))) {
+            st.groupChat[g.id] = { nextAt: now + randMin(GROUP_FIRST), quiet: 0 };
+            changed = true;
+        }
+    }
     if (changed) void persist();
     // 차례가 된 단톡 중 가장 오래 기다린 것 하나만
-    const due = groups.filter(g => st.groupChat[g.id].nextAt <= now && !roomHasWork(g.id))
+    const due = groups.filter(g => !st.groupChat[g.id].stopped && st.groupChat[g.id].nextAt <= now && !roomHasWork(g.id))
         .sort((a, b) => st.groupChat[a.id].nextAt - st.groupChat[b.id].nextAt)[0];
     if (!due) return;
     const rec = st.groupChat[due.id];
@@ -5397,10 +5407,15 @@ async function groupChatTick() {
             generateTexts(due.id,
                 initiateTask(due.id) + ' This is spontaneous chatter among the members; the user need not be involved. Only members who are actually free would text; busy members stay quiet. If, after all, nobody would text now, output [NO_REPLY].',
                 { notify: true, allowNoReply: true });
+        } else if (!rec.quiet) {
+            rec.quiet = 1;
+            rec.nextAt = Date.now() + GROUP_QUIET_RETRY * 60 * 1000;
         } else {
-            const i = Math.min(rec.quiet, GROUP_QUIET.length - 1);
-            rec.quiet++;
-            rec.nextAt = Date.now() + GROUP_QUIET[i] * 60 * 1000;
+            // 두 번 연속 조용 → 멈춤. 새 활동이 생기면 위에서 다시 시작
+            rec.stopped = true;
+            rec.stoppedAt = Date.now();
+            rec.lastId = threadMessages(due.id).at(-1)?.id || null;
+            dlog('group chatter', due.name, '멈춤 (새 활동 생기면 다시)');
         }
         await persist();
     } catch (e) {
