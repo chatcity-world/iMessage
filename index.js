@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.184';
+const ISM_VERSION = '3.34.185';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1890,6 +1890,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
             ]:[groupSelectionRule(members)]):[]),
             groupProfileRule(tid),
             groupMentionRule(tid),
+            '- '+MENTION_STATE_RULE,
             '- A member may voluntarily leave if strongly justified by their personality and the conversation (not routine silence or minor annoyance). After any farewell, output one line "Name: [LEAVE: brief reason and feeling]" inside <sms>. Only the actual member may leave; no further messages from them after leaving. Do not force a departure.',
             ...(job_allowsNoReply(job) ? ['- If realistically nobody would reply right now, output [NO_REPLY].'] : []),
             ...common,
@@ -4821,6 +4822,7 @@ function parseDetachedReplyPlan(raw,reference=Date.now(),roster=[]){
     if(at<Math.floor(reference/60000)*60000||at>reference+7*86400000)return null;
     return {dueAt:Math.max(at,reference),...detail};
 }
+const MENTION_STATE_RULE='Directly @mentioned members: re-check now whether they could plausibly glance at their phone despite their recorded state. If yes, they may notice and reply now; if not, keep their recorded state and its end time unchanged.';
 function detachedReplyPlanPrompt(tid,reference=Date.now()){
     const tc=contactById(tid),viewers=threadPeople(tid);
     const members=tc?.type==='group'?groupMembers(tc):(tc?[tc]:[]);
@@ -4846,7 +4848,7 @@ function detachedReplyPlanPrompt(tid,reference=Date.now()){
         routineHintsForCandidates(tc?[tc]:[]),
         texts?'Recent messages in this room:\n'+texts:'',
         cross?'Recent messages from connected rooms (obey knowledge labels):\n'+cross:'',
-        ...(tc?.type==='group'?[GROUP_PARTICIPATION_RULE,groupSelectionRule(members),'Choose the earliest realistic reply window among individuals. Select only the members who would participate at that window, not everyone who might reply at a later time. The remaining members need individual non-response reasons even when some reply now.']:[]),
+        ...(tc?.type==='group'?[GROUP_PARTICIPATION_RULE,MENTION_STATE_RULE,groupSelectionRule(members),'Choose the earliest realistic reply window among individuals. Select only the members who would participate at that window, not everyone who might reply at a later time. The remaining members need individual non-response reasons even when some reply now.']:[]),
         'Choose when at least one recipient would realistically check and answer, based on their own routine, obligations, local time and texting habits. If available now, output [REPLY_NOW]. Otherwise output [REPLY_AT: YYYY-MM-DD HH:mm] with the exact future date and 24-hour time on the DEVICE CLOCK shown above (convert from the character’s local time if different), within the next seven days. Choose a natural moment for them to check their phone, not automatically the start or end of a scheduled activity or a round clock time. Natural timing may vary with breaks, transitions, travel and mood; round times are fine when appropriate. Do not force delays, invent exact appointments or assume a task finishes on time. Temporary sleep, work or other limited access is NOT a final non-response: if they would plausibly answer once available, choose [REPLY_AT] using the estimated end or a realistic break/transition. Reserve [NO_REPLY] for someone who would not answer even when available, or [SEEN] only if deliberately left unanswered after reading. Never write actual messages.',
         tc?.type==='group'?groupReasonRule(members,'for every recipient who will not write right now',true):DECISION_REASON_RULE,
         availabilityStateRule(members),
