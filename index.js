@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.179';
+const ISM_VERSION = '3.34.180';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9912,7 +9912,7 @@ function bannerEntryHtml(e) {
       <div class="ism-bn-body">
         <div class="ism-bn-top"><b>${esc(sender?.name)}</b><span>지금</span></div>
         ${sub ? `<div class="ism-bn-sub">${sub}</div>` : ''}
-        <div class="ism-bn-text" style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;line-height:19px">${esc(e.text)}</div>
+        <div class="ism-bn-text" style="display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4 !important;overflow:hidden;line-height:19px">${esc(e.text)}</div>
       </div>`;
 }
 function ensureBannerBacks() {
