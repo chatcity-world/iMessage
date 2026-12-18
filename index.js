@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.193';
+const ISM_VERSION = '3.34.194';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1802,10 +1802,8 @@ function stateReasonHTML(x,status){
     const d=new Date(x.until);
     const end=Number.isFinite(d.getTime())&&Number(x.until)>0?fmtClock(d)+'까지':'';
     if(!end)return '';
-    // Keep other decision labels (e.g. read without reply) meaningful.
-    const label=REPLY_REASON_STATUSES[status]||'미응답';
-    const phone=(status==='silent'||status==='deferred')&&x.phone===true?'폰 봄':label;
-    const text=[end,phone].join(' · ');
+    // 아이콘 + '~시까지'만
+    const text=end;
     // Use the existing compact time pill in the status-badge position.
     return '<span class="ism-reasons-state" style="display:inline-flex;flex:none;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;background:#f0f0f2;color:#62626b;font:600 12px/16px var(--ism-font);white-space:nowrap;border:0">'
         +'<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
