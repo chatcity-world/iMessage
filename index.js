@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.195';
+const ISM_VERSION = '3.34.196';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -3201,7 +3201,7 @@ function picAppearanceRule(tid) {
     const tc = contactById(tid);
     const people = tc?.type === 'group' ? groupMembers(tc) : (tc ? [tc] : []);
     const names = [...new Set([...people.map(p => p.name), userName()].filter(Boolean))];
-    return `Visible people${names.length ? ' ('+names.join(', ')+')' : ''}: preserve height, shoulder width, frame, physique, tattoos/scars, hair and relevant features. Never narrow broad shoulders or normalize silhouettes; natural anatomy and established muscle build; no inflated muscles or extreme bodybuilding bulk unless established. Face refs guide face/hair, not body. No invented details or unseen people.`;
+    return `Visible people${names.length ? ' ('+names.join(', ')+')' : ''}: preserve height, shoulder width, frame, physique, tattoos/scars, hair and relevant features. Never narrow broad shoulders or normalize silhouettes. Even if described as muscular, beefy or bulky, write the build as a fit athletic physique with broad shoulders and natural, moderate muscle definition (athlete or model level); never bodybuilder bulk, veins, or oversized chest/arms. Face refs guide face/hair, not body. No invented details or unseen people.`;
 }
 
 /** 사진 속 인물 외모 참고용 프사: 사진에 나오는 사람만 (음식·풍경·물건 사진엔 안 붙임)
@@ -3301,7 +3301,7 @@ function photoHasPeople(prompt, rawPic) {
 }
 // Use the same approved portrait prompt for every image provider.
 // Scene-only pictures keep their existing composition guidance.
-const PORTRAIT_IMAGE_PROMPT = "All depicted people are exceptionally attractive and photogenic, with fashion-model-level facial features, refined bone structure, and harmonious facial proportions. Use natural composition, perspective, facial expressions, gaze, poses, and actions appropriate to the character and situation. Preserve each person's established facial identity, body type, height, frame, shoulder width, and silhouette. No excessive muscularity. Maintain their attractiveness even in casual, candid smartphone photos. Keep the requested clothing, pose, and framing.";
+const PORTRAIT_IMAGE_PROMPT = "All depicted people are exceptionally attractive and photogenic, with fashion-model-level facial features, refined bone structure, and harmonious facial proportions. Use natural composition, perspective, facial expressions, gaze, poses, and actions appropriate to the character and situation. Preserve each person's established facial identity, height, frame, shoulder width, and silhouette. Muscular builds look fit and athletic with natural, moderate muscle definition, never bodybuilder bulk, veins, or oversized chest/arms. Maintain their attractiveness even in casual, candid smartphone photos. Keep the requested clothing, pose, and framing.";
 function photoRealismPrompt(prompt, rawPic) {
     return photoHasPeople(prompt,rawPic)?PORTRAIT_IMAGE_PROMPT:'Natural composition and perspective.';
 }
