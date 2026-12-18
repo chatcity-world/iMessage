@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.174';
+const ISM_VERSION = '3.34.175';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -7610,7 +7610,7 @@ function applyLauncher() {
     const sz = 52;
     const floating = s.openBtn !== 'input';
     // 테마 CSS가 숨겨도 보이게 !important로
-    $launcher[0].style.setProperty('display', s.enabled && available() && floating ? 'block' : 'none', 'important');
+    $launcher[0].style.setProperty('display', s.enabled && available() && floating && !bannerLauncherSuppressed ? 'block' : 'none', 'important');
     const ib = document.getElementById('ism_inbtn');
     if (ib) {
         // 보일 땐 인라인 display를 지워서 테마 규칙(접힌 입력창에선 숨김 등)을 그대로 따름
@@ -9876,6 +9876,26 @@ function renderBadge() {
 
 let bannerTimer = null;
 let bannerSerial = 0;
+let bannerLauncherSuppressed=false;
+let bannerLauncherRestoreTimer=null;
+function suppressLauncherForBanner(on){
+    clearTimeout(bannerLauncherRestoreTimer);
+    bannerLauncherRestoreTimer=null;
+    if(on){
+        bannerLauncherSuppressed=true;
+        // Hide the floating launcher itself, not just its z-index. Otherwise
+        // the green icon remains visible beneath the translucent stack.
+        $launcher?.[0]?.style.setProperty('display','none','important');
+    }else if(bannerLauncherSuppressed){
+        // Restore only after the front banner finishes its exit animation.
+        bannerLauncherRestoreTimer=setTimeout(()=>{
+            if(bannerStack.length)return;
+            bannerLauncherSuppressed=false;
+            bannerLauncherRestoreTimer=null;
+            applyLauncher();
+        },500);
+    }
+}
 
 function notifyIncoming(job, msg) {
     if (!mainLinkJobValid(job)||msg.sender === 'user'||job.offline) return;
@@ -9945,8 +9965,10 @@ function renderBannerStack(animate) {
         $banner.removeClass('show');
         $bannerBacks.forEach(hideBannerBack);
         clearTimeout(bannerTimer);bannerTimer=null;
+        suppressLauncherForBanner(false);
         return;
     }
+    suppressLauncherForBanner(true);
     const front=bannerStack[0];
     $banner.data('tid',front.tid).html(bannerEntryHtml(front));
     el.style.transition=el.style.transform=el.style.opacity='';
