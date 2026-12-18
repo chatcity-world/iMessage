@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.165';
+const ISM_VERSION = '3.34.166';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9772,6 +9772,65 @@ function notifyIncoming(job, msg) {
     showBanner(job.tid, msg);
 }
 
+/* 알림 배너: 아이폰처럼 최근 3개까지 쌓임 (맨 앞만 내용이 보이고, 뒤는 살짝 작게 겹쳐 보임) */
+let bannerStack = [];
+const BANNER_MAX = 3;
+let $bannerBacks = [];
+function bannerEntryHtml(e) {
+    const tc = contactById(e.tid);
+    const sender = contactById(e.sender) || tc;
+    const isGroup = tc?.type === 'group';
+    const sub = [isGroup ? esc(tc.name) : '', e.mention ? '@나를 언급함' : '', e.count > 1 ? `새 메시지 ${e.count}개` : ''].filter(Boolean).join(' · ');
+    return `
+      <div class="ism-bn-avatar">${isGroup && tc.photo ? avatarHtml(tc,38) : `<img src="${esc(sender?.avatar || '')}">`}${ICON_MESSAGES}</div>
+      <div class="ism-bn-body">
+        <div class="ism-bn-top"><b>${esc(sender?.name)}</b><span>지금</span></div>
+        ${sub ? `<div class="ism-bn-sub">${sub}</div>` : ''}
+        <div class="ism-bn-text">${esc(e.text)}</div>
+      </div>`;
+}
+function ensureBannerBacks() {
+    const host = $banner?.[0]?.parentNode || document.documentElement;
+    while ($bannerBacks.length < BANNER_MAX - 1) {
+        const $b = $('<div class="ism-bn-back slk-no-theme" data-slk-no-theme aria-hidden="true"></div>');
+        $(host).append($b);
+        $bannerBacks.push($b);
+    }
+}
+function renderBannerStack(animate) {
+    if (!$banner?.[0]) return;
+    const el = $banner[0];
+    if (!bannerStack.length) {
+        el.style.transition = el.style.transform = el.style.opacity = '';
+        $banner.removeClass('show');
+        $bannerBacks.forEach($b => $b.removeClass('show'));
+        clearTimeout(bannerTimer);
+        return;
+    }
+    const front = bannerStack[0];
+    $banner.data('tid', front.tid).html(bannerEntryHtml(front));
+    el.style.transition = el.style.transform = el.style.opacity = '';
+    if (animate) { $banner.removeClass('show'); void el.offsetWidth; }
+    $banner.addClass('show');
+    ensureBannerBacks();
+    const cls = themeClass();
+    requestAnimationFrame(() => {
+        const h = el.offsetHeight;
+        $bannerBacks.forEach(($b, i) => {
+            $b.removeClass('ism-dark ism-light').addClass(cls).css('height', h + 'px');
+            $b.toggleClass('show', i < bannerStack.length - 1);
+            $b[0].style.setProperty('--ism-bn-i', String(i + 1));
+        });
+    });
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(dismissBannerFront, Math.max(2, +settings().bannerDuration || 5) * 1000);
+}
+/** 맨 앞 배너만 닫고, 뒤에 쌓인 게 있으면 그게 앞으로 나옴 */
+function dismissBannerFront() {
+    bannerStack.shift();
+    renderBannerStack(false);
+}
+
 function showBanner(tid, msg) {
     const s = settings();
     const serial = ++bannerSerial;
@@ -9782,23 +9841,18 @@ function showBanner(tid, msg) {
             if (!$banner?.[0]) throw new Error('banner element missing');
             if (!document.documentElement.contains($banner[0])) document.documentElement.appendChild($banner[0]);
             applyLook();
-            const tc = contactById(tid);
-            const sender = contactById(msg.sender) || tc;
-            const isGroup = tc?.type === 'group';
-            $banner.data('tid', tid).html(`
-              <div class="ism-bn-avatar">${isGroup && tc.photo ? avatarHtml(tc,38) : `<img src="${esc(sender?.avatar || '')}">`}${ICON_MESSAGES}</div>
-              <div class="ism-bn-body">
-                <div class="ism-bn-top"><b>${esc(sender?.name)}</b><span>지금</span></div>
-                ${isGroup ? `<div class="ism-bn-sub">${esc(tc.name)}${mentionIds(tid,msg).includes('user') ? ' · @나를 언급함' : ''}</div>` : ''}
-                <div class="ism-bn-text">${msg.img || msg.pic ? '사진' : esc(msg.text)}</div>
-              </div>`);
-            $banner[0].style.transition = $banner[0].style.transform = $banner[0].style.opacity = '';
-            $banner.removeClass('show');
-            void $banner[0].offsetWidth;
-            $banner.addClass('show');
-            clearTimeout(bannerTimer);
-            bannerTimer = setTimeout(hideBanner, Math.max(2, +s.bannerDuration || 5) * 1000);
-            dlog('notify banner shown');
+            // 같은 방에서 연달아 온 건 하나로 합침 ("새 메시지 N개")
+            const prev = bannerStack.find(e => e.tid === tid);
+            bannerStack = bannerStack.filter(e => e.tid !== tid);
+            bannerStack.unshift({
+                tid, sender: msg.sender,
+                text: msg.img || msg.pic ? '사진' : String(msg.text || ''),
+                count: (prev?.count || 0) + 1,
+                mention: !!prev?.mention || mentionIds(tid, msg).includes('user'),
+            });
+            bannerStack = bannerStack.slice(0, BANNER_MAX);
+            renderBannerStack(true);
+            dlog('notify banner shown', { stack: bannerStack.length });
             // 애니메이션 뒤에도 숨겨져 있는지 실제 표시 상태 확인.
             setTimeout(() => {
                 if (serial !== bannerSerial || !$banner?.[0] || !$banner.hasClass('show')) return;
@@ -9812,10 +9866,10 @@ function showBanner(tid, msg) {
     if (s.sound) playChime();
 }
 
+/** 배너 전부 닫기 (방 열기·채팅 바뀜 등) */
 function hideBanner() {
-    if (!$banner?.[0]) return;
-    $banner[0].style.transition = $banner[0].style.transform = $banner[0].style.opacity = '';
-    $banner.removeClass('show');
+    bannerStack = [];
+    renderBannerStack(false);
 }
 
 /* 아이폰처럼 배너를 위로 밀어서 닫기 (터치·마우스) */
@@ -9825,7 +9879,7 @@ function bindBannerSwipe(el) {
     const base = 'translate(-50%, 0)';
     const restartTimer = () => {
         clearTimeout(bannerTimer);
-        bannerTimer = setTimeout(hideBanner, Math.max(2, +settings().bannerDuration || 5) * 1000);
+        bannerTimer = setTimeout(dismissBannerFront, Math.max(2, +settings().bannerDuration || 5) * 1000);
     };
     el.addEventListener('pointerdown', e => {
         if (!el.classList.contains('show') || (e.pointerType === 'mouse' && e.button !== 0)) return;
@@ -9854,7 +9908,7 @@ function bindBannerSwipe(el) {
             el.style.transform = 'translate(-50%, -140%)';
             el.style.opacity = '0';
             clearTimeout(bannerTimer);
-            setTimeout(hideBanner, 300);
+            setTimeout(dismissBannerFront, 300);
             dlog('notify banner swiped');
         } else {
             el.style.transform = base;
