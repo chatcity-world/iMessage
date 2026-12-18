@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.181';
+const ISM_VERSION = '3.34.180';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1414,7 +1414,7 @@ function langRules(group) {
 
 const LIFE_RULE = '- LIFE: Characters live their own lives independently of conversations with the user. Their occupation, personality, daily routine, current commitments and usual texting habits determine whether they check messages and reply. If busy or occupied, do not reply. Established group-wide activities and location apply to the participating members unless individual evidence overrides them. Members at the same confirmed location share one local clock, not necessarily one availability state; affiliation alone proves neither presence nor participation.';
 const HUMAN_RULES = [
-    '- VOICE: write each person exactly as their personality is — do not exaggerate or add energy they don’t have. A prickly person stays prickly and curt, a blunt or reserved one stays short and dry, a playful one can tease; never make someone more cheerful, cute, flirty or jokey than they are. Reflect age, culture, relationship, mood, register and rhythm, not AI/stereotypes. Slang, shorthand, punctuation and emoji only as that person would use them. Past texts are context, not scripts; vary wording, nicknames and openings.',
+    '- VOICE: reflect personality, age, culture, humor, relationship, mood, register and rhythm, not AI/stereotypes. Slang, shorthand, punctuation and emoji/emoticons naturally, without forcing or overusing. Express the card’s distinctive emotional intensity, reactions, mannerisms and jokes in the actual texts, not generic restraint or romance. Past texts are context, not scripts; vary wording, jokes, nicknames and openings.',
     '- TEXTING: natural bubble count, length and breaks; no narration, actions, quoted wrappers, echoes, summaries, repeated plans or forced farewells. Each new text adds something and leaves room to continue. Preserve established facts, exact names/numbers and user statements; no invented specifics. Current relationship overrides only outdated relationship status, not personality, voice or established boundaries.',
     LIFE_RULE,
 ];
