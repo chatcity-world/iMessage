@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.167';
+const ISM_VERSION = '3.34.168';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -3992,7 +3992,7 @@ async function runPhoneJob(job) {
                 dlog('skip job (AI replied after my message)', threadName(job.tid));
                 continue;
             }
-            if(!job.offline)setTyping(job.tid, true);
+            // 입력 중은 판단·생성 중엔 안 띄움 — 실제로 보낼 문자가 생긴 뒤 말풍선 직전에만 (부재중·NO_REPLY면 안 뜸)
             // (문자 생성은 이제 메인 프롬프트를 안 써서 메인 채팅용 문자 내용을 비우지 않음 — 비우면 그 사이 메인 답이 문자 내용을 못 봄)
             let items = [];
             const reactionWriters=new Set();
