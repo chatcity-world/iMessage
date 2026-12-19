@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.203';
+const ISM_VERSION = '3.34.204';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -5524,17 +5524,14 @@ function initIdleClock() {
 }
 /* ---------- 단톡 수다: 갠톡 선톡과 따로, 단톡별로 '지금 떠들 만한가' 가볍게 판단 → 그럴 때만 실제 대화 생성 ---------- */
 let groupChatBusy = false;
-/* 메인채팅 연동 모드: 폰 볼 수 있는 멤버가 있을 때만, 2~8분마다. 조용하면 15분 → 30분으로 점점 드물게, 떠들면 다시 2~8분 */
-const GROUP_LIVE = [2, 8];
-const GROUP_QUIET_STEPS = [15, 30];
-const randMin = ([a, b]) => (a + Math.random() * (b - a)) * 60 * 1000;
+/* 메인채팅 연동 모드: 폰 볼 수 있는 멤버가 있을 때만. 갠톡 선톡처럼 2 → 5 → 10 → 15 → 30분 (조용할수록 길게), 떠들거나 새 문자/메인 진행이 있으면 다시 2분부터 */
+const GROUP_STEPS = [2, 5, 10, 15, 30];
+const groupStep = q => GROUP_STEPS[Math.min(q || 0, GROUP_STEPS.length - 1)] * 60 * 1000;
 async function groupChatTickTimed() {
     const st = available() ? store() : null;
     if (!st || groupChatBusy || autoBusy || !phoneWorkAvailable()) return;
     const s = settings();
     if (!s.enabled || !s.autoFirst || apiPaused() || mainBusy() || document.visibilityState !== 'visible') return;
-    // 메인 롤플 중(최근 10분 안에 메인 진행)엔 쉼
-    if (Date.now() - (st.lastMainAt || 0) < 10 * 60 * 1000) return;
     const now = Date.now();
     const groups = groupThreads().filter(g => groupMembers(g).length >= 2);
     const all = st.groupChat ||= {};
@@ -5542,9 +5539,12 @@ async function groupChatTickTimed() {
     for (const g of groups) {
         const lastId = threadMessages(g.id).at(-1)?.id || null;
         let r = all[g.id];
-        if (!r || r.stopped || r.nextAt === undefined) { r = all[g.id] = { nextAt: now + randMin(GROUP_LIVE), quiet: 0, lastId }; changed = true; }
-        // 단톡에 새 문자가 오갔으면(나 포함) 다시 짧게
-        if (r.lastId !== lastId) { r.lastId = lastId; r.quiet = 0; r.nextAt = Math.min(Number.isFinite(r.nextAt) ? r.nextAt : Infinity, now + randMin(GROUP_LIVE)); changed = true; }
+        if (!r || r.stopped || r.nextAt === undefined) { r = all[g.id] = { nextAt: now + groupStep(0), quiet: 0, lastId, mainAt: st.lastMainAt || 0 }; changed = true; }
+        // 단톡에 새 문자가 오갔거나(나 포함) 메인이 진행됐으면 다시 2분부터
+        if (r.lastId !== lastId || (st.lastMainAt || 0) > (r.mainAt || 0)) {
+            r.lastId = lastId; r.mainAt = st.lastMainAt || 0; r.quiet = 0;
+            r.nextAt = Math.max(now, (st.lastMainAt || 0)) + groupStep(0); changed = true;
+        }
     }
     for (const id of Object.keys(all)) if (!groups.some(g => g.id === id)) { delete all[id]; changed = true; }
     if (changed) void persist();
@@ -5583,8 +5583,8 @@ async function groupChatTickTimed() {
         if (!valid()) return;
         rememberAvailability(stateSnapshot, splitDecisionReason(raw).states);
         const chat = /<chat>\s*YES\s*<\/chat>/i.test(raw) || (!/<chat>/i.test(raw) && /^\s*YES\b/i.test(raw));
-        if (chat) { rec.quiet = 0; rec.nextAt = Date.now() + randMin(GROUP_LIVE); }
-        else { rec.nextAt = Date.now() + GROUP_QUIET_STEPS[Math.min(rec.quiet || 0, GROUP_QUIET_STEPS.length - 1)] * 60 * 1000; rec.quiet = (rec.quiet || 0) + 1; }
+        if (chat) rec.quiet = 0; else rec.quiet = (rec.quiet || 0) + 1;
+        rec.nextAt = Date.now() + groupStep(rec.quiet);
         logDecision?.(chat ? '단톡 수다' : '단톡 조용', due.name, '');
         dlog('group chatter', due.name, chat ? 'YES' : 'NO', `(조용 ${rec.quiet}회, 다음 ${Math.round((rec.nextAt - Date.now()) / 60000)}분 뒤 — 폰 볼 수 있는 멤버 있을 때만)`);
         if (chat) {
@@ -5615,8 +5615,6 @@ async function groupChatTick() {
     if (!st || groupChatBusy || autoBusy || !phoneWorkAvailable()) return;
     const s = settings();
     if (!s.enabled || !s.autoFirst || apiPaused() || mainBusy() || document.visibilityState !== 'visible') return;
-    // 메인 반영 모드: 메인 롤플 중(최근 10분 안에 메인 진행)엔 쉼
-    if (mainLinkEnabled() && Date.now() - (st.lastMainAt || 0) < 10 * 60 * 1000) return;
     const now = Date.now();
     const groups = groupThreads().filter(g => groupMembers(g).length >= 2 && (mainLinkEnabled() || !st.threads?.[g.id]?.pending));
     let changed = false;
