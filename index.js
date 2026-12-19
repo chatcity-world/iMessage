@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.202';
+const ISM_VERSION = '3.34.203';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1409,7 +1409,7 @@ function langRules(group) {
             `- Casual English; understand Korean naturally, never mention translation. SAME-line: ${group ? '<Name>: ' : ''}<English> ||| <faithful natural Korean>. Preserve meaning, length, emoji positions; Korean tone fits personality, relationship and emotion (반말/존댓말). ${KOREAN_LAUGH_RULE} Never use 년 (이년, 미친년, 년아); use 야, 미친, 얘, 이 자식, 이 미친 것 instead.`,
         ];
     }
-    return ['- Language: 한국어로, 실제 한국 사람이 문자하듯 (반말/존댓말은 관계대로, 번역투·AI 말투 금지). 실제 한국어 문자에서 사용하는 온라인 말투, 축약어, 문자 이모티콘, 웃음 표현(ㅎ, ㅋ 등)의 종류와 반복 횟수 등은 캐릭터의 평소 문자 습관, 상대방과의 관계, 현재 감정에 따라 자연스럽게 사용할 수 있다.'];
+    return ['- Language: 한국어로, 실제 한국 사람이 문자하듯 (반말/존댓말은 관계대로, 번역투·AI 말투 금지). 실제 한국어 문자에서 사용하는 온라인 말투, 축약어, 문자 이모티콘, 웃음 표현(ㅎ, ㅋ 등)의 종류와 반복 횟수 등은 캐릭터의 평소 문자 습관, 상대방과의 관계, 현재 감정에 따라 자연스럽게 사용할 수 있다. 카드의 slang은 비속어가 아니라 편한 구어체라는 뜻이다. 욕은 캐릭터 성격상 원래 욕을 하는 사람일 때만 쓴다.'];
 }
 
 const LIFE_RULE = '- LIFE: Characters live their own lives independently of conversations with the user. Their occupation, personality, daily routine, current commitments and usual texting habits determine whether they check messages and reply. If busy or occupied, do not reply. Established group-wide activities and location apply to the participating members unless individual evidence overrides them. Members at the same confirmed location share one local clock, not necessarily one availability state; affiliation alone proves neither presence nor participation.';
