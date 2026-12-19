@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.199';
+const ISM_VERSION = '3.34.200';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1916,7 +1916,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
             `[OOC: Pause the roleplay for a moment. You are now writing messages in a phone group chat named "${tc.name}".`,
             `Members: ${[user, ...names].join(', ')}. ${user} is the user — never write ${user}'s messages.`,
             ...members.map(m => m.type === 'char'
-                ? `- ${m.name}: character card.${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`
+                ? `- ${m.name}: character card.${koStyleOf(m) ? ' Korean translation style: ' + koStyleOf(m) : ''}${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`
                 : `- ${m.name}:${m.desc ? ' ' + m.desc : ''}${m.voice ? ' Voice: ' + m.voice : ''}${m.voiceKo && settings().outputLang === 'en' ? ' Korean translation style: ' + m.voiceKo : ''}${relOf(m.id) ? ` With ${user}: ${relOf(m.id)}` : ''}`),
             ...(relOf(tid) ? [`Between the members right now: ${relOf(tid)}`] : []),
             ...HUMAN_RULES,
@@ -1959,6 +1959,8 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
             lines.push(
                 `${name}:${tc.desc ? ` ${tc.desc}` : ''}${tc.voice ? ` Voice: ${tc.voice}` : ''}${tc.voiceKo && settings().outputLang === 'en' ? ` Korean translation style: ${tc.voiceKo}` : ''}`,
             );
+        } else if (tc?.type === 'char' && koStyleOf(tc)) {
+            lines.push(`${name}: Korean translation style: ${koStyleOf(tc)}`);
         }
         if (relOf(tc?.id)) lines.push(`${name}'s relationship with ${user} right now: ${relOf(tc.id)}`);
         lines.push(...HUMAN_RULES);
@@ -2832,7 +2834,7 @@ function fixedTransferContext(tid, fixedLines, sections=[]) {
         if(id==='user')continue;
         const speaker=contactById(id);
         if(!speaker)continue;
-        const profile=[speaker.type==='char'?smsCardForSmallTask(speaker):'',speaker.desc||'',speaker.voice?'Voice: '+speaker.voice:'',speaker.voiceKo&&settings().outputLang==='en'?'Korean translation style: '+speaker.voiceKo:'',relOf(id)?'Relationship with '+userName()+': '+relOf(id):''].filter(Boolean).join('\n');
+        const profile=[speaker.type==='char'?smsCardForSmallTask(speaker):'',speaker.desc||'',speaker.voice?'Voice: '+speaker.voice:'',koStyleOf(speaker)?'Korean translation style: '+koStyleOf(speaker):'',relOf(id)?'Relationship with '+userName()+': '+relOf(id):''].filter(Boolean).join('\n');
         if(profile)add('캐릭터 카드 및 말투','[Speaker: '+speaker.name+']\n'+profile);
         // An NPC without a profile may be part of the main character card.
         if(speaker.type==='npc'&&!speaker.desc&&!speaker.voice){
@@ -3698,6 +3700,11 @@ async function sendPreparedUserPhoto(tid,p,st0,th,replyTo,onCommitted=null) {
     return true;
 }
 
+/** 캐릭터 카드 주인공의 한국어 번역 말투 (NPC는 n.voiceKo) */
+function koStyleOf(p){
+    if(!p||settings().outputLang!=='en')return '';
+    return p.voiceKo||(p.type==='char'?settings().charVoices?.[p.id]?.ko||'':'');
+}
 /** NPC 말투 한 줄 (화면엔 안 보이고 안에서만 씀): 없으면 스토리 속 대사를 보고 한 번 만들어 둠 */
 const voiceTried = {};
 async function ensureVoices(tid) {
@@ -3709,6 +3716,43 @@ async function ensureVoices(tid) {
     const mainLen=linkedMainChat().length;
     const sentCount=n=>Object.values(store()?.threads||{}).reduce((a,th)=>a+(th.messages||[]).filter(m=>m.sender==='npc:'+n.id).length,0);
     const stale=n=>!n.voice||!n.voiceKo||n.voiceV!==3||(mainLinkEnabled()?mainLen-(n.voiceMain||0)>=30:sentCount(n)-(n.voiceTexts||0)>=30);
+    // 캐릭터 카드 주인공: 한국어 번역 말투만 (카드 자체가 프롬프트에 들어가므로). 없거나 그 사람 문자 30개마다 다시
+    if (s.outputLang === 'en' && !apiPaused()) {
+        const charSent=id=>Object.values(store()?.threads||{}).reduce((a,th)=>a+(th.messages||[]).filter(m=>m.sender===id).length,0);
+        const chars = members.filter(m => m.type === 'char').filter(c => {
+            const r = s.charVoices?.[c.id];
+            return (!r?.ko || charSent(c.id) - (r.texts || 0) >= 30) && Date.now() - (voiceTried[c.id] || 0) > 30 * 60 * 1000;
+        });
+        if (chars.length) {
+            chars.forEach(c => { voiceTried[c.id] = Date.now(); });
+            const ev = chars.map(c => {
+                const texts = Object.keys(store()?.threads || {}).filter(id => contactById(id))
+                    .flatMap(id => threadMessages(id).filter(m => m.sender === c.id).slice(-8))
+                    .sort((a, b) => comparePhoneMessages(a, b)).slice(-8).map(m => String(m.text || '').slice(0, 300)).filter(Boolean).join('\n');
+                return [c.name + ':', smsCardForSmallTask(c, 1200), texts].filter(Boolean).join('\n');
+            }).join('\n\n');
+            const cp = [
+                'Character card and recent texts by person:', ev, '',
+                'For each person, write the Korean speech style to use when their English texts are translated into Korean (max 15 Korean words: 반말/존댓말, 어투, 끝맺음 느낌 — e.g. 무뚝뚝한 반말, 짧게 끊음 / 능글맞은 반말, 장난스럽게). Base it on their personality in the character card. Do not invent habits that are not in the card.',
+                ...chars.map(c => `- ${c.name}`),
+                'Output ONLY lines in the form "Name: 한국어 말투", one per person.',
+            ].join('\n');
+            try {
+                const r = String(await callRaw(cp, { type: '말투 분석', tid }) || '').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi, '');
+                if (linkEpoch === mainLinkEpoch) {
+                    let ch = false;
+                    for (const c of chars) {
+                        const m = r.match(new RegExp(`^\\s*[-*]?\\s*\\**${reEsc(c.name)}\\**\\s*[:：-]\\s*(.+)$`, 'im'));
+                        const ko = m ? m[1].replace(/^.*\|\|\|/, '').trim() : '';
+                        if (!ko) continue;
+                        (s.charVoices ||= {})[c.id] = { ko: ko.slice(0, 80), texts: charSent(c.id), at: Date.now() };
+                        ch = true; dlog('char voice ko', c.name, ko);
+                    }
+                    if (ch) save();
+                }
+            } catch (e) { noteApiError(e); }
+        }
+    }
     const need = members.filter(m => m.type === 'npc').map(m => s.npcs.find(n => 'npc:' + n.id === m.id))
         .filter(n => n && stale(n) && Date.now() - (voiceTried[n.id] || 0) > 30 * 60 * 1000);
     if (!need.length || apiPaused()) return;
@@ -4697,7 +4741,7 @@ async function fillMissingTr(tid) {
         const tc = contactById(tid);
         const profiles = speakers.map(speaker => {
             const profile=speaker.type==='char'?smsCardForSmallTask(speaker):speaker.type==='npc'&&!speaker.desc?sub(npcCardExcerpt(speaker,700)):'';
-            return [speaker.name + ':', profile, speaker.desc || '', speaker.voice || '', speaker.voiceKo ? 'Korean translation style: ' + speaker.voiceKo : '', relOf(speaker.id) ? 'Relationship with ' + userName() + ': ' + relOf(speaker.id) : ''].filter(Boolean).join('\n');
+            return [speaker.name + ':', profile, speaker.desc || '', speaker.voice || '', koStyleOf(speaker) ? 'Korean translation style: ' + koStyleOf(speaker) : '', relOf(speaker.id) ? 'Relationship with ' + userName() + ': ' + relOf(speaker.id) : ''].filter(Boolean).join('\n');
         });
         const prompt = [
             'Translate each text message into natural Korean texting (same meaning and length, nothing added, emoji kept in place). Preserve any @mention name exactly.',
