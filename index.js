@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.200';
+const ISM_VERSION = '3.34.201';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1401,7 +1401,7 @@ function preparePhoneProfiles(job){
     return run;
 }
 
-const KOREAN_LAUGH_RULE = '`haha`, `lol`, `lmao` 등의 웃음 표현은 캐릭터의 성격, 평소 문자 습관, 상대방과의 관계, 현재 감정에 따라 ㅎ, ㅋ 등을 사용하되 반복 횟수도 자연스럽게 조절하여 번역한다.';
+const KOREAN_LAUGH_RULE = '`haha`, `lol`, `lmao` 등의 웃음 표현은 캐릭터의 성격, 평소 문자 습관, 상대방과의 관계, 현재 감정에 따라 ㅎ, ㅋ 등을 사용하되 반복 횟수도 자연스럽게 조절하여 번역한다. Slang은 비속어가 아니라 편한 구어체라는 뜻이다. 한국어의 거친 정도는 영어 원문을 따라가고, 영어에 욕이 있을 때만 한국어에도 욕을 쓴다.';
 
 function langRules(group) {
     if (settings().outputLang === 'en') {
@@ -3733,7 +3733,7 @@ async function ensureVoices(tid) {
             }).join('\n\n');
             const cp = [
                 'Character card and recent texts by person:', ev, '',
-                'For each person, write the Korean speech style to use when their English texts are translated into Korean (max 15 Korean words: 반말/존댓말, 어투, 끝맺음 느낌 — e.g. 무뚝뚝한 반말, 짧게 끊음 / 능글맞은 반말, 장난스럽게). Base it on their personality in the character card. Do not invent habits that are not in the card.',
+                'For each person, write the Korean speech style to use when their English texts are translated into Korean (max 15 Korean words: 반말/존댓말, 어투, 끝맺음 느낌 — e.g. 무뚝뚝한 반말, 짧게 끊음 / 능글맞은 반말, 장난스럽게). Base it on their personality in the character card. Do not invent habits that are not in the card. Slang means casual, colloquial speech, not profanity.',
                 ...chars.map(c => `- ${c.name}`),
                 'Output ONLY lines in the form "Name: 한국어 말투", one per person.',
             ].join('\n');
@@ -3769,7 +3769,7 @@ async function ensureVoices(tid) {
     const prompt = [
         'Relevant evidence by NPC:',context,'',
         'For each person below, write ONE line (20–30 words, English) describing how they text. Start with their core personality traits taken directly from their character card (or the card that describes them), in the card\'s own terms, e.g. spoiled, arrogant, rude to most, playful with friends. Then briefly add how they talk: register, sentence length, profanity/slang, punctuation/emoji tendency. No example sentences, quotes, catchphrases or sample messages. Do not infer a fixed habit from an isolated example. Do not invent habits or quirks that are not in their character card.',
-        'After the English, add " ||| " and the Korean speech style to use when their texts are translated into Korean (max 15 Korean words: 반말/존댓말, 어투, 끝맺음 느낌 — e.g. 무뚝뚝한 반말, 짧게 끊음 / 능글맞은 반말, 장난스럽게 놀림).',
+        'After the English, add " ||| " and the Korean speech style to use when their texts are translated into Korean (max 15 Korean words: 반말/존댓말, 어투, 끝맺음 느낌 — e.g. 무뚝뚝한 반말, 짧게 끊음 / 능글맞은 반말, 장난스럽게 놀림). Slang means casual, colloquial speech, not profanity.',
         ...need.map(n => `- ${n.name}`),
         'Output ONLY lines in the form "Name: English voice ||| 한국어 말투", one per person.',
     ].filter(Boolean).join('\n');
