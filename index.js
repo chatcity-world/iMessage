@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.201';
+const ISM_VERSION = '3.34.202';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -2074,6 +2074,10 @@ function refreshConnectionProfiles() {
     if (!select) return;
     const selected = settings().connectionProfile || '';
     const profiles = connectionProfiles();
+    // 목록이 그대로면 건드리지 않음 (열리는 순간 목록을 갈아끼우면 일부 브라우저에서 선택이 안 먹음)
+    const sig = JSON.stringify([selected, profiles.map(p => [p.id, p.name])]);
+    if (select.dataset.sig === sig && select.options.length) return;
+    select.dataset.sig = sig;
     select.replaceChildren(new Option('메인 채팅과 동일', ''));
     for (const profile of profiles) select.add(new Option(profile.name, profile.id));
     if (selected && !profiles.some(p => p.id === selected)) {
