@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.198';
+const ISM_VERSION = '3.34.199';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1423,7 +1423,7 @@ const DETACHED_TIME_RULE = '- Start <sms> with [TIME: HH:MM] using the current d
 function phoneTimeRule(){return mainLinkEnabled()?TIME_RULE:DETACHED_TIME_RULE;}
 function detachedMessengerRule(){
     if(inheritanceEnabled())return 'Independent messenger: only interpersonal relationships are inherited from main RP. Do not infer current whereabouts, schedules, activities or distance from inherited relationships. Use original character settings, device time, and this messenger’s own established conversations/circumstances. Preserve only independently established distance until it changes; do not invent visits or reunions.';
-    return mainLinkEnabled()?'':'Independent messenger: established ongoing separation (distance, destination, duration, local time differences) remains in force unless the user or mutually confirmed events establish it ended. Device dates and unsupported character claims do not end it. No invented visits, returns, proximity or meetings; agreed or user-established meetings must respect known distance. Explicit independent user facts may update inherited context.';
+    return mainLinkEnabled()?'':'Independent messenger: established ongoing separation (distance, destination, duration) remains in force unless the user or mutually confirmed events establish it ended. Device dates and unsupported character claims do not end it. No invented visits, returns, proximity or meetings; agreed or user-established meetings must respect known distance. Explicit independent user facts may update inherited context.';
 }
 
 /** 이 대화방 사람들이 같이 있는 다른 대화방(단톡↔개인톡)의 최근 문자 — 말이 서로 어긋나지 않게 */
@@ -1552,12 +1552,14 @@ function timeContext(tid, now, historical=false) {
         return 'Time: actual device clock'+(tz?' ('+tz+')':'')+': '+fmtForPrompt(now)+'.'
             +(last?' Latest text in the current clock period: '+fmtForPrompt(last)+'.':'')
             +(changed?' Older messages may have a different clock basis; retain their conversation order and do not use old timestamps to override the current clock.':'')
-            +' This is the message timestamp, not evidence of anyone’s location. Use a character’s own local day/time for availability if established. Do not fast-forward or invent events.';
+            +' This is the message timestamp, not evidence of anyone’s location. In this independent messenger the device clock is also every character’s local time: ignore story/world time zones and time differences. Do not fast-forward or invent events.';
     }
     return `Time: story time is about ${fmtForPrompt(now)}` + (last ? `; the last text on ${userName()}'s phone was at ${fmtForPrompt(last)} (the clock can't go back)` : '') + '.';
 }
 
-const GROUP_PARTICIPATION_RULE='Each member has their own local time, commitments, phone habits, mood and relationships. People who have time and something to say can join the conversation naturally, including responding to other members. Someone sleeping, in class, working, training, occupied with plans or simply uninterested may leave the chat unread or read quietly while others talk.';
+const GROUP_PARTICIPATION_RULE_BASE='Each member has their own local time, commitments, phone habits, mood and relationships. People who have time and something to say can join the conversation naturally, including responding to other members. Someone sleeping, in class, working, training, occupied with plans or simply uninterested may leave the chat unread or read quietly while others talk.';
+// 독립 모드: 기기 시각 = 모두의 현지 시간 (시차 없음)
+function groupParticipationRule(){return mainLinkEnabled()?GROUP_PARTICIPATION_RULE_BASE:GROUP_PARTICIPATION_RULE_BASE.replace('their own local time, ','their own ');}
 const GROUP_FLOW_RULE='Group members have their own lives and relationships with one another beyond the user. They can address each other, bring up their own topics, joke, ask questions, coordinate plans, interrupt and double-text. Let back-and-forth exchanges unfold naturally over multiple turns when the topic and personalities support it, even without any new message from the user.';
 function groupSelectionRule(roster){
     return 'First output <responders>comma-separated roster numbers of the people who will participate in this reply window</responders>, or <responders>NONE</responders>. Numbers: '+roster.map((p,i)=>(i+1)+'='+p.name).join(', ')+'. Select only people who would actually send a text, react or perform an action in THIS room at that time. Others stay silent.';
@@ -1693,7 +1695,7 @@ function availabilityActive(r,revision,reference){
 function availabilityStateRule(people,allowed=null){
     const roster=people.map((p,i)=>!allowed||allowed.has(p.id)?(i+1)+'='+p.name:'').filter(Boolean).join(', ');
     if(!roster)return '';
-    return 'After the normal output, append <states>N:short state | remaining minutes | phone yes/no; N:short state | remaining minutes | phone yes/no</states> using these person numbers: '+roster+'. Before deciding who texts or when, simulate a plausible current activity and phone access for EVERY listed person, even non-writers, ineligible starters and when no room is selected. Their lives progress without user contact. Prioritize established facts and upcoming shared commitments; otherwise infer a tentative ordinary routine from each person’s occupation, personality, habits and own local time (or the configured clock as a flexible default, not a location claim). Lack of recent messages or direct observation is normal: choose a plausible routine state, busy or free, rather than unknown. Do not invent specific appointments, locations, companions or major events. Reserve unknown only for genuinely irreconcilable evidence or an unusable clock; unknown alone does not imply unavailability. Use these estimates for the reply/first-text decision, but phone access does not imply willingness to text. Record physical activity/phone access NOW, max 6 words; phone yes if they could glance at messages now, no if not. Estimate remaining minutes until it likely changes (1–1440, ? if unclear), measured from the current clock, not the reply time. Preserve the remaining duration of an active estimate unless new evidence changes it. Once it expires, infer a fresh plausible routine or transition without treating it as a confirmed event; do not perpetuate earlier sleep or busyness by default. Reassess availability then: either reply or initiate if natural, not automatically. Combine numbers only for supported shared activity AND end time; exceptions separate. New evidence overrides any estimate. Keep metadata and estimated end out of messages/reasons; brief current activity may explain silence.';
+    return 'After the normal output, append <states>N:short state | remaining minutes | phone yes/no; N:short state | remaining minutes | phone yes/no</states> using these person numbers: '+roster+'. Before deciding who texts or when, simulate a plausible current activity and phone access for EVERY listed person, even non-writers, ineligible starters and when no room is selected. Their lives progress without user contact. Prioritize established facts and upcoming shared commitments; otherwise infer a tentative ordinary routine from each person’s occupation, personality, habits and '+(mainLinkEnabled()?'own local time (or the configured clock as a flexible default, not a location claim)':'the device clock, which is everyone’s local time')+'. Lack of recent messages or direct observation is normal: choose a plausible routine state, busy or free, rather than unknown. Do not invent specific appointments, locations, companions or major events. Reserve unknown only for genuinely irreconcilable evidence or an unusable clock; unknown alone does not imply unavailability. Use these estimates for the reply/first-text decision, but phone access does not imply willingness to text. Record physical activity/phone access NOW, max 6 words; phone yes if they could glance at messages now, no if not. Estimate remaining minutes until it likely changes (1–1440, ? if unclear), measured from the current clock, not the reply time. Preserve the remaining duration of an active estimate unless new evidence changes it. Once it expires, infer a fresh plausible routine or transition without treating it as a confirmed event; do not perpetuate earlier sleep or busyness by default. Reassess availability then: either reply or initiate if natural, not automatically. Combine numbers only for supported shared activity AND end time; exceptions separate. New evidence overrides any estimate. Keep metadata and estimated end out of messages/reasons; brief current activity may explain silence.';
 }
 function availabilityHints(people,reference=availabilityClock()){
     const st=store(),key=relationshipStoreKey(),revision=availabilityRevision(st),records=st?.availabilityByMode?.[key];
@@ -1930,7 +1932,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
             'Rules:',
             `- Write only messages from ${names.join(' / ')} (names spelled exactly like that), one bubble per line as "Name: message". Everyone in the group is an equal member.`,
             '- Group flow: '+GROUP_FLOW_RULE,
-            '- '+GROUP_PARTICIPATION_RULE,
+            '- '+groupParticipationRule(),
             ...(replyDecision?(planned?[
                 'The existing reply-time decision permits only these members in this window: '+(members.filter(m=>planned.has(m.id)).map(m=>m.name).join(', ')||'NONE')+'. Other members must not text, react, change anything or leave in this window. Permitted members may still choose silence if circumstances changed.',
             ]:[groupSelectionRule(members)]):[]),
@@ -4787,7 +4789,7 @@ function pendingRetryPrompt(tid) {
         story?'Recent story evidence (may be incomplete):\n'+story:'',
         texts?'Recent messages in this chat (oldest to newest; Known only labels restrict each recipient):\n'+texts:'',
         routines,
-        ...(tc?.type==='group'?[GROUP_PARTICIPATION_RULE]:[]),
+        ...(tc?.type==='group'?[groupParticipationRule()]:[]),
         'Is at least one intended recipient now plausibly free and willing to answer? Respect established schedules and latest story/message facts. Past inferred activities beyond their estimated end are not evidence of continuing unavailability. Reassess using the current time; do not invent completed events or advance time.',
         'Output [READY] if someone plausibly can reply, or evidence is unclear (the full generator will decide). [WAIT] only if all relevant recipients are clearly still unavailable or not replying. [SEEN] only if clearly read but deliberately left unanswered; do not invent a read receipt. No actual messages.',
         tc?.type==='group'?groupReasonRule(members,'only if nobody replies now'):DECISION_REASON_RULE,
@@ -4906,8 +4908,8 @@ function detachedReplyPlanPrompt(tid,reference=Date.now()){
         routineHintsForCandidates(tc?[tc]:[]),
         texts?'Recent messages in this room:\n'+texts:'',
         cross?'Recent messages from connected rooms (obey knowledge labels):\n'+cross:'',
-        ...(tc?.type==='group'?[GROUP_PARTICIPATION_RULE,MENTION_STATE_RULE,groupSelectionRule(members),'Choose the earliest realistic reply window among individuals. Select only the members who would participate at that window, not everyone who might reply at a later time. The remaining members need individual non-response reasons even when some reply now.']:[]),
-        'Choose when at least one recipient would realistically check and answer, based on their own routine, obligations, local time and texting habits. If available now, output [REPLY_NOW]. Otherwise output [REPLY_AT: YYYY-MM-DD HH:mm] with the exact future date and 24-hour time on the DEVICE CLOCK shown above (convert from the character’s local time if different), within the next seven days. Choose a natural moment for them to check their phone, not automatically the start or end of a scheduled activity or a round clock time. Natural timing may vary with breaks, transitions, travel and mood; round times are fine when appropriate. Do not force delays, invent exact appointments or assume a task finishes on time. Temporary sleep, work or other limited access is NOT a final non-response: if they would plausibly answer once available, choose [REPLY_AT] using the estimated end or a realistic break/transition. Reserve [NO_REPLY] for someone who would not answer even when available, or [SEEN] only if deliberately left unanswered after reading. Never write actual messages.',
+        ...(tc?.type==='group'?[groupParticipationRule(),MENTION_STATE_RULE,groupSelectionRule(members),'Choose the earliest realistic reply window among individuals. Select only the members who would participate at that window, not everyone who might reply at a later time. The remaining members need individual non-response reasons even when some reply now.']:[]),
+        'Choose when at least one recipient would realistically check and answer, based on their own routine, obligations, the device clock (everyone’s local time) and texting habits. If available now, output [REPLY_NOW]. Otherwise output [REPLY_AT: YYYY-MM-DD HH:mm] with the exact future date and 24-hour time on the DEVICE CLOCK shown above (convert from the character’s local time if different), within the next seven days. Choose a natural moment for them to check their phone, not automatically the start or end of a scheduled activity or a round clock time. Natural timing may vary with breaks, transitions, travel and mood; round times are fine when appropriate. Do not force delays, invent exact appointments or assume a task finishes on time. Temporary sleep, work or other limited access is NOT a final non-response: if they would plausibly answer once available, choose [REPLY_AT] using the estimated end or a realistic break/transition. Reserve [NO_REPLY] for someone who would not answer even when available, or [SEEN] only if deliberately left unanswered after reading. Never write actual messages.',
         tc?.type==='group'?groupReasonRule(members,'for every recipient who will not write right now',true):DECISION_REASON_RULE,
         availabilityStateRule(members),
     ].filter(Boolean).join('\n');
@@ -5430,7 +5432,7 @@ async function maybeOfflineCatchup(st){
         }).join('\n');
         const prompt=[
             'Independent phone chats. The user did not access the app from '+toStamp(new Date(gap.from))+' to '+toStamp(new Date(gap.to))+' (device local time).',
-            'Select spontaneous text exchanges that would naturally have occurred DURING this past interval, not now. Respect individual local time, routines, sleep, work, personality and relationships. Ordinary silence is valid, even after hours away. Do not invent completed events or assume everyone wants to text.',
+            'Select spontaneous text exchanges that would naturally have occurred DURING this past interval, not now. Treat the device clock as everyone’s local time. Respect routines, sleep, work, personality and relationships. Ordinary silence is valid, even after hours away. Do not invent completed events or assume everyone wants to text.',
             'Private rooms require a natural reason to contact the user and physical separation. Groups may have exchanges among members even without the user. Do not invent user responses or unestablished facts; ignore other rooms’ messages unless the writers know them.',
             'Each selected room gets one natural exchange at a plausible timestamp within its listed earliest minute and the return minute. Do not force a message in every room. Select only listed eligible starters.',
             detachedMessengerRule(),routineHintsForCandidates(rooms.map(r=>r.c)),list,
