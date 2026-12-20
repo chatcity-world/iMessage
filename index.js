@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.205';
+const ISM_VERSION = '3.34.206';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9139,7 +9139,7 @@ function openTimeSheet(id) {
     $root.find('.ism-screen').append(`
 <div class="ism-sheet ism-rename" data-id="${esc(id)}">
   <div class="ism-sheet-box">
-    <div class="ism-sheet-preview">시간 바꾸기 · 이 문자부터 아래 문자들도 같이 옮겨져요</div>
+    <div class="ism-sheet-preview">시간 바꾸기 · 이어서 보낸 말풍선까지 같이 옮겨져요</div>
     <input class="ism-rename-in ism-time-in" type="datetime-local" value="${esc(m.time)}">
     <button data-a="settime">완료</button>
   </div>
@@ -9156,11 +9156,12 @@ function shiftTimeFrom(id, newStamp) {
     const from = fromStamp(th.messages[idx]?.time);
     if (idx < 0 || !from) return;
     const delta = to.getTime() - from.getTime();
-    for (let i = idx; i < th.messages.length; i++) {
+    // 이 말풍선 + 같은 사람이 바로 이어서 보낸 말풍선까지만 (다른 사람 말이 나오면 멈춤)
+    const sender = th.messages[idx].sender;
+    for (let i = idx; i < th.messages.length && th.messages[i].sender === sender; i++) {
         const d = fromStamp(th.messages[i].time);
         if (d) th.messages[i].time = toStamp(new Date(d.getTime() + delta));
     }
-    if (th.seenAt) { const d = fromStamp(th.seenAt); if (d && d >= from) th.seenAt = toStamp(new Date(d.getTime() + delta)); }
     // 바꾼 시간에 맞는 자리로 이동 (같은 시각이면 원래 순서 유지)
     const order = new Map(th.messages.map((m, i) => [m, i]));
     th.messages.sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')) || order.get(a) - order.get(b));
