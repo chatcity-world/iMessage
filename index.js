@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.206';
+const ISM_VERSION = '3.34.207';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1820,6 +1820,8 @@ function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined,group=n
     if(!th?.messages?.length)return false;
     const history=Array.isArray(th.replyReasonHistory)?th.replyReasonHistory:[];
     const entry={at:Date.now(),status,reason:typeof reason==='string'?reason.slice(0,100):''};
+    // 화면에 보일 시각: 연동 모드는 폰 시계(메인 채팅·문자 시간 기준), 독립 모드는 실제 시각
+    if(mainLinkEnabled())entry.clockAt=availabilityClock();
     const last=th.messages?.at(-1);
     const related=messageId===undefined?(last?.sender==='user'?last.id:null):messageId;
     if(related){
@@ -9363,7 +9365,7 @@ function replyReasonsHTML(history){
     if(!entries.length)return '<div class="ism-reasons-empty"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11.5a8 8 0 0 1-8 8 8.6 8.6 0 0 1-2.7-.45L5 20l.95-4.3A8 8 0 1 1 20 11.5Z"/><path d="M12 8v4l2.5 1.5"/></svg><strong>미응답 기록이 없어요</strong><span>답장이 오지 않은 경우에만 사유가 표시돼요.</span></div>';
     let html='',lastDate='';
     for(const e of entries.reverse()){
-        const day=replyReasonDate(e.at);
+        const day=replyReasonDate(e.clockAt??e.at);
         if(day!==lastDate){html+='<div class="ism-reasons-date">'+esc(day)+'</div>';lastDate=day;}
         if(Array.isArray(e.members)&&e.members.length){
             const members=e.members.map(m=>{
@@ -9372,11 +9374,11 @@ function replyReasonsHTML(history){
                     +(m.reason?'<p class="ism-reasons-text">'+esc(m.reason)+'</p>':'')+'</div>';
             }).join('');
             const note=e.reason&&!e.members.some(m=>m.reason)?'<p class="ism-reasons-text">'+esc(e.reason)+'</p>':'';
-            html+='<article class="ism-reasons-row ism-reasons-group"><div class="ism-reasons-rowhead"><span>미응답 '+e.members.length+'명</span><time>'+esc(fmtClock(new Date(e.at)))+'</time></div>'+note+members+'</article>';
+            html+='<article class="ism-reasons-row ism-reasons-group"><div class="ism-reasons-rowhead"><span>미응답 '+e.members.length+'명</span><time>'+esc(fmtClock(new Date(e.clockAt??e.at)))+'</time></div>'+note+members+'</article>';
             continue;
         }
         const due=Number.isFinite(e.dueAt)&&e.dueAt>0?new Date(e.dueAt):null;
-        html+='<article class="ism-reasons-row"><div class="ism-reasons-rowhead">'+replyReasonBadgeHTML(e.status,e.avail)+'<time>'+esc(fmtClock(new Date(e.at)))+'</time></div>'
+        html+='<article class="ism-reasons-row"><div class="ism-reasons-rowhead">'+replyReasonBadgeHTML(e.status,e.avail)+'<time>'+esc(fmtClock(new Date(e.clockAt??e.at)))+'</time></div>'
             +'<p class="ism-reasons-text'+(!e.reason?' is-empty':'')+'">'+esc(e.reason||'사유가 제공되지 않았어요.')+'</p>'
             +(due&&Number.isFinite(due.getTime())?'<div class="ism-reasons-due">답장 예정 · '+esc(replyReasonDate(e.dueAt)+' '+fmtClock(due))+'</div>':'')+'</article>';
     }
