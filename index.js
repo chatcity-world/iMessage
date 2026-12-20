@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.204';
+const ISM_VERSION = '3.34.205';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9161,6 +9161,9 @@ function shiftTimeFrom(id, newStamp) {
         if (d) th.messages[i].time = toStamp(new Date(d.getTime() + delta));
     }
     if (th.seenAt) { const d = fromStamp(th.seenAt); if (d && d >= from) th.seenAt = toStamp(new Date(d.getTime() + delta)); }
+    // 바꾼 시간에 맞는 자리로 이동 (같은 시각이면 원래 순서 유지)
+    const order = new Map(th.messages.map((m, i) => [m, i]));
+    th.messages.sort((a, b) => String(a.time || '').localeCompare(String(b.time || '')) || order.get(a) - order.get(b));
     persist();
     rerender();
 }
