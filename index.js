@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.208';
+const ISM_VERSION = '3.34.209';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -233,7 +233,7 @@ function aliasesOf(name) {
     return [...new Set([n, first, ...al].map(x => String(x).trim()).filter(x => x.length >= 2))];
 }
 
-/** 발음 키: 한글 표기와 영문 이름을 대충 맞춰보기 위한 자음 뼈대 (앤드류 ≈ Andrew, 클로드 ≈ Claude, 미아 ≈ Mia) */
+/** 발음 키: 한글 표기와 영문 이름을 대충 맞춰보기 위한 자음 뼈대 (샘 ≈ Sam, 클로드 ≈ Claude, 릴리 ≈ Lily) */
 const CHO = ['k', 'k', 'n', 'd', 'd', 'r', 'm', 'b', 'b', 's', 's', '', 'j', 'j', 'j', 'k', 'd', 'b', ''];
 const JONG = ['', 'k', 'k', 'k', 'n', 'n', 'n', 'd', 'r', 'k', 'm', 'b', 's', 'd', 'b', 'r', 'r', 'm', 'b', 's', 's', 's', 'n', 'd', 'j', 'k', 'd', 'b', ''];
 function phoneticKey(str) {
@@ -6429,7 +6429,7 @@ function textingCue(text, isUser = false) {
         const signal = /\b(?:buzz(?:ed|es|ing)?|vibrat(?:e[ds]?|ion[s]?|ing)|bzz+t+|ding(?:ed|s)?|ping(?:ed|s)?|lit\s+up|lights?\s+up|flashed|glowed|popped\s+up|appeared|arrived|came\s+in)\b|진동|알림음|울렸|울린|화면이\s*켜|화면에\s*떴/i;
         const message = /\b(?:texts?|messages?|sms|imessage|message\s+preview)\b|문자|메시지|메세지|카톡/i;
         const bt = [...text.matchAll(/^\s*`([^`\n]+)`[ \t]*$/gm)];
-        // "a quiet message from Andrew", "a text from Mia" 등. 발신자 앞 위치를 기억.
+        // "a quiet message from Sam", "a text from Lily" 등. 발신자 앞 위치를 기억.
         for (const m of lower.matchAll(/\b(?:text(?:\s+message)?|message|sms|imessage|notification|reply)\s+from\s+(?=[\p{L}\p{N}])/giu)) {
             const around = lower.slice(Math.max(0, m.index - 300), m.index + m[0].length + 180);
             if (!device.test(around) && !/\b(?:received|got|arrived|incoming|unread|read|opened|displayed|showed|appeared|sat|popped\s+up)\b/.test(around)) continue;
@@ -6715,8 +6715,8 @@ async function scanNpcs({ force = false } = {}) {
             'Exclude: unnamed people, celebrities, historical figures, animals, groups, organizations, places, and anyone only mentioned in passing with no relationship to the user.',
             `For each, give the name exactly as written in the story and a one-sentence profile in Korean (relationship to ${userName()}, personality, how they talk).`,
             noProfile.length ? `Also include these existing contacts if they appear (they need a profile): ${noProfile.join(', ')}.` : '',
-            'Output ONLY a JSON array inside <npcs></npcs>, e.g. <npcs>[{"name":"Mia","desc":"..."}]</npcs>. If none, output <npcs>[]</npcs>.',
-            `Then, for EVERY person (already known ones too: ${known.filter(x => x !== userName()).join(', ')}, and the new ones), list other spellings the story uses for them (e.g. Korean transliteration, nickname, first name) as a JSON object inside <aliases></aliases>, e.g. <aliases>{"Andrew Jones":["앤드류","Andy"],"Mia":["미아"]}</aliases>.`,
+            'Output ONLY a JSON array inside <npcs></npcs>, e.g. <npcs>[{"name":"Lily","desc":"..."}]</npcs>. If none, output <npcs>[]</npcs>.',
+            `Then, for EVERY person (already known ones too: ${known.filter(x => x !== userName()).join(', ')}, and the new ones), list other spellings the story uses for them (e.g. Korean transliteration, nickname, first name) as a JSON object inside <aliases></aliases>, e.g. <aliases>{"Sam Carter":["샘","Sammy"],"Lily":["릴리"]}</aliases>.`,
         ].join('\n');
         let raw = '';
         try { raw = String(await callRaw(prompt,{type:"NPC 감지"}) || ''); } catch (e) { noteApiError(e); return; }
