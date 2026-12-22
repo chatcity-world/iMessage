@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.209';
+const ISM_VERSION = '3.34.210';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -221,7 +221,7 @@ function groupThreads() {
     return st.groups.map(g => ({ id: 'grp:' + g.id, type: 'group', name: g.name, members: g.members, photo: g.photo }));
 }
 
-/** 이야기에서 쓰는 다른 표기(예: Andrew Jones → 앤드류) */
+/** 이야기에서 쓰는 다른 표기(예: Sam Carter → 샘) */
 function aliasesOf(name) {
     const n = String(name || '').trim();
     if (!n) return [];
@@ -3215,7 +3215,7 @@ function picAppearanceRule(tid) {
 }
 
 /** 사진 속 인물 외모 참고용 프사: 사진에 나오는 사람만 (음식·풍경·물건 사진엔 안 붙임)
- *  모델이 [PIC: Mia, 나 | 설명] 처럼 사진 속 사람을 적어줌. "none"이면 레퍼런스 없음 */
+ *  모델이 [PIC: Lily, 나 | 설명] 처럼 사진 속 사람을 적어줌. "none"이면 레퍼런스 없음 */
 async function picRefs(tid, senderId, desc) {
     const tc = contactById(tid);
     const sc = contactById(senderId);
@@ -3226,7 +3226,7 @@ async function picRefs(tid, senderId, desc) {
         for (const o of groupMembers(tc)) if (o.id !== senderId && o.name) pool.push({ name: o.name, src: faceOf(o.id, o.avatar) });
     } else if (tc && tc.id !== senderId) pool.push({ name: tc.name, src: faceOf(tc.id, tc.avatar) });
     pool.push({ name: un, src: faceOf('user', userAvatarUrl()) });
-    // 이 대화방에 없는 사람도 사진에 나올 수 있음 (갠톡에서 "미아랑 찍은 사진" 등) → 등록된 모든 인물
+    // 이 대화방에 없는 사람도 사진에 나올 수 있음 (갠톡에서 "릴리랑 찍은 사진" 등) → 등록된 모든 인물
     for (const o of visibleContacts()) if (o.name && !pool.some(pp => pp.name === o.name)) pool.push({ name: o.name, src: faceOf(o.id, o.avatar) });
     const raw = String(desc || '');
     const who = raw.match(/^\s*([^|]{1,120})\|/);
@@ -6393,7 +6393,7 @@ function pickSender(text, pos, msg) {
         const variants = new Set([full, ...full.split(/\s+/).filter(w => w.length >= 2), ...aliasesOf(p.name).map(a => a.toLowerCase())]);
         if (HANGUL.test(full) && !/\s/.test(full) && full.length === 3) variants.add(full.slice(1));
         for (const nm of variants) {
-            // "texted Mia", "messaged Andrew"처럼 키워드 바로 뒤 이름이 제일 확실
+            // "texted Lily", "messaged Sam"처럼 키워드 바로 뒤 이름이 제일 확실
             const j = lower.indexOf(nm, pos);
             if (j >= 0 && j - pos <= 30 && (!after || j - pos < afterDist)) { after = p; afterDist = j - pos; }
             const i = lower.lastIndexOf(nm, pos);
