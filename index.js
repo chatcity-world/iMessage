@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.211';
+const ISM_VERSION = '3.34.212';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -6669,6 +6669,62 @@ function npcKnown(name) {
     return ig.includes(`${key}|${n}`) || ig.includes(`global|${n}`);
 }
 
+/** 버튼으로만: 지금 캐릭터 카드(캐시트)에 이름이 나오는 인물을 이 캐릭터 전용 NPC로 등록 */
+let cardNpcScanning=false;
+async function scanCardNpcs(){
+    if(cardNpcScanning)return;
+    const resetBtn=()=>$('#ism_cardnpc').prop('disabled',false).text('캐시트에서 인물 찾기');
+    const chars=charContacts();
+    const text=chars.map(c=>{const t=cardText(c.chId).trim();return t?`[Card: ${c.origName||c.name}]\n${t.slice(0,12000)}`:'';}).filter(Boolean).join('\n\n');
+    if(!text){window.toastr?.warning?.('캐릭터 카드 내용이 없어요','iMessage');resetBtn();return;}
+    if(apiPaused()){window.toastr?.warning?.('API 오류로 잠시 쉬는 중이에요. 조금 뒤에 다시 눌러주세요','iMessage');resetBtn();return;}
+    cardNpcScanning=true;
+    const key=scopeKey();
+    try{
+        const s=settings();
+        const noProfile=s.npcs.filter(x=>x.name&&!x.desc&&(x.scope==='global'||x.scope===key)).map(x=>x.name);
+        const known=[userName(),...npcContacts().map(c=>c.name).filter(x=>!noProfile.includes(x))];
+        const prompt=[
+            'Character card:',text,'',
+            `The user is ${userName()}; never list the user.`,
+            `Already known (do NOT list): ${known.join(', ')}.`,
+            `List every NAMED individual person in this card whom ${userName()} could plausibly exchange text messages with. If the card describes several characters (an ensemble or group card), list each of them separately, including the main ones. If the card is about one character, do not list that character, only the other named people.`,
+            'Exclude: unnamed people, celebrities, historical figures, animals, groups, organizations and places.',
+            `For each, give the name exactly as written in the card and a one-sentence profile in Korean (relationship to ${userName()}, personality, how they talk).`,
+            noProfile.length?`Also include these existing contacts if they appear (they need a profile): ${noProfile.join(', ')}.`:'',
+            'Output ONLY a JSON array inside <npcs></npcs>, e.g. <npcs>[{"name":"Lily","desc":"..."}]</npcs>. If none, output <npcs>[]</npcs>.',
+            'Then list other spellings the card uses for each person (Korean transliteration, nickname, first name) as a JSON object inside <aliases></aliases>, e.g. <aliases>{"Sam Carter":["샘","Sammy"]}</aliases>.'
+        ].filter(Boolean).join('\n');
+        let raw='';
+        try{raw=String(await callRaw(prompt,{type:'캐시트 인물 찾기'})||'');}catch(e){noteApiError(e);window.toastr?.error?.('인물 찾기에 실패했어요','iMessage');return;}
+        if(scopeKey()!==key)return; // 그 사이 채팅이 바뀜
+        raw=raw.replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi,'');
+        const m=[...raw.matchAll(/<npcs>([\s\S]*?)<\/npcs>/gi)].pop()?.[1]??raw.replace(/<aliases>[\s\S]*?<\/aliases>/gi,'').match(/\[[\s\S]*\]/)?.[0];
+        let list;
+        try{list=JSON.parse(String(m||'').trim().replace(/^```(json)?|```$/g,''));if(!Array.isArray(list))throw 0;}catch{window.toastr?.error?.('응답을 읽지 못했어요. 다시 눌러주세요','iMessage');return;}
+        try{
+            const am=[...raw.matchAll(/<aliases>([\s\S]*?)<\/aliases>/gi)].pop()?.[1];
+            if(am){const obj=JSON.parse(am.trim().replace(/^```(json)?|```$/g,''));s.aliases||={};
+                for(const [k,v] of Object.entries(obj||{})){if(!Array.isArray(v))continue;const kk=String(k).trim().toLowerCase();s.aliases[kk]=[...new Set([...(s.aliases[kk]||[]),...v.map(x=>String(x).trim()).filter(Boolean)])].slice(0,8);}}
+        }catch{/* ignore */}
+        const added=[];
+        for(const item of list){
+            const name=String(item?.name||'').trim().slice(0,40);
+            const existing=s.npcs.find(x=>!x.desc&&x.name.trim().toLowerCase()===name.toLowerCase()&&(x.scope==='global'||x.scope===key));
+            if(existing){existing.desc=String(item?.desc||'').trim().slice(0,300);continue;}
+            if(!name||npcKnown(name))continue;
+            s.npcs.push({id:uid(),name,desc:String(item?.desc||'').trim().slice(0,300),image:'',scope:key||'global',scopeName:scopeLabel(),auto:true});
+            added.push(name);
+        }
+        save(); renderNpcSettings(); rerender();
+        if(added.length)window.toastr?.info?.(`연락처에 추가: ${added.join(', ')}`,'iMessage');
+        else window.toastr?.info?.('새로 추가할 인물이 없어요','iMessage');
+    }finally{
+        cardNpcScanning=false;
+        resetBtn();
+    }
+}
+
 /** 메인 채팅에 등장하는 이름 있는 인물을 NPC로 자동 등록 */
 // Persist the last scanned index plus a small tail of fingerprints for swipes/edits.
 function npcScanFingerprint(m) {
@@ -10440,6 +10496,7 @@ function buildSettings() {
     <div id="ism_me"></div>
     <div id="ism_chars"></div>
     <div id="ism_npcs"></div>
+    <button type="button" id="ism_cardnpc" class="ism-npc-add">캐시트에서 인물 찾기</button>
     <button type="button" id="ism_addnpc" class="ism-npc-add">+ 인물 추가</button>
     <input type="file" id="ism_npcfile" accept="image/*" hidden>
     <input type="file" id="ism_facefile" accept="image/*" hidden>
@@ -10524,6 +10581,11 @@ function buildSettings() {
     });
 
     // NPC
+    $('#ism_cardnpc').on('click', function () {
+        if (cardNpcScanning) return;
+        $(this).prop('disabled', true).text('찾는 중…');
+        scanCardNpcs();
+    });
     $('#ism_addnpc').on('click', () => {
         const key = scopeKey();
         s.npcs.push({ id: uid(), name: '', desc: '', image: '', scope: key || 'global', scopeName: scopeLabel() });

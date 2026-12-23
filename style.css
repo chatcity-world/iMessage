@@ -2462,3 +2462,5 @@ html.ism-open #slk-mobile-footer {
 }
 .ism-bn-back.ism-light { --ism-banner: rgba(236, 236, 236, 0.9); }
 .ism-bn-back.ism-dark { --ism-banner: rgba(52, 52, 54, 0.9); }
+
+#ism-settings .ism-npc-add + .ism-npc-add { margin-top: 8px; }
