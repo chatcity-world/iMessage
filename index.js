@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.210';
+const ISM_VERSION = '3.34.211';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -61,6 +61,7 @@ const defaultSettings = {
     aliases: {},
     charNames: {},
     charImages: {}, // iMessage 안에서만 쓰는 캐릭터 사진
+    hiddenChars: {}, // 연락처에서 숨긴 메인 캐릭터 (여러 명 카드인데 자동으로 못 잡은 경우)
     userImages: {}, // iMessage 안에서만 쓰는 내 프사 (페르소나별)
     userFaces: {}, charFaces: {}, // 사진 생성용 얼굴 (화면엔 안 보임)
     autoFirst: true, // 선톡 받기
@@ -289,6 +290,14 @@ function nameInText(name, text) {
 /** 카드 하나에 여러 명이 들어 있는 카드인가 (카드 속 인물 2명 이상 + 카드 이름이 한 사람 이름이 아님) */
 function isMultiCard(c) {
     if (!c || c.type !== 'char') return false;
+    if (settings().hiddenChars?.[c.id.slice(5)]) return true; // 사용자가 직접 숨긴 메인 캐릭터
+    return autoMultiCard(c);
+}
+/** 자동 판단: 카드 이름이나 카드 내용으로 여러 명 카드인지 */
+function autoMultiCard(c) {
+    if (!c || c.type !== 'char') return false;
+    // 카드 이름에 쉼표·&·+·and·x가 있으면 NPC 등록 여부와 상관없이 여러 명 카드
+    if (/[&,+]|\s(?:and|x)\s/i.test(String(c.origName || c.name))) return true;
     const t = cardText(c.chId);
     const inCard = npcContacts().filter(n => nameInText(n.name, t));
     if (inCard.length < 2) return false;
@@ -10560,6 +10569,17 @@ function buildSettings() {
         if (s.charImages) delete s.charImages[av];
         save(); renderNpcSettings(); rerender(); checkPfps();
     });
+    $('#ism_chars').on('click', '.ism-char-hide', function () {
+        const av = String($(this).closest('.ism-npc').data('av'));
+        if (!confirm('이 메인 캐릭터를 연락처에서 숨길까요? 여러 명이 들어 있는 카드라면 NPC만 남아요. 나중에 다시 보이게 할 수 있어요.')) return;
+        s.hiddenChars ||= {}; s.hiddenChars[av] = true;
+        save(); renderNpcSettings(); rerender();
+    });
+    $('#ism_chars').on('click', '.ism-char-unhide', function () {
+        const av = String($(this).closest('.ism-npc').data('av'));
+        if (s.hiddenChars) delete s.hiddenChars[av];
+        save(); renderNpcSettings(); rerender();
+    });
     $('#ism_chars').on('click', '.ism-char-imgclear', async function () {
         const av=String($(this).closest('.ism-npc').data('av'));
         const c=contactById('char:'+av); if(!c)return;
@@ -10658,8 +10678,16 @@ function renderMeSettings() {
 }
 
 function renderCharSettings() {
-    const list = charContacts().filter(c => !isMultiCard(c));
-    $('#ism_chars').html(list.map(c => `
+    const list = charContacts().filter(c => !autoMultiCard(c));
+    $('#ism_chars').html(list.map(c => { const hidden = !!settings().hiddenChars?.[c.id.slice(5)]; return hidden ? `
+<div class="ism-npc dim" data-av="${esc(c.id.slice(5))}">
+  <div class="ism-npc-top">
+    <div class="ism-npc-img"><img src="${esc(c.avatar)}"></div>
+    <input class="text_pole" value="${esc(c.origName)}" disabled>
+    <span class="ism-main-badge">숨김</span>
+  </div>
+  <div class="ism-npc-actions"><button type="button" class="ism-npc-btn ism-char-unhide">다시 보이기</button></div>
+</div>` : `
 <div class="ism-npc" data-av="${esc(c.id.slice(5))}">
   <div class="ism-npc-top">
     <div class="ism-npc-img ism-char-img" title="사진 변경"><img src="${esc(c.avatar)}"><span class="ism-npc-cam">사진</span></div>
@@ -10668,7 +10696,8 @@ function renderCharSettings() {
   </div>
   ${faceChip(c.id, settings().charFaces?.[c.id.slice(5)])}
   ${hasRealAvatar(c.avatar) || settings().charImages?.[c.id.slice(5)] ? `<div class="ism-npc-actions">${hasRealAvatar(c.avatar) ? '<button type="button" class="ism-npc-btn ism-char-imgclear">사진 지우기</button>' : ''}${settings().charImages?.[c.id.slice(5)] ? '<button type="button" class="ism-npc-btn ism-char-imgdel">원래 프사로</button>' : ''}</div>` : ''}
-</div>`).join(''));
+  <div class="ism-npc-actions"><button type="button" class="ism-npc-btn danger ism-char-hide">메인 캐릭터 숨기기</button></div>
+</div>`; }).join(''));
 }
 
 function renderNpcSettings() {
