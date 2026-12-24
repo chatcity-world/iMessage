@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.213';
+const ISM_VERSION = '3.34.214';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -8216,7 +8216,7 @@ function captureRange(messages,anchor,end){
     return a<0||b<0?[]:messages.slice(Math.min(a,b),Math.max(a,b)+1);
 }
 const CAPTURE_KO_PARTICLES='이랑|이가|이는|이를|이도|이만|이한테|이에게|이의|에게서|한테서|께서|으로부터|에게|한테|으로|아|야|이|가|은|는|을|를|의|께|와|과|랑|도|만|님|씨|로|처럼|보고|보다';
-// 받침 있는 이름을 '유저'로 바꿀 때 뒤에 붙은 조사를 받침 없는 말에 맞게 고침 (지민아 → 유저야, 지민이가 → 유저가)
+// 받침 있는 이름을 '유저'로 바꿀 때 뒤에 붙은 조사를 받침 없는 말에 맞게 고침 (민준아 → 유저야, 민준이가 → 유저가)
 const CAPTURE_KO_FIX={'이랑':'랑','이가':'가','이는':'는','이를':'를','이도':'도','이만':'만','이한테':'한테','이에게':'에게','이의':'의','아':'야','이':'가','은':'는','을':'를','과':'와','으로':'로'};
 function hasBatchim(word){const c=String(word||'').slice(-1).charCodeAt(0)-0xAC00;return c>=0&&c<=11171&&c%28!==0;}
 function captureNameText(value,names){
@@ -8239,7 +8239,7 @@ function captureUserNames(){
     const al=aliasesOf(name).filter(a=>a!==name&&a!==first&&!otherAll.has(a.toLowerCase()));
     return [name,...(first!==name&&first.length>=2&&!others.includes(first.toLowerCase())?[first]:[]),...al];
 }
-/** 화면 글자 중 발음이 유저 이름과 같은 다른 표기 찾기 (Jimin ↔ 지민, 서연 ↔ Seoyeon) */
+/** 화면 글자 중 발음이 유저 이름과 같은 다른 표기 찾기 (Minjun ↔ 민준, 서연 ↔ Seoyeon) */
 function capturePhoneticNames(text,names){
     const keys=new Set(names.map(phoneticKey).filter(k=>k.length>=2));
     if(!keys.size)return [];
