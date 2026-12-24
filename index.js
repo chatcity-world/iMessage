@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.214';
+const ISM_VERSION = '3.34.215';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -2985,6 +2985,8 @@ function cleanReply(raw, tid, { allowUser = false, strictGroup = false } = {}) {
             if (ut) out.push({ text: ut, tr: utr, sender: 'user' });
             continue;
         }
+        // 줄 앞 목록 기호(- • * 1. 1)) 먼저 떼기: "- Name: 말" 형식도 이름을 읽게
+        line = line.replace(/^(?:[-•*·]+|\d{1,2}[.)])\s+/, '');
         // 이름 접두어
         const pm = line.match(/^\**([^:：\n]{1,40}?)\**\s*[:：]\s*(.*)$/);
         if (pm) {
@@ -3039,6 +3041,15 @@ function cleanReply(raw, tid, { allowUser = false, strictGroup = false } = {}) {
             tr = stripLine(parts.slice(1).join(' ')).replace(/^[(（]|[)）]$/g, '').trim();
         }
         text = stripLine(text);
+        // 확장이 대화 기록에 붙이는 메모를 모델이 따라 쓴 경우 지움 ([direct mention: …], [ID: …], [15:34] 등)
+        const dropTags = x => String(x || '').replace(/\s*\[(?:direct mention|message ID|ID)\s*:[^\]]*\]/gi, '').replace(/\s*\[(?:\d{4}-\d{2}-\d{2}[^\]]*|\d{1,2}:\d{2})\]/g, '').replace(/\s*\(in group chat "[^"]*"\)/gi, '').trim();
+        text = dropTags(text); tr = dropTags(tr);
+        // 그래도 말풍선이 "멤버 이름: 말"로 시작하면 그 사람 말풍선으로
+        if (isGroup && !replyTo) {
+            const pm2 = text.match(/^([^:：\n]{1,40}?)\s*[:：]\s+(.+)$/);
+            const who2 = pm2 && (members.find(m => m.name.toLowerCase() === pm2[1].trim().toLowerCase()) || members.find(m => nameMatches(m.name, pm2[1].trim())));
+            if (who2 && !leaving.has(who2.id)) { sender = who2.id; text = pm2[2].trim(); const tm = tr.match(/^([^:：\n]{1,40}?)\s*[:：]\s+(.+)$/); if (tm) tr = tm[2].trim(); }
+        }
         if (!text) continue;
         const prev = out[out.length - 1];
         if (en && !replyTo && !tr && prev && !prev.wallpaperAction && !prev.groupAction && !prev.leave && !prev.tr && HANGUL.test(text) && !LATIN.test(text.replace(/[ㅋㅎㅠㅜ]/g, ''))) {
