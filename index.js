@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.215';
+const ISM_VERSION = '3.34.216';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1769,6 +1769,14 @@ function rememberAvailability(snapshot,states,writers=[]){
         (r.wallAt<=wallAt&&r.assessment!=='unknown'&&!availabilityActive(r,revision,at))){delete records[id];changed=true;}
     return changed;
 }
+/** 모델 답에 말풍선도, 미응답 표시도, 사유도 없는지 (상태만 온 경우 등) */
+function emptyModelReply(raw,roster){
+    const part=roster?splitGroupSelection(raw,roster):{text:raw,selected:null};
+    if(Array.isArray(part.selected)&&!part.selected.length)return false; // 아무도 답 안 하기로 정함
+    const d=splitDecisionReason(part.text);
+    if(d.reason||/\[(NO_REPLY|SEEN|NOT_FOR_USER|REACT\s*:)/i.test(d.text))return false;
+    return !extractBody(d.text).replace(/<\/?[a-z_]+[^>]*>/gi,'').replace(/\[TIME:[^\]]*\]/gi,'').trim();
+}
 function splitDecisionReason(raw) {
     const memberReasons=new Map(),states=new Map();
     let reason='';
@@ -2113,14 +2121,49 @@ async function callConnectionProfile(prompt, image, rec) {
         dlog('connection profile request', profile.name, profile.model || '(default model)');
         // Slow responses are still live requests. Never abandon a valid reply
         // or send a duplicate request just because local time has passed.
-        const result = await service.sendRequest(id, input, maxTokens, { stream: false, extractData: true, includePreset: true, includeInstruct: false });
+        let result;
+        for (let attempt = 0; ; attempt++) {
+            try { result = await profileRequest(service, id, input, maxTokens); break; }
+            catch (e) {
+                // 연결이 중간에 끊긴 경우(Load failed 등)만 한 번 더
+                const msg = String(e?.cause?.message || e?.message || e);
+                if (attempt >= 1 || !/load failed|failed to fetch|networkerror|network error|connection (?:reset|lost|closed)|socket|econnreset|terminated|aborted/i.test(msg)) throw e;
+                dlog('connection lost, retry once', msg.slice(0, 80));
+                await sleep(1500);
+            }
+        }
         recordProviderUsage(rec,result);
         if (typeof result?.content !== 'string') throw new Error('연결 프로필 응답이 올바르지 않아요.');
+        let content = result.content;
+        // 모델이 답장을 생각 부분 안에 써버린 경우: 실제 답 칸에 문자가 없으면 생각 부분의 <sms>를 씀
+        const thought = String(result.reasoning || '');
+        if (!/<sms>/i.test(content) && /<sms>[\s\S]*?<\/sms>/i.test(thought)) {
+            content = [...thought.matchAll(/<sms>[\s\S]*?<\/sms>/gi)].pop()[0] + '\n' + content;
+            dlog('reply found in reasoning');
+        }
         dlog('connection profile success', profile.name, profile.model || '(default model)');
-        return result.content;
+        return content;
     } catch (e) {
         throw new Error(String(e?.cause?.message || e?.message || e));
     }
+}
+/** 연결 프로필 요청: 메인 채팅처럼 조금씩 받아서(스트리밍) 오래 생각해도 연결이 끊기지 않게. 안 되면 한 번에 받기 */
+async function profileRequest(service, id, input, maxTokens) {
+    let streamed = await service.sendRequest(id, input, maxTokens, { stream: true, extractData: true, includePreset: true, includeInstruct: false });
+    if (typeof streamed === 'function') streamed = streamed();
+    if (streamed && typeof streamed[Symbol.asyncIterator] === 'function') {
+        let text = '', reasoning = '';
+        for await (const chunk of streamed) {
+            const t = typeof chunk === 'string' ? chunk : String(chunk?.text ?? '');
+            if (t) text = t.startsWith(text) ? t : text + t;
+            const r = chunk?.state?.reasoning ?? chunk?.reasoning;
+            if (typeof r === 'string' && r) reasoning = r.startsWith(reasoning) ? r : reasoning + r;
+        }
+        return { content: text, reasoning };
+    }
+    if (streamed && typeof streamed.content === 'string') return streamed;
+    // 스트리밍을 못 쓰는 연결이면 예전처럼 한 번에 받기
+    return service.sendRequest(id, input, maxTokens, { stream: false, extractData: true, includePreset: true, includeInstruct: false });
 }
 
 async function callQuiet(prompt, forceChId, image, meta={type:'이미지 설명'}) {
@@ -4173,7 +4216,7 @@ async function runPhoneJob(job) {
                 let prompt = buildQuietPrompt(job.tid, job.task,promptSections,job);
                 let stateSnapshot=!job.offline&&!job.fixedLines&&job_allowsNoReply(job)?availabilitySnapshot(availabilityRoster(job.tid),availabilityClock(),job.tid):null;
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
-                let raw;
+                let raw, usedPrompt=prompt, usedSections=promptSections, usedPhoto=photoData;
                 try {
                     // 사진: 프리셋 없는 생성은 이미지를 못 붙이니 Codex 플러그인이 있으면 Codex가 보고 설명 → 글로 넘김
                     // (플러그인이 없을 때만 기존 방식으로 사진을 직접 보냄. 그 API가 거부한 적 있으면 바로 대신 보기로)
@@ -4200,7 +4243,14 @@ async function runPhoneJob(job) {
                     let p2 = buildQuietPrompt(job.tid, job.task,retrySections,job);
                     if(stateSnapshot)stateSnapshot=availabilitySnapshot(availabilityRoster(job.tid),availabilityClock(),job.tid);
                     if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
+                    usedPrompt=p2; usedSections=retrySections; usedPhoto=null;
                     raw = String(await callTexts(job.tid, p2, null,retrySections,job.fixedLines,job.task,job) || '');
+                }
+                // 답장도 미응답 표시도 없이 상태만 오면(형식을 반만 지킴) 한 번 더 요청
+                if(!job.fixedLines&&emptyModelReply(raw,groupResult?.roster)&&mainLinkJobValid(job)){
+                    dlog('empty reply, retry once');
+                    try{const again=String(await callTexts(job.tid,usedPrompt,usedPhoto,usedSections,job.fixedLines,job.task,job)||'');if(!emptyModelReply(again,groupResult?.roster))raw=again;}
+                    catch(e){dlog('empty retry fail',String(e?.message||e).slice(0,80));}
                 }
                 if(!mainLinkJobValid(job)||!pfpJobValid(job)||(job.retryCheck&&!pendingRetryValid(job))){setTyping(job.tid,false);continue;}
                 const idleAllowed=idleJobStarters(job);
