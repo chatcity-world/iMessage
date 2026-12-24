@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.212';
+const ISM_VERSION = '3.34.213';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -8215,23 +8215,51 @@ function captureRange(messages,anchor,end){
     const a=messages.findIndex(m=>m.id===anchor),b=messages.findIndex(m=>m.id===end);
     return a<0||b<0?[]:messages.slice(Math.min(a,b),Math.max(a,b)+1);
 }
+const CAPTURE_KO_PARTICLES='이랑|이가|이는|이를|이도|이만|이한테|이에게|이의|에게서|한테서|께서|으로부터|에게|한테|으로|아|야|이|가|은|는|을|를|의|께|와|과|랑|도|만|님|씨|로|처럼|보고|보다';
+// 받침 있는 이름을 '유저'로 바꿀 때 뒤에 붙은 조사를 받침 없는 말에 맞게 고침 (지민아 → 유저야, 지민이가 → 유저가)
+const CAPTURE_KO_FIX={'이랑':'랑','이가':'가','이는':'는','이를':'를','이도':'도','이만':'만','이한테':'한테','이에게':'에게','이의':'의','아':'야','이':'가','은':'는','을':'를','과':'와','으로':'로'};
+function hasBatchim(word){const c=String(word||'').slice(-1).charCodeAt(0)-0xAC00;return c>=0&&c<=11171&&c%28!==0;}
 function captureNameText(value,names){
     let text=String(value||'');
     for(const name of [...new Set(names.filter(Boolean))].sort((a,b)=>b.length-a.length)){
+        const ko=HANGUL.test(name);
         // Match Korean particles/vocatives, including compound particles.
-        const suffix=/[\uAC00-\uD7A3]/.test(name)?'(?=$|[^\\p{L}\\p{N}]|(?:이랑|에게서|한테서|께서|으로부터|에게|한테|으로|아|야|이|가|은|는|을|를|의|께|와|과|랑|도|만|님|씨|로|처럼|보고|보다)(?=$|[^\\p{L}\\p{N}]))':'(?=$|[^\\p{L}\\p{N}])';
-        text=text.replace(new RegExp('(^|[^\\p{L}\\p{N}])'+reEsc(name)+suffix,'giu'),(_,prefix)=>prefix+'user');
+        const suffix=ko?'(?=$|[^\\p{L}\\p{N}]|(?:'+CAPTURE_KO_PARTICLES+')(?=$|[^\\p{L}\\p{N}]))':'(?=$|[^\\p{L}\\p{N}])';
+        const mark=ko&&hasBatchim(name)?'\uE000':ko?'유저':'user';
+        text=text.replace(new RegExp('(^|[^\\p{L}\\p{N}])'+reEsc(name)+suffix,'giu'),(_,prefix)=>prefix+mark);
     }
+    if(text.includes('\uE000'))text=text.replace(new RegExp('\uE000('+Object.keys(CAPTURE_KO_FIX).sort((a,b)=>b.length-a.length).join('|')+')?(?=$|[^\\p{L}\\p{N}])','gu'),(_,p)=>'유저'+(p?CAPTURE_KO_FIX[p]:'')).replace(/\uE000/g,'유저');
     return text;
 }
 function captureUserNames(){
     const name=userName(),first=String(name).trim().split(/\s+/)[0];
     const others=peopleContacts().map(p=>String(p.name).toLowerCase().split(/\s+/)[0]);
-    return [name,...(first!==name&&first.length>=2&&!others.includes(first.toLowerCase())?[first]:[])];
+    const otherAll=new Set(peopleContacts().flatMap(p=>aliasesOf(p.name)).map(x=>String(x).toLowerCase()));
+    // 확장이 배운 다른 표기(한글 이름·별명)도 같이. 다른 사람 이름과 겹치는 표기는 뺌
+    const al=aliasesOf(name).filter(a=>a!==name&&a!==first&&!otherAll.has(a.toLowerCase()));
+    return [name,...(first!==name&&first.length>=2&&!others.includes(first.toLowerCase())?[first]:[]),...al];
+}
+/** 화면 글자 중 발음이 유저 이름과 같은 다른 표기 찾기 (Jimin ↔ 지민, 서연 ↔ Seoyeon) */
+function capturePhoneticNames(text,names){
+    const keys=new Set(names.map(phoneticKey).filter(k=>k.length>=2));
+    if(!keys.size)return [];
+    // 다른 사람 이름과 발음이 같으면 헷갈리니 발음으로는 찾지 않음
+    if(peopleContacts().some(p=>aliasesOf(p.name).some(a=>keys.has(phoneticKey(a)))))return [];
+    const nameKo=names.some(n=>HANGUL.test(n)),nameEn=names.some(n=>!HANGUL.test(n)&&/[a-z]/i.test(n));
+    const found=new Set(),particle=new RegExp('^(?:'+CAPTURE_KO_PARTICLES+')$');
+    for(const w of String(text||'').match(/[\uAC00-\uD7A3]+|[A-Za-z]+/g)||[]){
+        if(HANGUL.test(w)){
+            if(nameKo&&!nameEn)continue;
+            for(let i=2;i<=Math.min(w.length,4);i++){const head=w.slice(0,i),rest=w.slice(i);if((!rest||particle.test(rest))&&keys.has(phoneticKey(head))){found.add(head);break;}}
+        }else if(w.length>=2&&!nameEn&&keys.has(phoneticKey(w)))found.add(w);
+    }
+    return [...found].filter(x=>!names.includes(x));
 }
 function maskCaptureName(root){
-    const names=captureUserNames(),walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
-    while(walker.nextNode()){const n=walker.currentNode;if(!n.parentElement?.closest('svg,style,script'))n.nodeValue=captureNameText(n.nodeValue,names);}
+    const names=captureUserNames();
+    const all=[...names,...capturePhoneticNames(root.textContent,names)];
+    const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+    while(walker.nextNode()){const n=walker.currentNode;if(!n.parentElement?.closest('svg,style,script'))n.nodeValue=captureNameText(n.nodeValue,all);}
 }
 function captureView(){return $root?.find('.ism-v-thread')[0];}
 function captureValid(s){return captureState===s&&s.store===store()&&s.tid===currentThread&&view==='thread';}
