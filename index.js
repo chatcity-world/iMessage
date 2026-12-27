@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.216';
+const ISM_VERSION = '3.34.217';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1760,7 +1760,10 @@ function rememberAvailability(snapshot,states,writers=[]){
         }else{
             const phoneRaw=String(value||'').split('|')[2]||'';
             const phone=/\byes\b/i.test(phoneRaw)?true:/\bno\b/i.test(phoneRaw)?false:undefined;
-            records[id]={state:estimate.state,phone,at,until:at+estimate.minutes*60000,wallAt,revision,tid,name:contactById(id)?.name||'',mainLen:mainLinkEnabled()?linkedMainChat().length:undefined,writer:writersSet.has(id)||undefined};changed=true;
+            // 메인 연동: 메인 채팅 때문에 다시 판단했는데 폰 볼 수 있는지가 그대로면 원래 끝나는 시간 유지
+            const prev=records[id];
+            const keepUntil=mainLinkEnabled()&&prev?.state&&typeof prev.phone==='boolean'&&prev.phone===phone&&prev.until>at&&prev.revision===revision&&availabilityStoryChanged(prev);
+            records[id]={state:estimate.state,phone,at,until:keepUntil?prev.until:at+estimate.minutes*60000,wallAt,revision,tid,name:contactById(id)?.name||'',mainLen:mainLinkEnabled()?linkedMainChat().length:undefined,writer:writersSet.has(id)||undefined};changed=true;
         }
     }
     // Bounded per mailbox, no accumulated state history. Do not delete a record
@@ -1768,6 +1771,19 @@ function rememberAvailability(snapshot,states,writers=[]){
     for(const [id,r] of Object.entries(records))if(!contactById(id)||r.revision!==revision||
         (r.wallAt<=wallAt&&r.assessment!=='unknown'&&!availabilityActive(r,revision,at))){delete records[id];changed=true;}
     return changed;
+}
+/** 메인 연동 모드: 답할 사람 전원이 '폰 못 봄' 상태(끝나기 전)면 AI한테 묻지 않고 미응답으로. 상태가 끝나면 미응답 재시도가 판단 */
+function linkedBusyGate(tid,roster){
+    if(!mainLinkEnabled())return null;
+    const ids=(roster?roster.map(p=>p.id):threadPeople(tid)).filter(id=>id&&id!=='user');
+    if(!ids.length)return null;
+    // 단톡에서 @멘션하면 상태를 다시 확인하게 둠 (멘션 규칙 유지)
+    if(roster){const last=[...(thread(tid)?.messages||[])].reverse().find(m=>m.sender==='user');if(last&&/@\S/.test(String(last.text||'')))return null;}
+    if(!ids.every(id=>personPhoneFree(id)===false))return null;
+    const recs=store()?.availabilityByMode?.[relationshipStoreKey()]||{};
+    const fmt=t=>{const d=new Date(t);return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');};
+    const why=ids.map(id=>{const r=recs[id];return (roster?(contactById(id)?.name||'')+': ':'')+String(r?.state||'')+(r?.until?' ('+fmt(r.until)+'까지)':'');}).join(', ');
+    return {raw:(roster?'<responders>none</responders>\n':'')+'[NO_REPLY]\n<reason>'+('폰 못 보는 상태 유지 중 — '+why).slice(0,120)+'</reason>',log:why};
 }
 /** 모델 답에 말풍선도, 미응답 표시도, 사유도 없는지 (상태만 온 경우 등) */
 function emptyModelReply(raw,roster){
@@ -4217,7 +4233,9 @@ async function runPhoneJob(job) {
                 let stateSnapshot=!job.offline&&!job.fixedLines&&job_allowsNoReply(job)?availabilitySnapshot(availabilityRoster(job.tid),availabilityClock(),job.tid):null;
                 if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
                 let raw, usedPrompt=prompt, usedSections=promptSections, usedPhoto=photoData;
-                try {
+                const busyGate=!job.fixedLines&&!job.idleStarters&&!job.pfpSenders&&job_allowsNoReply(job)?linkedBusyGate(job.tid,groupResult?.roster):null;
+                if(busyGate){dlog('linked busy gate → no request',busyGate.log.slice(0,100));raw=busyGate.raw;}
+                else try {
                     // 사진: 프리셋 없는 생성은 이미지를 못 붙이니 Codex 플러그인이 있으면 Codex가 보고 설명 → 글로 넘김
                     // (플러그인이 없을 때만 기존 방식으로 사진을 직접 보냄. 그 API가 거부한 적 있으면 바로 대신 보기로)
                     if (photoData && (picPlugin || apiNoVisionGet() || (!mainLinkEnabled()&&!settings().connectionProfile))) throw new Error('describe photo instead');
