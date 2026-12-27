@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.218';
+const ISM_VERSION = '3.34.219';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1699,7 +1699,8 @@ function availabilityStoryChanged(r){
 }
 function availabilityActive(r,revision,reference){
     return !!(r?.state&&r.revision===revision&&Number.isFinite(r.at)&&Number.isFinite(r.until)&&
-        reference>=r.at&&r.until>r.at&&r.until-r.at<=AVAILABILITY_MAX_MIN*60000&&reference<r.until&&!availabilityStoryChanged(r));
+        // 메인 연동: 문자를 지우거나 시간을 바꿔서 시계가 상태 시작보다 앞으로 가도, 끝나는 시간 전이면 그 상태 유지
+        (reference>=r.at||mainLinkEnabled())&&r.until>r.at&&r.until-r.at<=AVAILABILITY_MAX_MIN*60000&&reference<r.until&&!availabilityStoryChanged(r));
 }
 function availabilityStateRule(people,allowed=null){
     const roster=people.map((p,i)=>!allowed||allowed.has(p.id)?(i+1)+'='+p.name:'').filter(Boolean).join(', ');
@@ -1715,7 +1716,7 @@ function availabilityHints(people,reference=availabilityClock()){
         // Expired, legacy (no end), rewind and superseded-story states are never
         // supplied to another model. Time passing alone requires no API request.
         if(!availabilityActive(r,revision,reference))continue;
-        const age=Math.floor((reference-r.at)/60000);
+        const age=Math.max(0,Math.floor((reference-r.at)/60000));
         const remaining=Math.ceil((r.until-reference)/60000);
         const k=JSON.stringify([r.state,age,r.until]);
         if(!groups.has(k))groups.set(k,{state:r.state,age,remaining,names:[]});
