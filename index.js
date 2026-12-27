@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.217';
+const ISM_VERSION = '3.34.218';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4231,7 +4231,7 @@ async function runPhoneJob(job) {
                 const promptSections=[];
                 let prompt = buildQuietPrompt(job.tid, job.task,promptSections,job);
                 let stateSnapshot=!job.offline&&!job.fixedLines&&job_allowsNoReply(job)?availabilitySnapshot(availabilityRoster(job.tid),availabilityClock(),job.tid):null;
-                if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). Look at it and react to what is actually in it, in character.\n- Before the messages, inside <sms>, write one line: [PHOTO: short English description of the photo] (not shown to anyone).\n]`);
+                if (photoData) prompt = prompt.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO (attached image). A photo is just another text: it does not make anyone able to check the phone. Decide exactly as for any text; if they cannot check the phone now, output the no-reply decision as usual. Only if they do reply, react to what is actually in the photo, in character.\n- Whether or not anyone replies, write one line: [PHOTO: short English description of the photo] (not shown to anyone; inside <sms> if replying, otherwise on its own line).\n]`);
                 let raw, usedPrompt=prompt, usedSections=promptSections, usedPhoto=photoData;
                 const busyGate=!job.fixedLines&&!job.idleStarters&&!job.pfpSenders&&job_allowsNoReply(job)?linkedBusyGate(job.tid,groupResult?.roster):null;
                 if(busyGate){dlog('linked busy gate → no request',busyGate.log.slice(0,100));raw=busyGate.raw;}
@@ -4260,7 +4260,7 @@ async function runPhoneJob(job) {
                     const retrySections=[];
                     let p2 = buildQuietPrompt(job.tid, job.task,retrySections,job);
                     if(stateSnapshot)stateSnapshot=availabilitySnapshot(availabilityRoster(job.tid),availabilityClock(),job.tid);
-                    if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  React to what is actually in the photo, in character.\n]`);
+                    if (seen) p2 = p2.replace(/\]\s*$/, `- ${userName()} just sent a PHOTO. What is in it: ${seen}\n  A photo is just another text: it does not make anyone able to check the phone. Decide exactly as for any text. Only if they do reply, react to what is actually in the photo, in character.\n]`);
                     usedPrompt=p2; usedSections=retrySections; usedPhoto=null;
                     raw = String(await callTexts(job.tid, p2, null,retrySections,job.fixedLines,job.task,job) || '');
                 }
