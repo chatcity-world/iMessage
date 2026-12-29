@@ -2464,3 +2464,11 @@ html.ism-open #slk-mobile-footer {
 .ism-bn-back.ism-dark { --ism-banner: rgba(52, 52, 54, 0.9); }
 
 #ism-settings .ism-npc-add + .ism-npc-add { margin-top: 8px; }
+
+/* 시간 넘기기 (+ 메뉴, 메인 연동) */
+#ism-root .ism-plusmenu .ism-pm-time { display: block; margin-top: 2px; font-size: 13px; color: #8e8e93; }
+#ism-root .ism-clock .ism-clock-quick { display: flex; border-top: .5px solid var(--ism-line); }
+#ism-root .ism-clock .ism-clock-quick button { flex: 1; padding: 12px 4px; font-size: 16px; }
+#ism-root .ism-clock .ism-clock-quick button + button { border-top: 0; border-left: .5px solid var(--ism-line); }
+#ism-root .ism-clock .ism-clock-next { font-size: 16px; border-top: .5px solid var(--ism-line); }
+#ism-root .ism-clock .ism-clock-next:disabled { color: #8e8e93; }

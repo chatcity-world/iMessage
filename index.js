@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.219';
+const ISM_VERSION = '3.34.220';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -790,11 +790,11 @@ function storyNow() {
     const s = settings();
     const mode=effectiveTimeMode();
     if (mode === 'real') return new Date();
-    if (mode === 'manual') {
-        const d = fromStamp(s.manualTime);
-        if (d) return d;
-    }
-    return detectStoryTime() || lastMessageTime() || new Date();
+    let t = mode === 'manual' ? (fromStamp(s.manualTime) || null) : null;
+    t = t || detectStoryTime() || lastMessageTime() || new Date();
+    // 메인 연동: + 메뉴에서 넘긴 폰 시간이 더 늦으면 그 시간
+    const pc = mainLinkEnabled() ? Number(store()?.phoneClockAt) : NaN;
+    return Number.isFinite(pc) && pc > t.getTime() ? new Date(pc) : t;
 }
 
 /** 새 문자에 붙일 시각: 스토리 시간 기준, 이전 문자보다 과거가 되지 않도록 */
@@ -7519,11 +7519,25 @@ function bindUI() {
         if (a === 'photo') { $root.find('.ism-file')[0]?.click(); return; }
         if (a === 'generate-photo') { openUserPhotoDraft(currentThread); return; }
         if (a === 'first') { if (currentThread) generateTexts(currentThread, initiateTask(currentThread), { notify: false }); return; }
+        if (a === 'clock') { setTimeout(openPhoneClockSheet, 260); return; }
+        if (a === 'setclock') {
+            const v = String($root.find('.ism-clock-in').val() || '').slice(0, 16);
+            if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)) applyPhoneClock(fromStamp(v));
+            return;
+        }
         if (a === 'regen') regenerateLast();
         else if (a === 'copy') { const m = threadMessages(currentThread).find(x => x.id === id); if (m) navigator.clipboard?.writeText(m.text).catch(() => {}); }
         else if (a === 'del') deleteMessage(id, true);
     });
     $root.on('click', '.ism-sheet', function (e) { if (e.target === this) closeSheet(); });
+    // 시간 넘기기: 빠른 버튼·다음 답장까지는 입력칸만 바꾸고 시트는 그대로
+    $root.on('click', '.ism-clock [data-plus], .ism-clock .ism-clock-next', function (e) {
+        e.stopPropagation();
+        const $in = $root.find('.ism-clock-in');
+        if (this.dataset.at) { $in.val(this.dataset.at); return; }
+        const base = fromStamp(String($in.val() || '')) || new Date(availabilityClock());
+        $in.val(toStamp(new Date(base.getTime() + Number(this.dataset.plus) * 60000)));
+    });
     $root.on('click', '.ism-plus', () => {
         if (!currentThread||offlineRoomLoading(currentThread)) return;
         prepareBottomSheet();
@@ -7533,6 +7547,7 @@ function bindUI() {
     <button data-a="photo">사진</button>
     <button data-a="generate-photo">${photoDraftMenuLabel(currentThread)}</button>
     <button data-a="first">상대가 먼저 문자 보내기</button>
+    ${phoneClockOn() ? `<button data-a="clock">시간 넘기기<span class="ism-pm-time">현재시각 ${esc(hhmm(new Date(availabilityClock())))}</span></button>` : ''}
   </div>
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
 </div>`);
@@ -9304,6 +9319,50 @@ function openSheet(id) {
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
 </div>`);
     requestAnimationFrame(() => $root.find('.ism-sheet').addClass('show'));
+}
+
+/* ---------- 메인 연동: 폰 시간 넘기기 (+ 메뉴) ---------- */
+function phoneClockOn(){ return mainLinkEnabled() && effectiveTimeMode() !== 'real'; }
+function hhmm(d){ return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
+/** 지금 폰 못 보는 사람 중 제일 먼저 끝나는 사람 (이 방 사람 우선) */
+function nextFreeAt(tid){
+    const st=store(),recs=st?.availabilityByMode?.[relationshipStoreKey()]||{},rev=availabilityRevision(st),now=availabilityClock();
+    const pick=ids=>{let best=null;for(const id of ids){const r=recs[id];if(!r||r.phone!==false||!availabilityActive(r,rev,now))continue;if(!best||r.until<best.until)best={id,until:r.until,name:contactById(id)?.name||r.name||''};}return best;};
+    const here=tid?threadPeople(tid).filter(id=>id!=='user'):[];
+    return pick(here)||pick(Object.keys(recs));
+}
+function openPhoneClockSheet(){
+    if(!phoneClockOn())return;
+    const now=new Date(availabilityClock()),nx=nextFreeAt(currentThread);
+    prepareBottomSheet();
+    $root.find('.ism-screen').append(`
+<div class="ism-sheet ism-rename ism-clock">
+  <div class="ism-sheet-box">
+    <div class="ism-sheet-preview">현재시각 ${esc(hhmm(now))}</div>
+    <input class="ism-rename-in ism-clock-in" type="datetime-local" value="${esc(toStamp(now))}" min="${esc(toStamp(now))}">
+    <div class="ism-clock-quick"><button type="button" data-plus="10">+10분</button><button type="button" data-plus="30">+30분</button><button type="button" data-plus="60">+1시간</button></div>
+    <button type="button" class="ism-clock-next" ${nx?`data-at="${esc(toStamp(new Date(nx.until)))}"`:'disabled'}>${nx?`다음 답장까지 · ${esc(nx.name)} ${esc(hhmm(new Date(nx.until)))}`:'다음 답장까지 · 폰 못 보는 사람 없음'}</button>
+    <button data-a="setclock">적용</button>
+  </div>
+  <button class="ism-sheet-cancel" data-a="cancel">취소</button>
+</div>`);
+    requestAnimationFrame(() => $root.find('.ism-sheet').addClass('show'));
+}
+/** 폰 시간을 앞으로 넘기고, 그 사이에 일정이 끝난 사람은 답장·선톡 판단 */
+function applyPhoneClock(to){
+    const st=store();
+    if(!st||!to||!phoneClockOn())return;
+    const prev=availabilityClock();
+    if(to.getTime()<=prev){window.toastr?.info?.('지금보다 뒤 시간만 고를 수 있어요','iMessage');return;}
+    st.phoneClockAt=to.getTime();
+    const recs=st.availabilityByMode?.[relationshipStoreKey()]||{},freed=new Set();
+    for(const [id,r] of Object.entries(recs))if(r?.phone===false&&r.until>prev&&r.until<=to.getTime())freed.add(id);
+    const now=Date.now();
+    for(const id of freed){const p=st.idlePeople?.[id];if(p&&st.threads?.[id]?.messages?.at(-1)?.sender!=='user')p.forceAt=now;}
+    for(const g of groupThreads())if(groupMembers(g).some(m=>freed.has(m.id))&&st.groupChat?.[g.id])st.groupChat[g.id].nextAt=now;
+    dlog('phone clock',hhmm(new Date(prev)),'→',hhmm(to),'free:',[...freed].map(id=>contactById(id)?.name||id).join(', '));
+    void persist(); rerender();
+    retryPending(); // 밀린 내 문자에 답할 수 있게 된 사람
 }
 
 /** 이 문자 시간 바꾸기 (이 문자부터 아래 문자들도 같은 만큼 같이 이동) */
