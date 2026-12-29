@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.223';
+const ISM_VERSION = '3.34.224';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -5647,6 +5647,21 @@ async function groupChatTickTimed() {
         .sort((a, b) => all[a.id].nextAt - all[b.id].nextAt)[0];
     if (!due) return;
     const rec = all[due.id];
+    // 메인 채팅 문자 옮기기가 아직 진행 중이면 다음 차례로 (옮기기가 먼저)
+    if (detectPending > 0) { dlog('group chatter wait — main chat scan in progress'); return; }
+    // 메인 채팅에서 이 단톡에 보낸 문자가 아직 안 들어왔으면 먼저 옮기고, 그래도 없으면 반응하지 않음
+    const miss = storyTextMissingIn(due);
+    if (miss) {
+        st.forcedTransfer ||= {};
+        if (st.forcedTransfer[due.id] !== miss.key) {
+            st.forcedTransfer[due.id] = miss.key;
+            delete st.seenMsg?.[miss.idx]; delete st.byIdx?.[miss.idx];
+            if (Array.isArray(st.seenKeys)) st.seenKeys = st.seenKeys.filter(k => String(k).replace(/^\d+\|/, '') !== miss.key);
+            dlog('group chatter → transfer story text first', due.name, '#' + miss.idx);
+            try { await checkMainChat(miss.idx); } catch (e) { dlog('transfer error', String(e?.message || e).slice(0, 80)); }
+        }
+        if (storyTextMissingIn(due)) { rec.nextAt = Date.now() + groupStep(rec.quiet || 0); dlog('group chatter skip — story text not in this group yet', due.name); return; }
+    }
     const last = threadMessages(due.id).at(-1);
     const lastAt = phoneMessageCreated(last) || 0;
     groupChatBusy = true; autoBusy = true;
@@ -6576,6 +6591,18 @@ function looksLikeTexting(text) {
     return !!textingCue(text).hit;
 }
 
+let detectPending = 0; // 메인 채팅 문자 옮기기 대기 중인 개수
+/** 단톡 수다 전: 메인 채팅 최근 답이 이 단톡에 문자를 보낸 장면인데 단톡방에 아직 안 들어왔는지 */
+function storyTextMissingIn(g){
+    const chat=ctx().chat||[];
+    let L=chat.length-1; while(L>=0&&(chat[L]?.is_system||chat[L]?.is_user))L--;
+    if(L<0)return null;
+    const text=String(chat[L].mes||'');
+    if(!/\b(?:texted|messaged|sent a message|posted|group chat)\b|메시지|문자|단톡|채팅방/i.test(text))return null;
+    if(!groupDestinationEvidence(text,[g],peopleContacts(),userName())?.explicit)return null;
+    if(threadMessages(g.id).some(m=>m.origin===L))return null;
+    return {idx:L,key:String(chat[L].send_date||chat[L].gen_started||hash(text))};
+}
 async function checkMainChat(atIndex) {
     const s = settings();
     if (!s.enabled || !s.injectToMain || !s.autoDetect || !available()) return;
@@ -7001,7 +7028,7 @@ function scheduleDetect() {
         const from = Math.max(0, last - 8, Math.min(st.detectFrom, last - 1));
         dlog('scan', { from, last });
         const epoch=mainLinkEpoch;
-        for (let i = from; i <= last; i++) detectChain = detectChain.then(() => {if(epoch===mainLinkEpoch&&store()===st&&mainLinkEnabled())return checkMainChat(i);}).catch(e => dlog('detect error', String(e?.message || e)));
+        for (let i = from; i <= last; i++) { detectPending++; detectChain = detectChain.then(() => {if(epoch===mainLinkEpoch&&store()===st&&mainLinkEnabled())return checkMainChat(i);}).catch(e => dlog('detect error', String(e?.message || e))).finally(() => { detectPending = Math.max(0, detectPending - 1); }); }
     }, 900);
 }
 
@@ -7498,7 +7525,7 @@ function bindUI() {
         if (a === 'reply') { beginInlineReply(id); return; }
         if (a === 'time') { setTimeout(() => openTimeSheet(id), 200); return; }
         if (a === 'regen') regenerateLast();
-        else if (a === 'copy') { const m = threadMessages(currentThread).find(x => x.id === id); if (m) navigator.clipboard?.writeText(m.text).catch(() => {}); }
+        else if (a === 'copy') { const m = threadMessages(currentThread).find(x => x.id === id); if (m) copyText(m.text, $root[0]); }
         else if (a === 'del') deleteMessage(id, true);
     });
     $root.on('click', '.ism-sheet [data-a]', function () {
@@ -7528,7 +7555,7 @@ function bindUI() {
             return;
         }
         if (a === 'regen') regenerateLast();
-        else if (a === 'copy') { const m = threadMessages(currentThread).find(x => x.id === id); if (m) navigator.clipboard?.writeText(m.text).catch(() => {}); }
+        else if (a === 'copy') { const m = threadMessages(currentThread).find(x => x.id === id); if (m) copyText(m.text, $root[0]); }
         else if (a === 'del') deleteMessage(id, true);
     });
     $root.on('click', '.ism-sheet', function (e) { if (e.target === this) closeSheet(); });
@@ -7744,7 +7771,7 @@ function bindUI() {
     $root.on('click', '.ism-dbg-close', () => $root.find('.ism-dbg').remove());
     $root.on('click', '.ism-dbg-tab', function(){switchDebugTab(this.dataset.tab);});
     $root.on('change', '.ism-token-select', function(){debugTokenId=Number(this.value);refreshTokenDebug();});
-    $root.on('click', '.ism-dbg-copy', () => { const value=debugTab==='tokens'?tokenRecords.map(tokenDebugText).join('\n\n---\n\n'):debugLogText(); navigator.clipboard?.writeText(value).then(() => window.toastr?.info?.('복사됨', 'iMessage')).catch(() => {}); });
+    $root.on('click', '.ism-dbg-copy', () => { const value=debugTab==='tokens'?tokenRecords.map(tokenDebugText).join('\n\n---\n\n'):debugLogText(); copyText(value, $root[0]).then(ok => ok ? window.toastr?.info?.('복사됨', 'iMessage') : window.toastr?.warning?.('복사가 막혔어요. 길게 눌러 직접 선택해 주세요', 'iMessage')); });
     // 대화방 스크롤하면 헤더(프사·이름) 작게
     $root.find('.ism-v-thread > .ism-thread').on('scroll', function () {
         restoreBottomSheetScroll();
