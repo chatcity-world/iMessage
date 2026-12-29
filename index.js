@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.222';
+const ISM_VERSION = '3.34.223';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1665,6 +1665,8 @@ function availabilityClock(){
 }
 /** 지금 폰을 볼 수 있는지: 상태에 적힌 폰 여부. 상태가 없으면 null (판단해서 상태를 만들어야 함) */
 const BUSY_STATE_RE=/\b(?:no phone|not checking|phone away|asleep|sleeping|in class|in lecture|lecture|training|practice|in a game|match|driving|working|at work|in a meeting|meeting|exam|showering|busy)\b/i;
+/** 상태 기록이 '폰 못 봄'인지 (폰 표시가 없으면 상태 내용으로 판단) */
+function recordPhoneBusy(r){ return typeof r?.phone==='boolean'?r.phone===false:BUSY_STATE_RE.test(String(r?.state||'')); }
 function personPhoneFree(id){
     const st=store(),r=st?.availabilityByMode?.[relationshipStoreKey()]?.[id];
     if(!availabilityActive(r,availabilityRevision(st),availabilityClock()))return null;
@@ -9338,7 +9340,7 @@ function hhmm(d){ return String(d.getHours()).padStart(2,'0')+':'+String(d.getMi
 /** 지금 폰 못 보는 사람 중 제일 먼저 끝나는 사람 (이 방 사람 우선) */
 function nextFreeAt(tid){
     const st=store(),recs=st?.availabilityByMode?.[relationshipStoreKey()]||{},rev=availabilityRevision(st),now=availabilityClock();
-    const pick=ids=>{let best=null;for(const id of ids){const r=recs[id];if(!r||r.phone!==false||!availabilityActive(r,rev,now))continue;if(!best||r.until<best.until)best={id,until:r.until,name:contactById(id)?.name||r.name||''};}return best;};
+    const pick=ids=>{let best=null;for(const id of ids){const r=recs[id];if(!r||!recordPhoneBusy(r)||!availabilityActive(r,rev,now))continue;if(!best||r.until<best.until)best={id,until:r.until,name:contactById(id)?.name||r.name||''};}return best;};
     const here=tid?threadPeople(tid).filter(id=>id!=='user'):[];
     return pick(here)||pick(Object.keys(recs));
 }
@@ -9377,7 +9379,7 @@ function applyPhoneClock(to){
     if(to.getTime()<=prev){window.toastr?.info?.('지금보다 뒤 시간만 고를 수 있어요','iMessage');return;}
     st.phoneClockAt=to.getTime();
     const recs=st.availabilityByMode?.[relationshipStoreKey()]||{},freed=new Set();
-    for(const [id,r] of Object.entries(recs))if(r?.phone===false&&r.until>prev&&r.until<=to.getTime())freed.add(id);
+    for(const [id,r] of Object.entries(recs))if(r&&recordPhoneBusy(r)&&r.until>prev&&r.until<=to.getTime()&&availabilityActive(r,availabilityRevision(st),prev))freed.add(id);
     // 일정이 끝난 사람: 다시 판단할 때 AI가 일정을 늘리지 않게 '방금 끝남 · 폰 볼 수 있음'을 10분 넣어둠 (답장하면 새 상태로 바뀜)
     const rev=availabilityRevision(st),at=to.getTime();
     for(const id of freed){const r=recs[id];recs[id]={state:('just finished: '+String(r.state||'').slice(0,80)+' — free to check the phone now'),phone:true,at,until:at+10*60000,wallAt:Date.now(),revision:rev,tid:r.tid,name:r.name||contactById(id)?.name||'',mainLen:linkedMainChat().length};}
