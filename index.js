@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.224';
+const ISM_VERSION = '3.34.225';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -5651,16 +5651,16 @@ async function groupChatTickTimed() {
     if (detectPending > 0) { dlog('group chatter wait — main chat scan in progress'); return; }
     // 메인 채팅에서 이 단톡에 보낸 문자가 아직 안 들어왔으면 먼저 옮기고, 그래도 없으면 반응하지 않음
     const miss = storyTextMissingIn(due);
-    if (miss) {
-        st.forcedTransfer ||= {};
-        if (st.forcedTransfer[due.id] !== miss.key) {
-            st.forcedTransfer[due.id] = miss.key;
-            delete st.seenMsg?.[miss.idx]; delete st.byIdx?.[miss.idx];
-            if (Array.isArray(st.seenKeys)) st.seenKeys = st.seenKeys.filter(k => String(k).replace(/^\d+\|/, '') !== miss.key);
-            dlog('group chatter → transfer story text first', due.name, '#' + miss.idx);
-            try { await checkMainChat(miss.idx); } catch (e) { dlog('transfer error', String(e?.message || e).slice(0, 80)); }
-        }
-        if (storyTextMissingIn(due)) { rec.nextAt = Date.now() + groupStep(rec.quiet || 0); dlog('group chatter skip — story text not in this group yet', due.name); return; }
+    if (miss && st.forcedTransfer?.[due.id] !== miss.key + ':none') {
+        // 원래 감지를 거치지 않고 그 답에서 이 단톡으로 보낸 문자만 바로 뽑아서 넣음. 실패하면 다음 차례에 다시
+        dlog('group chatter → transfer story text first', due.name, '#' + miss.idx);
+        groupChatBusy = true;
+        try {
+            const got = await extractGroupStoryTexts(due, miss);
+            if (got === 'none') { (st.forcedTransfer ||= {})[due.id] = miss.key + ':none'; dlog('story text check: none for', due.name); }
+            else { rec.nextAt = Date.now() + groupStep(0); return; }
+        } catch (e) { dlog('story text transfer error', String(e?.message || e).slice(0, 80)); noteApiError(e); rec.nextAt = Date.now() + groupStep(0); return; }
+        finally { groupChatBusy = false; }
     }
     const last = threadMessages(due.id).at(-1);
     const lastAt = phoneMessageCreated(last) || 0;
@@ -6602,6 +6602,42 @@ function storyTextMissingIn(g){
     if(!groupDestinationEvidence(text,[g],peopleContacts(),userName())?.explicit)return null;
     if(threadMessages(g.id).some(m=>m.origin===L))return null;
     return {idx:L,key:String(chat[L].send_date||chat[L].gen_started||hash(text))};
+}
+/** 메인 채팅 답에서 이 단톡으로 보낸 문자만 뽑아 단톡방에 넣음 (감지에서 빠졌을 때). 'none' | true */
+async function extractGroupStoryTexts(g, miss){
+    const msg=(ctx().chat||[])[miss.idx];
+    if(!msg)return 'none';
+    const members=groupMembers(g);
+    const text=String(msg.mes||'').replace(/<[^>]+>/g,'').slice(-3000);
+    const prompt=[
+        'Story excerpt:',text,'',
+        `Group chat "${g.name}" on ${userName()}'s phone. Members: ${members.map(m=>m.name).join(', ')}, and ${userName()} (the user).`,
+        'Copy every text message that is SENT TO THIS GROUP CHAT in the excerpt, in order. One per line as "Name: message".',
+        'Copy the message wording as written. No narration or actions. Skip words spoken aloud and private messages to one person.',
+        'If no message is sent to this group chat, output NONE.'
+    ].join('\n');
+    const raw=String(await callRaw(prompt,{type:'단톡 문자 옮기기',tid:g.id})||'').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi,'');
+    const lines=[];
+    for(let line of raw.split('\n')){
+        line=line.trim().replace(/^(?:[-•*·]+|\d{1,2}[.)])\s+/,'');
+        const m=line.match(/^\**([^:：\n]{1,40}?)\**\s*[:：]\s*(.+)$/);
+        if(!m)continue;
+        const nm=m[1].trim(),body=m[2].trim().replace(/^[`"“'']+|[`"”'']+$/g,'').trim();
+        if(!body)continue;
+        const who=nameMatches(userName(),nm)?'user':(members.find(x=>x.name.toLowerCase()===nm.toLowerCase())||members.find(x=>nameMatches(x.name,nm)))?.id;
+        if(who)lines.push({sender:who,text:body});
+    }
+    const fresh=lines.filter(l=>!linesPresent(g.id,[l]));
+    if(!fresh.length){dlog('story text extract', g.name, lines.length?'already in group':'none');return 'none';}
+    dlog('story text extract', g.name, fresh.map(l=>`${l.sender==='user'?'me':threadName(l.sender)}: ${l.text.slice(0,30)}`));
+    currentOrigin=miss.idx; currentOriginKey=miss.key;
+    generateTexts(g.id,
+        `The latest story message shows these messages in the group chat "${g.name}" on ${userName()}'s phone. `+
+        'Rewrite each numbered message as a phone text, keeping its meaning and the sender\'s voice (just clean it into texting form; do not add anything). '+
+        'Output exactly one line per number, in the same order, formatted as "<number>: <message>". Do not write names.\n'+
+        fresh.map((l,i)=>`${i+1}. (${l.sender==='user'?userName():threadName(l.sender)}) ${l.text}`).join('\n'),
+        {allowSkip:false,fixedLines:fresh});
+    return true;
 }
 async function checkMainChat(atIndex) {
     const s = settings();
