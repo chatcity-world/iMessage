@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.221';
+const ISM_VERSION = '3.34.222';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9378,6 +9378,9 @@ function applyPhoneClock(to){
     st.phoneClockAt=to.getTime();
     const recs=st.availabilityByMode?.[relationshipStoreKey()]||{},freed=new Set();
     for(const [id,r] of Object.entries(recs))if(r?.phone===false&&r.until>prev&&r.until<=to.getTime())freed.add(id);
+    // 일정이 끝난 사람: 다시 판단할 때 AI가 일정을 늘리지 않게 '방금 끝남 · 폰 볼 수 있음'을 10분 넣어둠 (답장하면 새 상태로 바뀜)
+    const rev=availabilityRevision(st),at=to.getTime();
+    for(const id of freed){const r=recs[id];recs[id]={state:('just finished: '+String(r.state||'').slice(0,80)+' — free to check the phone now'),phone:true,at,until:at+10*60000,wallAt:Date.now(),revision:rev,tid:r.tid,name:r.name||contactById(id)?.name||'',mainLen:linkedMainChat().length};}
     const now=Date.now();
     for(const id of freed){const p=st.idlePeople?.[id];if(p&&st.threads?.[id]?.messages?.at(-1)?.sender!=='user')p.forceAt=now;}
     for(const g of groupThreads())if(groupMembers(g).some(m=>freed.has(m.id))&&st.groupChat?.[g.id])st.groupChat[g.id].nextAt=now;
