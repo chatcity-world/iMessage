@@ -2472,3 +2472,8 @@ html.ism-open #slk-mobile-footer {
 #ism-root .ism-clock .ism-clock-quick button + button { border-top: 0; border-left: .5px solid var(--ism-line); }
 #ism-root .ism-clock .ism-clock-next { font-size: 16px; border-top: .5px solid var(--ism-line); }
 #ism-root .ism-clock .ism-clock-next:disabled { color: #8e8e93; }
+#ism-root .ism-clock .ism-sheet-preview.ism-clock-blink { color: var(--ism-blue); font-weight: 600; animation: ism-clock-blink .3s ease-in-out 3; }
+@keyframes ism-clock-blink { 0%, 100% { opacity: 1; } 50% { opacity: .15; } }
+#ism-root .ism-clock .ism-clock-apply[hidden] { display: none; }
+#ism-root .ism-clock .ism-clock-apply { font-weight: 600; animation: ism-clock-in .25s ease-out; }
+@keyframes ism-clock-in { from { opacity: 0; } to { opacity: 1; } }

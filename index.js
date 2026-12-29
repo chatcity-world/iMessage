@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.220';
+const ISM_VERSION = '3.34.221';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -7534,10 +7534,21 @@ function bindUI() {
     $root.on('click', '.ism-clock [data-plus], .ism-clock .ism-clock-next', function (e) {
         e.stopPropagation();
         const $in = $root.find('.ism-clock-in');
-        if (this.dataset.at) { $in.val(this.dataset.at); return; }
+        if (this.dataset.at) {
+            // 다음 답장까지: 바뀐 시각을 깜빡여 보여주고 바로 적용한 뒤 창을 내림
+            const to = fromStamp(this.dataset.at);
+            if (!to) return;
+            $in.val(this.dataset.at);
+            $root.find('.ism-clock button').prop('disabled', true);
+            $root.find('.ism-clock .ism-sheet-preview').text('현재시각 ' + hhmm(to)).addClass('ism-clock-blink');
+            setTimeout(() => { closeSheet(); applyPhoneClock(to); }, 1000);
+            return;
+        }
         const base = fromStamp(String($in.val() || '')) || new Date(availabilityClock());
         $in.val(toStamp(new Date(base.getTime() + Number(this.dataset.plus) * 60000)));
+        clockPicked();
     });
+    $root.on('input change', '.ism-clock .ism-clock-in', () => clockPicked());
     $root.on('click', '.ism-plus', () => {
         if (!currentThread||offlineRoomLoading(currentThread)) return;
         prepareBottomSheet();
@@ -9338,15 +9349,25 @@ function openPhoneClockSheet(){
     $root.find('.ism-screen').append(`
 <div class="ism-sheet ism-rename ism-clock">
   <div class="ism-sheet-box">
-    <div class="ism-sheet-preview">현재시각 ${esc(hhmm(now))}</div>
+    <div class="ism-sheet-preview" data-now="${esc(hhmm(now))}">현재시각 ${esc(hhmm(now))}</div>
     <input class="ism-rename-in ism-clock-in" type="datetime-local" value="${esc(toStamp(now))}" min="${esc(toStamp(now))}">
     <div class="ism-clock-quick"><button type="button" data-plus="10">+10분</button><button type="button" data-plus="30">+30분</button><button type="button" data-plus="60">+1시간</button></div>
     <button type="button" class="ism-clock-next" ${nx?`data-at="${esc(toStamp(new Date(nx.until)))}"`:'disabled'}>${nx?`다음 답장까지 · ${esc(nx.name)} ${esc(hhmm(new Date(nx.until)))}`:'다음 답장까지 · 폰 못 보는 사람 없음'}</button>
-    <button data-a="setclock">적용</button>
+    <button data-a="setclock" class="ism-clock-apply" hidden>적용</button>
   </div>
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
 </div>`);
     requestAnimationFrame(() => $root.find('.ism-sheet').addClass('show'));
+}
+/** 피커·빠른 버튼으로 시간을 골랐을 때: 바뀔 시각을 깜빡여 보여준 뒤 적용 버튼을 띄움 */
+function clockPicked(){
+    const $p=$root.find('.ism-clock .ism-sheet-preview'),to=fromStamp(String($root.find('.ism-clock-in').val()||''));
+    if(!$p.length||!to)return;
+    $p.text('현재시각 '+$p.data('now')+' → '+hhmm(to)).removeClass('ism-clock-blink');
+    void $p[0].offsetWidth; // 다시 깜빡이게
+    $p.addClass('ism-clock-blink');
+    clearTimeout(clockPicked.t);
+    clockPicked.t=setTimeout(()=>$root.find('.ism-clock .ism-clock-apply').prop('hidden',false),900);
 }
 /** 폰 시간을 앞으로 넘기고, 그 사이에 일정이 끝난 사람은 답장·선톡 판단 */
 function applyPhoneClock(to){
