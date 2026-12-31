@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.234';
+const ISM_VERSION = '3.34.235';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -367,7 +367,37 @@ function groupEventText(ev, ko = false) {
     if (ev.kind === 'rename') return ko ? actor + '님이 그룹 이름을 ' + ev.value + '(으)로 변경했습니다.' : actor + ' changed the group name to "' + ev.value + '".';
     if (ev.kind === 'photo') return ko ? actor + '님이 ' + (ev.value === 'default member avatars' ? '기본 그룹 사진으로 복원했습니다.' : '그룹 사진을 변경했습니다.') : actor + ' changed the group photo to ' + ev.value + '.';
     const names = (ev.names || []).join(', ');
-    return ko ? names + ' 님이 대화' + (ev.kind === 'leave' ? '에서 나갔습니다.' : '에 추가되었습니다.') : names + (ev.kind === 'leave' ? ' left' : ' joined') + ' the group.';
+    if (ev.kind === 'add' || ev.kind === 'remove') {
+        const me = ev.actor === 'user', add = ev.kind === 'add';
+        if (ko) return (me ? '' : actor + '님이 ') + names + ' 님을 대화' + (add ? '에 추가했습니다.' : '에서 제거했습니다.');
+        return (me && ev.screen ? 'You' : actor) + (add ? ' added ' + names + ' to' : ' removed ' + names + ' from') + ' the conversation.';
+    }
+    return ko ? names + ' 님이 대화' + (ev.kind === 'leave' ? '에서 나갔습니다.' : '에 추가되었습니다.') : names + (ev.kind === 'leave' ? ' left the conversation.' : ' joined the conversation.');
+}
+/** 단톡 멤버(또는 유저)가 사람을 초대·제거 */
+function changeGroupMembers(tid, actor, kind, ids, time) {
+    const g = groupRecord(tid), th = thread(tid);
+    if (!g || !th) return null;
+    let list = [...new Set(ids)].filter(id => id && id !== 'user' && id !== actor);
+    if (kind === 'add') { const ok = new Set(visibleContacts().filter(p => p.type !== 'group').map(p => p.id)); list = list.filter(id => ok.has(id) && !g.members.includes(id)); }
+    else list = list.filter(id => g.members.includes(id));
+    if (!list.length) return null;
+    if (kind === 'remove' && g.members.length - list.length < 2) return null; // 나 말고 3명 이상일 때만 (남는 사람 2명 이상)
+    snapshotMembership(tid);
+    if (kind === 'add') { g.members = [...g.members, ...list]; for (const id of list) if (g.departures?.[id]) g.departures[id].rejoins = (g.departures[id].rejoins || 0) + 1; }
+    else { g.members = g.members.filter(id => !list.includes(id)); g.departures ||= {}; for (const id of list) g.departures[id] = { reason: 'removed by ' + (actor === 'user' ? userName() : threadName(actor)), rejoins: g.departures[id]?.rejoins || 0, time }; }
+    const msgs = th.messages || [];
+    const ev = { kind, actor, actorName: actor === 'user' ? userName() : threadName(actor), ids: list, names: list.map(threadName), audience: [...new Set([...g.members, ...list])], after: msgs[msgs.length - 1]?.id || null, index: msgs.length, time };
+    (th.memberEvents ||= []).push(ev);
+    if (kind === 'remove') clearPendingReply(th);
+    dlog('group ' + kind, ev.actorName, '→', ev.names.join(', '), g.name);
+    return ev;
+}
+/** 최근 메시지 몇 개 안에 멤버 변동이 있었는지 (있으면 한 줄 귀띔) */
+function recentMemberChange(tid) {
+    const th = store()?.threads?.[tid];
+    const n = th?.messages?.length || 0;
+    return (th?.memberEvents || []).some(ev => ['leave', 'join', 'add', 'remove'].includes(ev.kind) && n - Number(ev.index || 0) <= 6);
 }
 function groupPhotoOptions(tid, actor) {
     return threadMessages(tid).filter(m => m.img && (!actor || actor === 'user' || messageAudience(tid,m).includes(actor))).slice(-8);
@@ -847,7 +877,7 @@ const WD = ['일', '월', '화', '수', '목', '금', '토'];
 /** 화면 시간 표시: 24시간제. 한출이면 한글, 영출이면 영어 */
 const isEnUI = () => settings().outputLang === 'en';
 /* 영출이면 아이폰 화면 글자도 영어로 (한출은 그대로 한국어). 문자 내용·번역·이름은 안 건드림 */
-const EN_UI = {"메시지": "Messages", "검색": "Search", "검색 닫기": "Close search", "편집": "Edit", "완료": "Done", "취소": "Cancel", "삭제": "Delete", "닫기": "Close", "복사": "Copy", "답장": "Replies", "답장하기": "Reply", "사진": "Photos", "사진 선택": "Choose Photo", "사진 생성": "Create Photo", "사진 생성 중…": "Creating Photo…", "사진 전송 중…": "Sending Photo…", "생성한 사진 보기": "View Created Photos", "사진 생성 이어하기": "Continue Photo", "사진 재생성 및 선택": "Regenerate & Choose", "인물 사진": "With People", "인물 없는 사진": "No People", "사진 유형": "Photo Type", "사진 설명": "Description", "여기에 만들 사진에 대한 설명을 입력하세요": "Describe the photo you want to create", "상대가 먼저 문자 보내기": "Get a Text First", "사진 · 먼저 문자 받기": "Photos · Get a Text First", "시간 넘기기": "Skip Time", "적용": "Apply", "+10분": "+10 min", "+30분": "+30 min", "+1시간": "+1 hour", "지금": "now", "읽음": "Read", "입력 중…": "typing…", "번역 중…": "Translating…", "새로운 메시지": "New Message", "받는 사람:": "To:", "그룹 이름": "Group Name", "그룹 이름 변경": "Change Group Name", "그룹 사진": "Group Photo", "그룹 사진 변경": "Change Group Photo", "기본 그룹 사진으로 복원": "Restore Default Photo", "배경": "Background", "배경사진 변경": "Change Background", "사람 추가": "Add People", "공유한 사진": "Photos", "생성한 사진": "Created Photos", "이미지 저장 · 공유": "Save · Share Image", "캡처": "Capture", "캡쳐하기": "Capture", "캡처 미리보기": "Capture Preview", "내 이름 가리기": "Hide My Name", "번역문 포함": "Include Translation", "대화방 배경 포함": "Include Background", "시간 바꾸기": "Change Time", "시간 바꾸기 · 이어서 보낸 말풍선까지 같이 옮겨져요": "Change Time · Following bubbles from the same sender move too", "대화 내용 전체 삭제": "Delete Conversation", "전체 삭제": "Delete All", "이 대화의 모든 메시지가 삭제돼요. 되돌릴 수 없어요.": "All messages in this conversation will be deleted. This can't be undone.", "미응답 기록": "Reply Log", "미응답 기록이 없어요": "No reply log yet", "답장이 오지 않은 경우에만 사유가 표시돼요.": "Reasons appear only when no reply came.", "답장 다시 받기": "Get Reply Again", "다시 시도": "Try Again", "결과 없음": "No Results", "이모지": "Emoji", "이모지 검색": "Search Emoji", "다른 이모지": "More Emoji", "메시지 선택": "Select Messages", "고정 편집": "Edit Pins", "전송": "Send", "보내기": "Send", "마이크": "Microphone", "이름": "Name", "저장": "Save", "지우기": "Clear", "대화를 찾을 수 없어요.": "Conversation not found.", "이 채팅에 문자가 없어요.": "No messages in this chat.", "캐릭터 채팅을 열어주세요.": "Open a character chat.", "캐릭터 채팅을 열면 인물이 보여요.": "Open a character chat to see people.", "인물을 선택하세요": "Choose a person", "추가할 인물": "Person to add", "멘션할 연락처": "Contact to mention", "이 채팅방 답장 기록": "Reply log for this chat", "사진 변경": "Change Photo", "아직 요약 없음": "No summary yet", "요약 중…": "Summarizing…", "지금 요약하기": "Summarize Now", "미선택된 사진들은 12시간 내 영구 삭제됩니다.": "Unselected photos are permanently deleted within 12 hours.", "전송한 사진 외에는 모두 영구 삭제됩니다.": "All photos except the one sent will be permanently deleted.", "사진을 불러오지 못함": "Couldn't load photo", "사유 미기록": "No reason saved", "판단 실패": "Check failed", "미응답": "No reply", "@나를 언급함": "Mentioned you", "이전": "Back", "시작": "Start", "오늘": "Today", "어제": "Yesterday", "메시지를 사용할 수 없음": "Message unavailable", "그룹 이름 (2명 이상 선택 시)": "Group name (2+ people)", "색상": "Color", "모노그램": "Monogram", "모두 읽음": "Read All", "삭제된 메시지": "Message unsent", "반응만 남김": "Reacted", "읽씹": "Left on read", "사진 생성 취소": "Cancel Photo", "이미지 만드는 중…": "Creating image…", "전송 중…": "Sending…", "선택한 사진": "Selected Photo", "이모지 입력": "Emoji", "추가할 사람:": "Add:", "지난 시간 동안 쌓인 메시지 읽는 중…": "Catching up on messages…", "사유가 제공되지 않았어요.": "No reason given.", "당시 미응답 사유가 기록되지 않았어요.": "No reason was saved at the time.", "안녕 :)": "hi :)", "안녕!": "hi!", "오늘 뭐 해?": "what are you up to today?", "나": "Me", "선톡 받기": "Get a Text First", "문자 대신 메시지에 반응했어요.": "Reacted instead of replying.", "메시지에 반응만 남겼어요.": "Only reacted to the message.", "모델이 답장도 미응답 사유도 반환하지 않았어요.": "The model returned neither a reply nor a reason.", "답장 가능 여부를 확인하는 요청에 실패했어요.": "The availability check failed.", "API 오류로 답장 판단이 일시 중지됐어요.": "Reply checks paused due to an API error."};
+const EN_UI = {"메시지": "Messages", "검색": "Search", "검색 닫기": "Close search", "편집": "Edit", "완료": "Done", "취소": "Cancel", "삭제": "Delete", "닫기": "Close", "복사": "Copy", "답장": "Replies", "답장하기": "Reply", "사진": "Photos", "사진 선택": "Choose Photo", "사진 생성": "Create Photo", "사진 생성 중…": "Creating Photo…", "사진 전송 중…": "Sending Photo…", "생성한 사진 보기": "View Created Photos", "사진 생성 이어하기": "Continue Photo", "사진 재생성 및 선택": "Regenerate & Choose", "인물 사진": "With People", "인물 없는 사진": "No People", "사진 유형": "Photo Type", "사진 설명": "Description", "여기에 만들 사진에 대한 설명을 입력하세요": "Describe the photo you want to create", "상대가 먼저 문자 보내기": "Get a Text First", "사진 · 먼저 문자 받기": "Photos · Get a Text First", "시간 넘기기": "Skip Time", "적용": "Apply", "+10분": "+10 min", "+30분": "+30 min", "+1시간": "+1 hour", "지금": "now", "읽음": "Read", "입력 중…": "typing…", "번역 중…": "Translating…", "새로운 메시지": "New Message", "받는 사람:": "To:", "그룹 이름": "Group Name", "그룹 이름 변경": "Change Group Name", "그룹 사진": "Group Photo", "그룹 사진 변경": "Change Group Photo", "기본 그룹 사진으로 복원": "Restore Default Photo", "배경": "Background", "배경사진 변경": "Change Background", "사람 추가": "Add People", "공유한 사진": "Photos", "생성한 사진": "Created Photos", "이미지 저장 · 공유": "Save · Share Image", "캡처": "Capture", "캡쳐하기": "Capture", "캡처 미리보기": "Capture Preview", "내 이름 가리기": "Hide My Name", "번역문 포함": "Include Translation", "대화방 배경 포함": "Include Background", "시간 바꾸기": "Change Time", "시간 바꾸기 · 이어서 보낸 말풍선까지 같이 옮겨져요": "Change Time · Following bubbles from the same sender move too", "대화 내용 전체 삭제": "Delete Conversation", "전체 삭제": "Delete All", "이 대화의 모든 메시지가 삭제돼요. 되돌릴 수 없어요.": "All messages in this conversation will be deleted. This can't be undone.", "미응답 기록": "Reply Log", "미응답 기록이 없어요": "No reply log yet", "답장이 오지 않은 경우에만 사유가 표시돼요.": "Reasons appear only when no reply came.", "답장 다시 받기": "Get Reply Again", "다시 시도": "Try Again", "결과 없음": "No Results", "이모지": "Emoji", "이모지 검색": "Search Emoji", "다른 이모지": "More Emoji", "메시지 선택": "Select Messages", "고정 편집": "Edit Pins", "전송": "Send", "보내기": "Send", "마이크": "Microphone", "이름": "Name", "저장": "Save", "지우기": "Clear", "대화를 찾을 수 없어요.": "Conversation not found.", "이 채팅에 문자가 없어요.": "No messages in this chat.", "캐릭터 채팅을 열어주세요.": "Open a character chat.", "캐릭터 채팅을 열면 인물이 보여요.": "Open a character chat to see people.", "인물을 선택하세요": "Choose a person", "추가할 인물": "Person to add", "멘션할 연락처": "Contact to mention", "이 채팅방 답장 기록": "Reply log for this chat", "사진 변경": "Change Photo", "아직 요약 없음": "No summary yet", "요약 중…": "Summarizing…", "지금 요약하기": "Summarize Now", "미선택된 사진들은 12시간 내 영구 삭제됩니다.": "Unselected photos are permanently deleted within 12 hours.", "전송한 사진 외에는 모두 영구 삭제됩니다.": "All photos except the one sent will be permanently deleted.", "사진을 불러오지 못함": "Couldn't load photo", "사유 미기록": "No reason saved", "판단 실패": "Check failed", "미응답": "No reply", "@나를 언급함": "Mentioned you", "이전": "Back", "시작": "Start", "오늘": "Today", "어제": "Yesterday", "메시지를 사용할 수 없음": "Message unavailable", "그룹 이름 (2명 이상 선택 시)": "Group name (2+ people)", "색상": "Color", "모노그램": "Monogram", "모두 읽음": "Read All", "삭제된 메시지": "Message unsent", "반응만 남김": "Reacted", "읽씹": "Left on read", "사진 생성 취소": "Cancel Photo", "이미지 만드는 중…": "Creating image…", "전송 중…": "Sending…", "선택한 사진": "Selected Photo", "이모지 입력": "Emoji", "추가할 사람:": "Add:", "지난 시간 동안 쌓인 메시지 읽는 중…": "Catching up on messages…", "사유가 제공되지 않았어요.": "No reason given.", "당시 미응답 사유가 기록되지 않았어요.": "No reason was saved at the time.", "안녕 :)": "hi :)", "안녕!": "hi!", "오늘 뭐 해?": "what are you up to today?", "나": "Me", "선톡 받기": "Get a Text First", "문자 대신 메시지에 반응했어요.": "Reacted instead of replying.", "메시지에 반응만 남겼어요.": "Only reacted to the message.", "모델이 답장도 미응답 사유도 반환하지 않았어요.": "The model returned neither a reply nor a reason.", "답장 가능 여부를 확인하는 요청에 실패했어요.": "The availability check failed.", "API 오류로 답장 판단이 일시 중지됐어요.": "Reply checks paused due to an API error.", "사람 제거": "Remove People", "대화에서 제거할 사람": "Remove from Conversation"};
 const EN_UI_RE = [
     [/^새 메시지 (\d+)개$/, '$1 new messages'], [/^미응답 (\d+)명$/, '$1 no reply'], [/^(\d+)개의 답장$/, '$1 replies'],
     [/^현재시각 (\d{2}:\d{2}) → (\d{2}:\d{2})$/, 'Now $1 → $2'], [/^현재시각 (\d{2}:\d{2})$/, 'Now $1'], [/^현재시각$/, 'Now'],
@@ -2021,6 +2051,7 @@ function buildQuietPrompt(tid, task, sections=[], job=null) {
             groupMentionRule(tid),
             '- '+MENTION_STATE_RULE,
             '- A member may voluntarily leave if strongly justified by their personality and the conversation (not routine silence or minor annoyance). After any farewell, output one line "Name: [LEAVE: brief reason and feeling]" inside <sms>. Only the actual member may leave; no further messages from them after leaving. Do not force a departure.',
+            '- Members may also add or remove people when the story or their own personality calls for it (e.g. a pushy member re-adding someone who left); neither avoid it nor do it out of habit. People who would not normally be in this circle (a teacher in a students\' chat, a boss in a peers\' chat) need a real reason. Write one line "Name: [ADD: person]" or "Name: [REMOVE: person]" inside <sms>.'+(recentMemberChange(tid)?' Membership just changed here; change it again only with a real reason.':''),
             ...(job_allowsNoReply(job) ? ['- If realistically nobody would reply right now, output [NO_REPLY].'] : []),
             ...common,
             knowCheckRule(tid),
@@ -3075,6 +3106,16 @@ function cleanReply(raw, tid, { allowUser = false, strictGroup = false } = {}) {
             continue;
         }
         if (/\[LEAVE\b/i.test(line)) continue;
+        const mem = isGroup && line.match(/^\**([^:：\n]{1,40}?)\**\s*[:：]\s*\[(ADD|REMOVE)\s*[:：]\s*([^\]\n]{1,80})\]\s*$/i);
+        if (mem) {
+            const who = members.find(m => m.name.toLowerCase() === mem[1].trim().toLowerCase()) || members.find(m => nameMatches(m.name, mem[1].trim()));
+            const nm = mem[3].trim().replace(/^@/, '');
+            const pool = mem[2].toUpperCase() === 'ADD' ? visibleContacts().filter(p => p.type !== 'group') : members;
+            const target = pool.find(p => p.name.toLowerCase() === nm.toLowerCase()) || pool.find(p => nameMatches(p.name, nm));
+            if (who && target && !leaving.has(who.id)) out.push({ sender: who.id, text: '', memberChange: { kind: mem[2].toUpperCase() === 'ADD' ? 'add' : 'remove', id: target.id } });
+            continue;
+        }
+        if (/\[(?:ADD|REMOVE)\s*[:：]/i.test(line)) continue;
         if (/\[GROUP_(?:NAME|PHOTO)\b/i.test(line)) {
             const action = isGroup && parseGroupAction(line, members, leaving);
             if (action) out.push(action);
@@ -4481,6 +4522,13 @@ async function runPhoneJob(job) {
                 if (items[i].groupAction) {
                     const ev = groupJob && !isUser && groupAction(job.tid, items[i].sender, items[i].groupAction.kind, items[i].groupAction.value, baseMs === null ? null : toStamp(new Date(baseMs + accSec * 1000)));
                     if (ev) { setTyping(job.tid, false); rerender(); await persist(); if(ev.kind==='photo') { try { await ensureGroupPhotoDescription(job.tid,true); } catch {} } notifyIncoming(job, {sender:items[i].sender,text:groupEventText(ev,true),groupNotice:true}); }
+                    continue;
+                }
+                if (items[i].memberChange) {
+                    const mc = items[i].memberChange;
+                    if (groupJob && !isUser && changeGroupMembers(job.tid, items[i].sender, mc.kind, [mc.id], toStamp(new Date(baseMs === null ? fromStamp(nextStamp(job.tid, items[i].sender, job.timeHint, job.contextualTime)).getTime() : baseMs + accSec * 1000)))) {
+                        setTyping(job.tid, false); rerender(); await persist();
+                    }
                     continue;
                 }
                 if (items[i].leave) {
@@ -7942,6 +7990,7 @@ function bindUI() {
     ${tc.type === 'group' ? '<button data-h="rename">그룹 이름 변경</button><button data-h="gphoto">그룹 사진 변경</button>' : ''}
     <button data-h="wallpaper">배경사진 변경</button>
     <button data-h="invite">사람 추가</button>
+    ${tc.type === 'group' && (tc.members || []).length >= 3 ? '<button data-h="remove">사람 제거</button>' : ''}
     <button data-h="clear" class="danger">대화 내용 전체 삭제</button>
   </div>
   <button class="ism-sheet-cancel" data-a="cancel">취소</button>
@@ -7956,6 +8005,26 @@ function bindUI() {
             if (!contactById(currentThread)) return;
             closeSheet();
             openCompose(currentThread);
+            return;
+        }
+        if (h === 'remove') {
+            const tc = contactById(currentThread);
+            if (tc?.type !== 'group') return;
+            closeSheet();
+            setTimeout(() => showSheet(`
+<div class="ism-sheet ism-headmenu">
+  <div class="ism-sheet-box">
+    <div class="ism-sheet-preview">대화에서 제거할 사람</div>
+    ${groupMembers(tc).map(m => `<button data-h="removeok" data-id="${esc(m.id)}" class="danger">${esc(m.name)}</button>`).join('')}
+  </div>
+  <button class="ism-sheet-cancel" data-a="cancel">취소</button>
+</div>`), 260);
+            return;
+        }
+        if (h === 'removeok') {
+            closeSheet();
+            const ev = changeGroupMembers(currentThread, 'user', 'remove', [this.dataset.id], nextStamp(currentThread, 'user'));
+            if (ev) { persist(); updateInjection(); rerender(); }
             return;
         }
         if (h === 'clear') {
@@ -10554,7 +10623,7 @@ function threadContentHtml(tid,msgs,capture=false) {
     for (const ev of memberEvents) {
         const pos = memberEventPosition(ev, allMsgs) - startOffset;
         if(capture&&(pos<=0||pos>=msgs.length))continue;
-        const notice = groupEventText(ev,true);
+        const notice = groupEventText({ ...ev, screen: true }, !isEnUI());
         if (notice) memberNotices.set(pos, (memberNotices.get(pos) || '') + `<div class="ism-member-notice">${esc(notice)}</div>`);
     }
 
