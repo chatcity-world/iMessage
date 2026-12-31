@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.229';
+const ISM_VERSION = '3.34.230';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4611,7 +4611,9 @@ async function addStoryPhoto(tid,idx,{force=false,tries=0}={}){
     const group=who.type==='group',members=group?groupMembers(who):[who];
     const text=String(msg.mes||''),key=String(msg.send_date||msg.gen_started||hash(text));
     const mark=key+'|'+tid;
-    if(!storySentPhoto(text)||storyPhotoRunning.has(mark))return false;
+    // 이 장면 문자가 이미 이 방에 들어왔거나 버튼으로 찾을 땐 표현을 가리지 않고 사진 얘기만 있으면 확인
+    const inRoom=threadMessages(tid).some(m=>m.origin===idx||m.originKey===key);
+    if(!(storySentPhoto(text)||((force||inRoom)&&storyMentionsPhoto(text)))||storyPhotoRunning.has(mark))return false;
     const names=[who.name,who.origName,...aliasesOf(who.name)].filter(n=>String(n||'').length>=2).map(n=>String(n).toLowerCase());
     if(group){
         // 이 단톡 장면일 때만: 이미 이 장면 문자가 들어왔거나 본문이 이 단톡을 분명히 가리킴
@@ -6661,6 +6663,11 @@ const STORY_PHOTO_RES=[
     new RegExp('\\b'+PHOTO_EN+'\\b[^.!?\\n]{0,60}\\b(?:and|then|before)\\b[^.!?\\n]{0,30}\\b(?:sent|sends|sending|(?:hit|hits|pressed|presses|tapped|taps)\\s+send)\\b','iu'),
     new RegExp('\\b'+PHOTO_EN+'\\b\\s+(?:followed|follows|arrived|arrives|came\\s+through|comes\\s+through|popped\\s+up|pops\\s+up|landed)\\b','iu'),
 ];
+// 셀카를 찍고 → 뒤에서 "그걸 보냈다"로 이어지는 서술 (문장이 나뉘어도)
+STORY_PHOTO_RES.push(new RegExp("\\b"+PHOTO_EN+"\\b[^\\n]{0,260}?(?<!had\\s|'d\\s|’d\\s)\\b(?:sent|sends|sending|fired|fires|firing|shot|shoots|shooting|launched|launches|launching|beamed|beams|beaming|forwarded|forwards|forwarding|flicked|flicks|flung|flings|whipped|pinged|pings|zapped|dispatched|delivered)\\s+(?:it|them|that|this|the\\s+(?:photo|pic|picture|shot|selfie|snap|image|result|thing))\\b[^.!?\\n]{0,40}\\b(?:to|over|off|onto|into|across|through|away|phone)\\b",'iu'));
+const PHOTO_WORD=new RegExp('\\b'+PHOTO_EN+'\\b|'+PHOTO_KO,'iu');
+/** 대사를 뺀 서술에 사진·셀카가 나오는지 (보냈는지는 AI가 장면을 읽고 판단) */
+function storyMentionsPhoto(text){return PHOTO_WORD.test(String(text||'').replace(/<[^>]+>/g,'').replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g,' '));}
 const STORY_TEXT_RES=[
     /(?<![가-힣])(?:문자|메시지|메세지|카톡|톡|답장|디엠)(?:을|를|도|만)?\s*(?:[가-힣0-9]+\s+){0,3}(?:보냈|보내왔|보낸다|보내온다|남겼|남긴다|날렸|날린다|전송했|전송한다)(?!던|었)/iu,
     /(?<![가-힣])(?:문자|카톡|톡|답장|디엠)(?:을|를|도)?\s*(?:했다|했고|했는데|한다)(?![가-힣])/iu,
@@ -6887,7 +6894,12 @@ async function checkMainChat(atIndex) {
     dlog(`#${idx}`, msg.is_user ? 'user' : (msg.name || 'char'), 'hit:', hit);
     // 예전 기록(본문 해시 방식)만 있으면 이미 처리한 걸로 이어받음
     if (!st.seenMsg[idx] && (st.byIdx[idx] || (msg.is_user && st.byIdx[`u${idx}`]))) st.seenMsg[idx] = key;
-    if (norm(st.seenMsg[idx]) === key || st.seenKeys.some(k => norm(k) === key)) { st.seenMsg[idx] = key; dlog(`#${idx}`, 'already processed'); return; }
+    if (norm(st.seenMsg[idx]) === key || st.seenKeys.some(k => norm(k) === key)) {
+        st.seenMsg[idx] = key; dlog(`#${idx}`, 'already processed');
+        // 문자는 옮겼는데 사진이 빠진 최근 장면이면 사진만 확인 (장면마다 한 번)
+        if(!msg.is_user&&idx>=chat.length-3&&!st.storyPending?.[key])for(const [tid,th] of Object.entries(st.threads||{}))if(contactById(tid)&&(th.messages||[]).some(m=>m.origin===idx||m.originKey===key))void addStoryPhoto(tid,idx);
+        return;
+    }
     // 기록이 날아갔어도(저장 전 새로고침 등) 이 메시지에서 옮긴 문자가 앱에 이미 있으면 처리한 걸로
     if (!st.seenMsg[idx] && Object.values(st.threads || {}).some(th => (th.messages || []).some(m => m.originKey === key || m.origin === idx))) {
         st.seenMsg[idx] = key; st.seenKeys.push(key); persist();
