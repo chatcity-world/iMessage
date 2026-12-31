@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.236';
+const ISM_VERSION = '3.34.237';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -10624,15 +10624,23 @@ function threadContentHtml(tid,msgs,capture=false) {
         const pos = memberEventPosition(ev, allMsgs) - startOffset;
         if(capture&&(pos<=0||pos>=msgs.length))continue;
         const notice = groupEventText({ ...ev, screen: true }, !isEnUI());
-        if (notice) memberNotices.set(pos, (memberNotices.get(pos) || '') + `<div class="ism-member-notice">${esc(notice)}</div>`);
+        if (notice) (memberNotices.get(pos) || memberNotices.set(pos, []).get(pos)).push({ html: `<div class="ism-member-notice">${esc(notice)}</div>`, time: fromStamp(ev.time) });
     }
+    // 회색 안내도 시간 줄 기준에 포함: 앞과 많이 벌어졌으면 시간 줄을 안내 위에
+    const noticeHtml = (list) => list.map(n => {
+        const d = n.time;
+        if (!d || !Number.isFinite(d.getTime())) return n.html;
+        const sep = !prevTime || (d - prevTime) > 60 * 60 * 1000 || !sameDay(d, prevTime);
+        if (d >= (prevTime || 0)) prevTime = d;
+        return (sep ? `<div class="ism-sep">${fmtSeparator(d, now)}</div>` : '') + n.html;
+    }).join('');
 
     let lastUserIdx = -1;
     allMsgs.forEach((m, i) => { if (m.sender === 'user') lastUserIdx = i; });
     const repliedAfter = lastUserIdx >= 0 && allMsgs.slice(lastUserIdx + 1).some(m => m.sender !== 'user');
 
     msgs.forEach((m, i) => {
-        if (memberNotices.has(i)) html += memberNotices.get(i);
+        if (memberNotices.has(i)) html += noticeHtml(memberNotices.get(i));
         const d = fromStamp(m.time) || now;
         const changedClock=i>0&&(msgs[i-1].clockRevision||0)!==(m.clockRevision||0);
         const sepBefore = !prevTime || changedClock || (d - prevTime) > 60 * 60 * 1000 || !sameDay(d, prevTime);
@@ -10681,7 +10689,7 @@ function threadContentHtml(tid,msgs,capture=false) {
         html+=replyCountHtml(tid,m,replyCounts.get(m.id)||0,metaHtml);
         prevTime = d;
     });
-    if (memberNotices.has(msgs.length)) html += memberNotices.get(msgs.length);
+    if (memberNotices.has(msgs.length)) html += noticeHtml(memberNotices.get(msgs.length));
     return html;
 }
 
