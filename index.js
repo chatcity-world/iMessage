@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.231';
+const ISM_VERSION = '3.34.232';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9656,7 +9656,7 @@ function openSheet(id) {
     $root.find('.ism-screen').append(`
 <div class="ism-sheet" data-id="${esc(id)}">
   <div class="ism-sheet-box">
-    <div class="ism-sheet-preview">${m.img || m.pic ? '사진' : esc(m.text)}</div>
+    <div class="ism-sheet-preview">${m.img || m.pic ? (isEnUI() ? 'Photo' : '사진') : esc(m.text)}</div>
     ${m.pic && m.img ? '<button data-a="photo-versions">사진 재생성 및 선택</button>' : ''}
     ${lastRun && !roomHasWork(currentThread) ? '<button data-a="regen">답장 다시 받기</button>' : ''}
     ${m.img || m.pic ? '' : '<button data-a="copy">복사</button>'}
@@ -10466,13 +10466,13 @@ function renderList() {
         if (hit) {
             const who = hit.sender === 'user' ? '나: ' : c.type === 'group' ? `${esc(threadName(hit.sender))}: ` : '';
             const t = [hit.text, hit.tr, hit.cap].find(x => String(x || '').toLowerCase().includes(searchQ));
-            preview = who + (hit.img || hit.pic ? '사진 · ' : '') + mark(t);
+            preview = who + (hit.img || hit.pic ? (isEnUI() ? 'Photo · ' : '사진 · ') : '') + mark(t);
             last = hit;
-        } else if (roomTyping(c.id)) preview = '<i>입력 중…</i>';
+        } else if (roomTyping(c.id)) preview = isEnUI() ? '<i>typing…</i>' : '<i>입력 중…</i>';
         else if (last) {
             const who = c.type === 'group' && last.sender !== 'user' ? `${esc(threadName(last.sender))}: ` : '';
-            preview = who + (last.img || last.pic ? '사진' : esc(last.text));
-        } else preview = `<span class="ism-dim">새로운 메시지</span>`;
+            preview = who + (last.img || last.pic ? (isEnUI() ? 'Photo' : '사진') : esc(last.text));
+        } else preview = `<span class="ism-dim">${isEnUI() ? 'New Message' : '새로운 메시지'}</span>`;
         const right = `<span>${esc(previewTime(last ? fromStamp(last.time) : null, now))}${listMode !== 'select' ? ' ' + SVG_CHEV : ''}</span>` +
             (listMode === 'pin' ? `<button class="ism-pinbtn" data-pin="${esc(c.id)}">${SVG_PIN}</button>` : '');
         return `
@@ -10846,7 +10846,7 @@ function showBanner(tid, msg) {
             // 실제 아이폰처럼 같은 방 문자도 하나씩 따로 쌓임
             bannerStack.unshift({
                 tid, sender: msg.sender,
-                text: msg.img || msg.pic ? '사진' : String(msg.text || ''),
+                text: msg.img || msg.pic ? (isEnUI() ? 'Photo' : '사진') : String(msg.text || ''),
                 count: 1,
                 mention: mentionIds(tid, msg).includes('user'),
             });
