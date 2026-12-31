@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.230';
+const ISM_VERSION = '3.34.231';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -846,6 +846,48 @@ const WD = ['일', '월', '화', '수', '목', '금', '토'];
 
 /** 화면 시간 표시: 24시간제. 한출이면 한글, 영출이면 영어 */
 const isEnUI = () => settings().outputLang === 'en';
+/* 영출이면 아이폰 화면 글자도 영어로 (한출은 그대로 한국어). 문자 내용·번역·이름은 안 건드림 */
+const EN_UI = {"메시지": "Messages", "검색": "Search", "검색 닫기": "Close search", "편집": "Edit", "완료": "Done", "취소": "Cancel", "삭제": "Delete", "닫기": "Close", "복사": "Copy", "답장": "Replies", "답장하기": "Reply", "사진": "Photos", "사진 선택": "Choose Photo", "사진 생성": "Create Photo", "사진 생성 중…": "Creating Photo…", "사진 전송 중…": "Sending Photo…", "생성한 사진 보기": "View Created Photos", "사진 생성 이어하기": "Continue Photo", "사진 재생성 및 선택": "Regenerate & Choose", "인물 사진": "With People", "인물 없는 사진": "No People", "사진 유형": "Photo Type", "사진 설명": "Description", "여기에 만들 사진에 대한 설명을 입력하세요": "Describe the photo you want to create", "상대가 먼저 문자 보내기": "Get a Text First", "사진 · 먼저 문자 받기": "Photos · Get a Text First", "시간 넘기기": "Skip Time", "적용": "Apply", "+10분": "+10 min", "+30분": "+30 min", "+1시간": "+1 hour", "지금": "now", "읽음": "Read", "입력 중…": "typing…", "번역 중…": "Translating…", "새로운 메시지": "New Message", "받는 사람:": "To:", "그룹 이름": "Group Name", "그룹 이름 변경": "Change Group Name", "그룹 사진": "Group Photo", "그룹 사진 변경": "Change Group Photo", "기본 그룹 사진으로 복원": "Restore Default Photo", "배경": "Background", "배경사진 변경": "Change Background", "사람 추가": "Add People", "공유한 사진": "Photos", "생성한 사진": "Created Photos", "이미지 저장 · 공유": "Save · Share Image", "캡처": "Capture", "캡쳐하기": "Capture", "캡처 미리보기": "Capture Preview", "내 이름 가리기": "Hide My Name", "번역문 포함": "Include Translation", "대화방 배경 포함": "Include Background", "시간 바꾸기": "Change Time", "시간 바꾸기 · 이어서 보낸 말풍선까지 같이 옮겨져요": "Change Time · Following bubbles from the same sender move too", "대화 내용 전체 삭제": "Delete Conversation", "전체 삭제": "Delete All", "이 대화의 모든 메시지가 삭제돼요. 되돌릴 수 없어요.": "All messages in this conversation will be deleted. This can't be undone.", "미응답 기록": "Reply Log", "미응답 기록이 없어요": "No reply log yet", "답장이 오지 않은 경우에만 사유가 표시돼요.": "Reasons appear only when no reply came.", "답장 다시 받기": "Get Reply Again", "다시 시도": "Try Again", "결과 없음": "No Results", "이모지": "Emoji", "이모지 검색": "Search Emoji", "다른 이모지": "More Emoji", "메시지 선택": "Select Messages", "고정 편집": "Edit Pins", "전송": "Send", "보내기": "Send", "마이크": "Microphone", "이름": "Name", "저장": "Save", "지우기": "Clear", "대화를 찾을 수 없어요.": "Conversation not found.", "이 채팅에 문자가 없어요.": "No messages in this chat.", "캐릭터 채팅을 열어주세요.": "Open a character chat.", "캐릭터 채팅을 열면 인물이 보여요.": "Open a character chat to see people.", "인물을 선택하세요": "Choose a person", "추가할 인물": "Person to add", "멘션할 연락처": "Contact to mention", "이 채팅방 답장 기록": "Reply log for this chat", "사진 변경": "Change Photo", "아직 요약 없음": "No summary yet", "요약 중…": "Summarizing…", "지금 요약하기": "Summarize Now", "미선택된 사진들은 12시간 내 영구 삭제됩니다.": "Unselected photos are permanently deleted within 12 hours.", "전송한 사진 외에는 모두 영구 삭제됩니다.": "All photos except the one sent will be permanently deleted.", "사진을 불러오지 못함": "Couldn't load photo", "사유 미기록": "No reason saved", "판단 실패": "Check failed", "미응답": "No reply", "@나를 언급함": "Mentioned you", "이전": "Back", "시작": "Start", "오늘": "Today", "어제": "Yesterday", "메시지를 사용할 수 없음": "Message unavailable", "그룹 이름 (2명 이상 선택 시)": "Group name (2+ people)", "색상": "Color", "모노그램": "Monogram", "모두 읽음": "Read All", "삭제된 메시지": "Message unsent", "반응만 남김": "Reacted", "읽씹": "Left on read", "사진 생성 취소": "Cancel Photo", "이미지 만드는 중…": "Creating image…", "전송 중…": "Sending…", "선택한 사진": "Selected Photo", "이모지 입력": "Emoji", "추가할 사람:": "Add:", "지난 시간 동안 쌓인 메시지 읽는 중…": "Catching up on messages…", "사유가 제공되지 않았어요.": "No reason given.", "당시 미응답 사유가 기록되지 않았어요.": "No reason was saved at the time.", "안녕 :)": "hi :)", "안녕!": "hi!", "오늘 뭐 해?": "what are you up to today?", "나": "Me", "선톡 받기": "Get a Text First", "문자 대신 메시지에 반응했어요.": "Reacted instead of replying.", "메시지에 반응만 남겼어요.": "Only reacted to the message.", "모델이 답장도 미응답 사유도 반환하지 않았어요.": "The model returned neither a reply nor a reason.", "답장 가능 여부를 확인하는 요청에 실패했어요.": "The availability check failed.", "API 오류로 답장 판단이 일시 중지됐어요.": "Reply checks paused due to an API error."};
+const EN_UI_RE = [
+    [/^새 메시지 (\d+)개$/, '$1 new messages'], [/^미응답 (\d+)명$/, '$1 no reply'], [/^(\d+)개의 답장$/, '$1 replies'],
+    [/^현재시각 (\d{2}:\d{2}) → (\d{2}:\d{2})$/, 'Now $1 → $2'], [/^현재시각 (\d{2}:\d{2})$/, 'Now $1'], [/^현재시각$/, 'Now'],
+    [/^다음 답장까지 · 폰 못 보는 사람 없음$/, 'Until next reply · No one busy'], [/^다음 답장까지 · (.+) (\d{2}:\d{2})$/, 'Until next reply · $1 $2'],
+    [/^(\d{1,2}:\d{2})까지$/, 'until $1'], [/^답장 예정 · (.+)$/, 'Reply due · $1'], [/^(.+) 제외$/, 'Remove $1'], [/^사진 (\d+)$/, 'Photo $1'],
+];
+const EN_UI_SKIP = '.ism-bubble, .ism-tr, .ism-lprev, .ism-bn-text, .ism-reasons-text, .ism-inline-quote, .ism-ctx-who, input, textarea, [contenteditable="true"]';
+function enUiText(t){
+    const k=String(t||'').trim();
+    if(!k||!/[가-힣]/.test(k))return null;
+    if(Object.prototype.hasOwnProperty.call(EN_UI,k))return String(t).replace(k,EN_UI[k]);
+    for(const [re,to] of EN_UI_RE)if(re.test(k))return String(t).replace(k,k.replace(re,to));
+    return null;
+}
+const enUiOrig=new Map(); // 바꾼 글자 → 원래 한국어 (한출로 돌아갈 때 되돌림)
+function localizePhoneUI(root){
+    if(!root)return;
+    if(!isEnUI()){
+        for(const [node,orig] of enUiOrig){if(!node.isConnected){enUiOrig.delete(node);continue;}if(typeof orig==='string')node.nodeValue=orig;else for(const [a,v] of Object.entries(orig))node.setAttribute(a,v);}
+        enUiOrig.clear();return;
+    }
+    const w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+    const edits=[];
+    while(w.nextNode()){const n=w.currentNode;if(n.parentElement?.closest(EN_UI_SKIP))continue;const v=enUiText(n.nodeValue);if(v!==null&&v!==n.nodeValue)edits.push([n,v]);}
+    for(const [n,v] of edits){if(!enUiOrig.has(n))enUiOrig.set(n,n.nodeValue);n.nodeValue=v;}
+    for(const el of root.querySelectorAll('[placeholder],[title],[aria-label]')){
+        if(el.closest('.ism-bubble, .ism-tr'))continue;
+        for(const a of ['placeholder','title','aria-label']){const v=el.getAttribute(a);if(v){const t=enUiText(v);if(t!==null&&t!==v){const o=enUiOrig.get(el)||{};if(!(a in o))o[a]=v;enUiOrig.set(el,o);el.setAttribute(a,t);}}}
+    }
+    for(const n of [...enUiOrig.keys()])if(!n.isConnected)enUiOrig.delete(n);
+}
+let enUiObserver=null,enUiQueued=false;
+function watchPhoneUI(...els){
+    enUiObserver?.disconnect();
+    const run=()=>{enUiQueued=false;for(const el of els)localizePhoneUI(el);};
+    watchPhoneUI.run=run;
+    enUiObserver=new MutationObserver(()=>{if(enUiQueued||!isEnUI())return;enUiQueued=true;requestAnimationFrame(run);});
+    for(const el of els)if(el)enUiObserver.observe(el,{childList:true,subtree:true,characterData:true});
+    run();
+}
 const WD_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const MON_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -7476,6 +7518,7 @@ function buildUI() {
     $(host).append($launcher);
     $banner = $('<div id="ism-banner" class="slk-no-theme ism-light" data-slk-no-theme></div>');
     $(host).append($banner);
+    watchPhoneUI($root[0], $banner[0]);
 
     updateViewport();
 
@@ -10208,6 +10251,7 @@ function cleanForeignStyles() {
 }
 
 function openPhone(tid) {
+    try { watchPhoneUI.run?.(); } catch { /* ignore */ }
     if (!$root || !document.documentElement.contains($root[0])) buildUI();
     if (!available()) { window.toastr?.info?.('캐릭터 채팅(1:1 또는 그룹)을 연 뒤 사용할 수 있어요.', 'iMessage'); return; }
     // 메인 채팅 입력창 키보드가 떠 있으면 내림 (앱이 키보드에 가려지지 않게)
@@ -11011,6 +11055,7 @@ function buildSettings() {
         else s[k] = this.value;
         if(k==='enabled'&&before!==s[k])resetIndependentAbsenceBoundary(s);
         save();
+        if(k==='outputLang'&&before!==s[k]){try{watchPhoneUI.run?.();rerender();}catch{/* ignore */}}
         if(k==='injectToMain'&&before!==s[k]){
             $s.find('#ism_main_off_options').toggle(!s.injectToMain);
             onMainLinkChanged();
