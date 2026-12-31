@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.227';
+const ISM_VERSION = '3.34.228';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4598,9 +4598,56 @@ function settleStoryJob(job){
     }
     clearStoryPending(st,job.originKey);
     void persist();
+    if(threadMessages(job.tid).some(m=>m.origin===job.origin||m.originKey===job.originKey))void addStoryPhoto(job.tid,job.origin);
     // '상대가 먼저 문자 보내기'로 확인했는데 옮길 게 없던 장면이면 원래대로 새 문자
     if(job.firstFallback&&!threadMessages(job.tid).some(m=>m.origin===job.origin||m.originKey===job.originKey))
         generateTexts(job.tid,initiateTask(job.tid),{notify:false});
+}
+const storyPhotoRunning=new Set();
+/** 메인 채팅 장면에서 이 사람이 유저한테 보낸 사진이 갠톡에 빠졌으면 사진만 따로 넣음 (백틱 문자만 옮겨지고 서술 속 셀카는 빠지던 문제). 넣었으면 true */
+async function addStoryPhoto(tid,idx,{force=false,tries=0}={}){
+    const st=store(),msg=(ctx().chat||[])[idx],who=contactById(tid);
+    if(!st||!msg||msg.is_user||!who||who.type==='group'||!mainLinkEnabled())return false;
+    const text=String(msg.mes||''),key=String(msg.send_date||msg.gen_started||hash(text));
+    if(!storySentPhoto(text)||storyPhotoRunning.has(key))return false;
+    const names=[who.name,who.origName,...aliasesOf(who.name)].filter(n=>String(n||'').length>=2).map(n=>String(n).toLowerCase());
+    if(!nameMatches(who.name,String(msg.name||''))&&!names.some(n=>text.toLowerCase().includes(n)))return false;
+    const has=()=>Object.values(st.threads||{}).some(th=>(th.messages||[]).some(m=>m.sender!=='user'&&(m.pic||m.img)&&(m.origin===idx||m.originKey===key)));
+    if(has()||(!force&&st.storyPhotoDone?.[key]))return false;
+    const epoch=mainLinkEpoch,clearEpoch=threadClearEpoch(st,tid);
+    storyPhotoRunning.add(key);
+    try{
+        const prompt=[
+            'Story excerpt:',text.replace(/<[^>]+>/g,'').slice(-5000),'',
+            `List every photo or selfie that ${who.name} sends to ${userName()}'s phone in their private chat DURING this excerpt.`,
+            'One per line, in order, exactly as: [PIC: WHO | English description]. WHO = names of the people visible in the photo, or "none".',
+            'Describe only what the excerpt says or clearly implies the photo shows (scene, clothes, pose, light); invent no story facts.',
+            `Skip photos sent to anyone else or to a group chat, posted online, sent by ${userName()}, taken but not sent, sent earlier, or only talked about.`,
+            'If there is none, output NONE. Output nothing else.'
+        ].join('\n');
+        const raw=String(await callRaw(prompt,{type:'메인 채팅 사진 옮기기',tid})||'').replace(/<(think|thinking|reasoning)>[\s\S]*?<\/\1>/gi,'');
+        if(store()!==st||epoch!==mainLinkEpoch||threadClearEpoch(st,tid)!==clearEpoch||(ctx().chat||[])[idx]!==msg||has())return false;
+        const pics=[...raw.matchAll(/\[PIC\s*[:：]\s*([^\]]{3,1200})\]/gi)].map(m=>m[1].replace(/\s+/g,' ').trim()).slice(0,4);
+        if(!pics.length&&!/\bNONE\b/i.test(raw))throw new Error('no photo answer');
+        (st.storyPhotoDone ||= {})[key]=true;
+        for(const k of Object.keys(st.storyPhotoDone).slice(0,-200))delete st.storyPhotoDone[k];
+        dlog('#'+idx,'story photo',who.name,pics.length);
+        const th=pics.length?thread(tid):null,added=[];
+        if(th)for(const pic of pics){
+            const bubble={id:uid(),sender:tid,text:'',pic,time:nextStamp(tid,tid),read:isThreadVisible(tid),origin:idx,originKey:key};
+            pushPhoneMessage(th,bubble,tid);added.push(bubble);
+        }
+        await persist();
+        if(!added.length)return false;
+        rerender();renderBadge();
+        for(const b of added)void generatePic(tid,b.id);
+        notifyIncoming({tid,notify:true},added.at(-1));
+        return true;
+    }catch(e){
+        dlog('story photo error',String(e?.message||e).slice(0,100));
+        if(tries<STORY_RETRY_MS.length)setTimeout(()=>{if(store()===st&&epoch===mainLinkEpoch&&(ctx().chat||[])[idx]===msg)void addStoryPhoto(tid,idx,{force,tries:tries+1});},STORY_RETRY_MS[tries]);
+        return false;
+    }finally{storyPhotoRunning.delete(key);}
 }
 function storyJobRunning(tid){return [...queue,...activePhoneJobs.values()].some(j=>j.tid===tid&&isStoryJob(j));}
 let firstBusy=false;
@@ -4619,6 +4666,8 @@ async function requestFirstText(tid){
             const inApp=Object.values(st.threads||{}).some(th=>(th.messages||[]).some(m=>m.origin===L||m.originKey===key));
             if(msg&&!inApp&&!st.mainLinkSkipKeys?.includes(key)&&looksLikeTexting(text)){
                 unmarkStory(st,key);
+                if(st.directStoryDone)delete st.directStoryDone[key];
+                if(st.storyPhotoDone)delete st.storyPhotoDone[key];
                 dlog('first text → check story texts first','#'+L);
                 await checkMainChat(L);
                 if(store()!==st)return;
@@ -4626,6 +4675,10 @@ async function requestFirstText(tid){
                 if(job){job.firstFallback=true;return;}
                 if(threadMessages(tid).some(m=>m.origin===L))return;
             }
+            if(msg&&storyPhotoRunning.has(key)){dlog('first text: story photo already running');return;}
+            // 문자는 들어왔는데 사진만 빠졌으면 사진부터
+            if(msg&&!st.mainLinkSkipKeys?.includes(key)&&await addStoryPhoto(tid,L,{force:true}))return;
+            if(store()!==st)return;
         }
         generateTexts(tid,initiateTask(tid),{notify:false});
     }catch(e){dlog('first text error',String(e?.message||e));generateTexts(tid,initiateTask(tid),{notify:false});}
@@ -6819,7 +6872,7 @@ async function checkMainChat(atIndex) {
     // Recover only the newest scene(s) with a strong destination, not every old deliberately deleted bubble.
     if(!msg.is_user&&(!alreadySeen||idx>=chat.length-3)){
         const exact=resolveExplicitPrivateReply(text,msg,idx,st,chat);
-        if(exact&&await storeExplicitPrivateReply(st,chat,msg,idx,key,exact))return;
+        if(exact&&await storeExplicitPrivateReply(st,chat,msg,idx,key,exact)){void addStoryPhoto(exact.tid,idx);return;}
     }
     if (!hit) { dlog(`#${idx}`, 'no texting cue'); return; }
     dlog(`#${idx}`, msg.is_user ? 'user' : (msg.name || 'char'), 'hit:', hit);
