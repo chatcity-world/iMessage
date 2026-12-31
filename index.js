@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.232';
+const ISM_VERSION = '3.34.233';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -854,7 +854,7 @@ const EN_UI_RE = [
     [/^다음 답장까지 · 폰 못 보는 사람 없음$/, 'Until next reply · No one busy'], [/^다음 답장까지 · (.+) (\d{2}:\d{2})$/, 'Until next reply · $1 $2'],
     [/^(\d{1,2}:\d{2})까지$/, 'until $1'], [/^답장 예정 · (.+)$/, 'Reply due · $1'], [/^(.+) 제외$/, 'Remove $1'], [/^사진 (\d+)$/, 'Photo $1'],
 ];
-const EN_UI_SKIP = '.ism-bubble, .ism-tr, .ism-lprev, .ism-bn-text, .ism-reasons-text, .ism-inline-quote, .ism-ctx-who, input, textarea, [contenteditable="true"]';
+const EN_UI_SKIP = '.ism-plusmenu, .ism-bubble, .ism-tr, .ism-lprev, .ism-bn-text, .ism-reasons-text, .ism-inline-quote, .ism-ctx-who, input, textarea, [contenteditable="true"]';
 function enUiText(t){
     const k=String(t||'').trim();
     if(!k||!/[가-힣]/.test(k))return null;
