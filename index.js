@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.225';
+const ISM_VERSION = '3.34.226';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -4192,6 +4192,22 @@ async function runPhoneJob(job) {
             // Linked replies are retried after story events. Detached replies already have a one-shot real-time reservation.
             if(job.retryCheck && !(job.retryCheck.detached?pendingRetryValid(job):await checkPendingReply(job)))continue;
             const groupJob = contactById(job.tid)?.type === 'group';
+            // 메인 연동: 메인 채팅 최근 답에서 이 사람이 유저한테 보낸 문자가 갠톡에 아직 없으면, 지어내지 말고 그 문자부터 옮김
+            if (mainLinkEnabled() && !groupJob && !job.fixedLines) {
+                const miss = storyTextMissingDm(job.tid);
+                if (miss) {
+                    dlog('story text missing in dm → transfer instead', threadName(job.tid), miss.lines.map(t => t.slice(0, 30)));
+                    currentOrigin = miss.idx; currentOriginKey = miss.key;
+                    const ls = miss.lines.map(t => ({ sender: job.tid, text: t }));
+                    generateTexts(job.tid,
+                        `The latest story message shows these texts from ${threadName(job.tid)} to ${userName()} in their private chat. ` +
+                        'Rewrite each numbered message as a phone text, keeping its meaning and the sender\'s voice (just clean it into texting form; do not add anything). ' +
+                        'Output exactly one line per number, in the same order, formatted as "<number>: <message>". Do not write names.\n' +
+                        ls.map((l, i) => `${i + 1}. ${l.text}`).join('\n'),
+                        { allowSkip: false, fixedLines: ls });
+                    continue;
+                }
+            }
             const initialMembers = groupJob ? new Set(threadPeople(job.tid)) : null;
             if (groupJob && !initialMembers.size) continue;
             // 내 메인 메시지에서 나온 작업인데 그 사이 AI 답이 나왔으면 건너뜀 (그 답에 문자가 있으면 그쪽에서 옮김 → 두 번 들어가는 것 방지)
@@ -6602,6 +6618,25 @@ function storyTextMissingIn(g){
     if(!groupDestinationEvidence(text,[g],peopleContacts(),userName())?.explicit)return null;
     if(threadMessages(g.id).some(m=>m.origin===L))return null;
     return {idx:L,key:String(chat[L].send_date||chat[L].gen_started||hash(text))};
+}
+/** 메인 채팅 최근 답에서 이 사람이 유저한테 보낸 백틱 문자가 갠톡(다른 방 포함)에 아직 없으면 그 문자들 */
+function storyTextMissingDm(id){
+    const p=contactById(id);
+    if(!p||p.type==='group')return null;
+    const chat=ctx().chat||[];
+    let L=chat.length-1; while(L>=0&&(chat[L]?.is_system||chat[L]?.is_user))L--;
+    if(L<0)return null;
+    const msg=chat[L],text=String(msg.mes||'');
+    if(threadMessages(id).some(m=>m.origin===L))return null;
+    const names=[p.name,...aliasesOf(p.name)].filter(n=>String(n||'').length>=2);
+    if(!nameMatches(p.name,String(msg.name||''))&&!names.some(n=>text.toLowerCase().includes(String(n).toLowerCase())))return null;
+    const groups=groupThreads();
+    if(groups.some(g=>groupDestinationEvidence(text,[g],peopleContacts(),userName())?.explicit))return null; // 단톡 장면은 단톡 쪽에서
+    const all=Object.keys(store()?.threads||{});
+    const lines=backtickLines(text).filter(q=>!groups.some(g=>isGroupTitleBacktick(q,g,peopleContacts(),userName())))
+        .filter(t=>!all.some(tid=>linesPresent(tid,[{sender:id,text:t}])));
+    if(!lines.length)return null;
+    return {idx:L,key:String(msg.send_date||msg.gen_started||hash(text)),lines};
 }
 /** 메인 채팅 답에서 이 단톡으로 보낸 문자만 뽑아 단톡방에 넣음 (감지에서 빠졌을 때). 'none' | true */
 async function extractGroupStoryTexts(g, miss){
