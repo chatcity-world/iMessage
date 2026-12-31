@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.226';
+const ISM_VERSION = '3.34.227';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -1882,7 +1882,8 @@ function logReplyReason(tid,status,reason,dueAt=null,messageId=undefined,group=n
     refreshReplyReasons(tid);
     return true;
 }
-function job_allowsNoReply(job) { return !!(job?.allowNoReply||job?.allowUserLines); }
+// 메인 채팅에서 이미 보냈다고 나온 문자·사진(storyTransfer)은 폰 볼 수 있는 상태인지 따지지 않음
+function job_allowsNoReply(job) { return !job?.storyTransfer&&!!(job?.allowNoReply||job?.allowUserLines); }
 
 function buildQuietPrompt(tid, task, sections=[], job=null) {
     sections.push(['작업 지시',`Task: ${task}`]);
@@ -3138,13 +3139,14 @@ function forceChIdFor(tid) {
 }
 
 /** tid 스레드에 상대방 문자를 생성해서 추가 */
-function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null, fromMainLink = false, idleStarters = null, idleActivity = null, idleBatch = false, offline = null, catchupWait = false } = {}) {
+function generateTexts(tid, task, { notify = true, allowNoReply = false, allowSkip = false, allowUserLines = false, fixedLines = null, fromUserIdx = null, contextualTime = false, retryNamedTransfer = false, pfpSenders = null, pfpStore = null, pfpEpoch = null, pfpEvents = [], retryCheck = null, fromMainLink = false, idleStarters = null, idleActivity = null, idleBatch = false, offline = null, catchupWait = false, storyTransfer = false, firstFallback = false } = {}) {
     const linked = !retryCheck?.detached && (fromMainLink || storyTransferActive || currentOrigin != null || Number.isInteger(fromUserIdx));
     if (linked && !mainLinkEnabled()) return;
     if (!available() || !contactById(tid) || (contactById(tid)?.type === 'group' && !threadPeople(tid).length)) return;
     if(offline)offline={...offline,enabledSince:Number(settings().offlineEnabledSince)||0};
     const catchupLock=offline||catchupWait?{boundary:Number(settings().offlineEnabledSince)||0}:null;
-    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, idleStarters, idleActivity, idleBatch, offline, catchupLock, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, phoneClearEpoch:threadClearEpoch(store(),tid), origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null });
+    queue.push({ tid, task, notify, allowNoReply, allowSkip, allowUserLines, fixedLines, fromUserIdx, contextualTime, retryNamedTransfer, pfpSenders, pfpStore, pfpEpoch, pfpEvents, retryCheck, idleStarters, idleActivity, idleBatch, offline, catchupLock, mainLinkEpoch:linked?mainLinkEpoch:null, phoneStore:store(), phoneEpoch:mainLinkEpoch, phoneClearEpoch:threadClearEpoch(store(),tid), origin: currentOrigin, originKey: currentOrigin !== null ? currentOriginKey : null, storyTransfer, firstFallback });
+    markStoryPending(queue[queue.length - 1]);
     currentOrigin = null; // 한 번만 사용
     pumpPhoneQueue();
 }
@@ -4193,7 +4195,7 @@ async function runPhoneJob(job) {
             if(job.retryCheck && !(job.retryCheck.detached?pendingRetryValid(job):await checkPendingReply(job)))continue;
             const groupJob = contactById(job.tid)?.type === 'group';
             // 메인 연동: 메인 채팅 최근 답에서 이 사람이 유저한테 보낸 문자가 갠톡에 아직 없으면, 지어내지 말고 그 문자부터 옮김
-            if (mainLinkEnabled() && !groupJob && !job.fixedLines) {
+            if (mainLinkEnabled() && !groupJob && !job.fixedLines && !job.storyTransfer) {
                 const miss = storyTextMissingDm(job.tid);
                 if (miss) {
                     dlog('story text missing in dm → transfer instead', threadName(job.tid), miss.lines.map(t => t.slice(0, 30)));
@@ -4388,6 +4390,7 @@ async function runPhoneJob(job) {
                 }
             } catch (e) {
                 if(!mainLinkJobValid(job))continue;
+                job.genFailed = true;
                 console.error('[iMessage] generation failed', e);
                 dlog('gen error', String(e?.message || e).slice(0, 120));
                 noteApiError(e);
@@ -4542,6 +4545,92 @@ async function runPhoneJob(job) {
     } while(false);
 }
 let queueDrainWaiters=[];
+/* 메인 채팅 문자 옮기기 확인: 실제로 끝나기 전엔 '진행 중'으로 저장해 두고, 실패하면 다시 시도.
+ * 새로고침 등으로 끊기면 채팅을 다시 열 때 처리 기록을 풀어 다시 옮김 */
+const STORY_RETRY_MS=[8000,40000];
+function isStoryJob(job){return !!(job&&job.originKey&&job.origin!=null&&!Number.isInteger(job.fromUserIdx)&&!(ctx().chat||[])[job.origin]?.is_user);}
+function markStoryPending(job){
+    const st=job?.phoneStore;
+    if(!st||!isStoryJob(job))return;
+    st.storyPending ||= {};
+    st.storyPending[job.originKey]=(st.storyPending[job.originKey]||0)+1;
+    void persist();
+}
+function clearStoryPending(st,key){
+    if(!st?.storyPending?.[key])return;
+    if(--st.storyPending[key]<=0)delete st.storyPending[key];
+}
+function unmarkStory(st,key){
+    const norm=k=>String(k||'').replace(/^\d+\|/,'');
+    if(Array.isArray(st.seenKeys))st.seenKeys=st.seenKeys.filter(k=>norm(k)!==key);
+    for(const [i,k] of Object.entries(st.seenMsg||{}))if(norm(k)===key){delete st.seenMsg[i];if(st.byIdx)delete st.byIdx[i];}
+}
+function recoverStoryPending(st){
+    const keys=Object.keys(st?.storyPending||{});
+    if(!keys.length)return;
+    for(const key of keys)unmarkStory(st,key);
+    delete st.storyPending;
+    dlog('unfinished story transfer → scan again',keys.length);
+    void persist();
+}
+function settleStoryJob(job){
+    if(!isStoryJob(job))return;
+    const st=job.phoneStore;
+    if(!mainLinkJobValid(job))return; // 채팅 전환 등으로 끊김 → 진행 중 표시를 남겨 다음에 열 때 다시
+    if(job.genFailed){
+        const n=job.storyTries||0;
+        if(n<STORY_RETRY_MS.length){
+            dlog('story transfer failed → retry',threadName(job.tid),n+1);
+            setTimeout(()=>{
+                if(!mainLinkJobValid(job))return;
+                const msg=(ctx().chat||[])[job.origin];
+                if(!msg||String(msg.send_date||msg.gen_started||hash(String(msg.mes||'')))!==job.originKey){clearStoryPending(st,job.originKey);return;}
+                queue.push({...job,genFailed:false,storyTries:n+1});
+                pumpPhoneQueue();
+            },STORY_RETRY_MS[n]);
+            return;
+        }
+        dlog('story transfer failed',threadName(job.tid));
+        clearStoryPending(st,job.originKey);
+        unmarkStory(st,job.originKey); // 완료로 치지 않음 → 다음 확인 때 다시
+        void persist();
+        return;
+    }
+    clearStoryPending(st,job.originKey);
+    void persist();
+    // '상대가 먼저 문자 보내기'로 확인했는데 옮길 게 없던 장면이면 원래대로 새 문자
+    if(job.firstFallback&&!threadMessages(job.tid).some(m=>m.origin===job.origin||m.originKey===job.originKey))
+        generateTexts(job.tid,initiateTask(job.tid),{notify:false});
+}
+function storyJobRunning(tid){return [...queue,...activePhoneJobs.values()].some(j=>j.tid===tid&&isStoryJob(j));}
+let firstBusy=false;
+/** '상대가 먼저 문자 보내기': 메인 채팅 최근 답에 아직 안 들어온 문자·사진이 있으면 그것부터, 없으면 새로 씀 */
+async function requestFirstText(tid){
+    if(firstBusy)return;
+    firstBusy=true;
+    try{
+        const st=store();
+        if(mainLinkEnabled()&&settings().autoDetect&&st){
+            if(storyJobRunning(tid)){dlog('first text: story transfer already running');return;}
+            const chat=ctx().chat||[];
+            let L=chat.length-1;while(L>=0&&(chat[L]?.is_system||chat[L]?.is_user))L--;
+            const msg=chat[L],text=String(msg?.mes||'');
+            const key=msg?String(msg.send_date||msg.gen_started||hash(text)):'';
+            const inApp=Object.values(st.threads||{}).some(th=>(th.messages||[]).some(m=>m.origin===L||m.originKey===key));
+            if(msg&&!inApp&&!st.mainLinkSkipKeys?.includes(key)&&looksLikeTexting(text)){
+                unmarkStory(st,key);
+                dlog('first text → check story texts first','#'+L);
+                await checkMainChat(L);
+                if(store()!==st)return;
+                const job=[...queue,...activePhoneJobs.values()].find(j=>j.tid===tid&&isStoryJob(j));
+                if(job){job.firstFallback=true;return;}
+                if(threadMessages(tid).some(m=>m.origin===L))return;
+            }
+        }
+        generateTexts(tid,initiateTask(tid),{notify:false});
+    }catch(e){dlog('first text error',String(e?.message||e));generateTexts(tid,initiateTask(tid),{notify:false});}
+    finally{firstBusy=false;}
+}
 function pumpPhoneQueue(){
     // Claim before awaiting: simultaneous callers cannot start two jobs in one room.
     while(phoneWorkAvailable()){
@@ -4552,6 +4641,7 @@ function pumpPhoneQueue(){
         activePhoneJobs.set(job.tid,job);
         ourGenerating=true;
         void runPhoneJob(job).catch(e=>dlog('room job error',String(e?.message||e))).finally(()=>{
+            try{settleStoryJob(job);}catch(e){dlog('story settle error',String(e?.message||e));}
             if(activePhoneJobs.get(job.tid)===job){
                 // Paint all delivered messages before releasing the composer.
                 // The job stays registered until this render has finished.
@@ -6500,7 +6590,34 @@ function isGroupTitleBacktick(value,group,people,user){
     return groupDestNorm(value)===groupDestNorm(group.name)||groupMemberLists(value,people,user,true).some(ids=>sameGroupMembers(ids,group.members));
 }
 
+const PHOTO_KO='(?<![가-힣])(?:사진|셀카|셀피|이미지|인증샷)';
+const PHOTO_EN='(?:photo(?:graph)?s?|pics?|pictures?|snapshots?|selfies?|images?)';
+const STORY_PHOTO_RES=[
+    new RegExp(PHOTO_KO+'[^.!?\\n]{0,50}(?:보냈|보내왔|보내\\s왔|보낸다|보내온다|전송했|전송한다|첨부했|첨부한다|날렸|날아왔|날아들|도착했|도착한다)(?!던|었)','iu'),
+    new RegExp(PHOTO_KO+'(?:\\s*(?:한|두|세|몇|\\d+)\\s*장)?(?:이|가|도)?\\s*(?:왔다|왔고|왔는데|떴다)','iu'),
+    new RegExp("(?<!had\\s|'d\\s|’d\\s)\\b(?:sent|sends|sending|attached|attaches|attaching|texted|texts|fired\\s+off|fires\\s+off|fired\\s+back|shot\\s+back|dropped)\\b[^.!?\\n]{0,120}\\b"+PHOTO_EN+"\\b",'iu'),
+    new RegExp('\\b'+PHOTO_EN+'\\b[^.!?\\n]{0,60}\\b(?:and|then|before)\\b[^.!?\\n]{0,30}\\b(?:sent|sends|sending|(?:hit|hits|pressed|presses|tapped|taps)\\s+send)\\b','iu'),
+    new RegExp('\\b'+PHOTO_EN+'\\b\\s+(?:followed|follows|arrived|arrives|came\\s+through|comes\\s+through|popped\\s+up|pops\\s+up|landed)\\b','iu'),
+];
+const STORY_TEXT_RES=[
+    /(?<![가-힣])(?:문자|메시지|메세지|카톡|톡|답장|디엠)(?:을|를|도|만)?\s*(?:[가-힣0-9]+\s+){0,3}(?:보냈|보내왔|보낸다|보내온다|남겼|남긴다|날렸|날린다|전송했|전송한다)(?!던|었)/iu,
+    /(?<![가-힣])(?:문자|카톡|톡|답장|디엠)(?:을|를|도)?\s*(?:했다|했고|했는데|한다)(?![가-힣])/iu,
+    /(?<![가-힣])(?:문자|메시지|메세지|카톡|톡|답장|디엠)(?:이|가|도)?\s*(?:[가-힣0-9]+\s+){0,2}(?:왔다|왔고|왔는데|도착했|날아왔|날아들|떴다)/iu,
+    /(?<!had\s|'d\s|’d\s)\b(?:sent|sends|sending|fired\s+off|fires\s+off|shot\s+off|shoots\s+off|typed\s+out|types\s+out|typed|types|thumbed\s+out|thumbs\s+out|tapped\s+out|taps\s+out|dashed\s+off)\b[^.!?\n]{0,50}\b(?:texts?|messages?|dms?|imessages?|reply)\b/iu,
+    /\b(?:hit|hits|pressed|presses|tapped|taps)\s+send\b/iu,
+    /\b(?:he|she|they)\s+texts\b|\btexts\s+(?:her|him|them|you|back|again)\b/iu,
+];
+/** 정해진 표현 목록에 없어도 문자·사진을 보내거나 도착한 서술이면 그 위치 (대사 안은 이미 지워진 글을 넣을 것) */
+function broadTextCue(masked) {
+    let best=null;
+    for(const [label,list] of [['(text sent)',STORY_TEXT_RES],['(photo sent)',STORY_PHOTO_RES]])for(const re of list){
+        const m=re.exec(masked);
+        if(m&&(!best||m.index<best.pos))best={hit:label,pos:m.index};
+    }
+    return best;
+}
 function storySentPhoto(text) {
+    if(STORY_PHOTO_RES.some(re=>re.test(text)))return true;
     if(/\[(?:photo\s+attached|picture\s+attached|image\s+attached|사진\s*첨부|이미지\s*첨부|첨부\s*(?:사진|이미지))\s*[:：]/i.test(text))return true;
     return /\b(?:sent|sends|sending|posted|posts|posting|shared|shares|sharing|uploaded|uploads|uploading|dropped|drops|fired|fired off|fired back)\b[^.!?\n]{0,240}\b(?:photo(?:graph)?|pic(?:ture)?|snapshot|selfie|image)\b|\b(?:photo(?:graph)?|pic(?:ture)?|snapshot|selfie|image)\b[^.!?\n]{0,160}\b(?:sent|posted|shared|uploaded|dropped)\b|(?:사진|셀카|이미지)[^.!?\n]{0,80}(?:보냈|보낸|올렸|올린|공유했|첨부했)/iu.test(text);
 }
@@ -6579,6 +6696,7 @@ function textingCue(text, isUser = false) {
             if (device.test(around) && (signal.test(around) || message.test(around))) { hit = '(phone backtick)'; pos = bt[0].index; }
         }
     }
+    if (!hit && !isUser) { const b = broadTextCue(lower); if (b) { hit = b.hit; pos = b.pos; } }
     if (!hit && isUser && extractNamedLines(text, peopleContacts()).length >= 2) { hit = '(group lines)'; pos = 0; }
     if (!hit && isUser && backtickLines(text).length) { hit = '(backtick)'; pos = text.indexOf('`'); }
     return { hit, pos, senderPos };
@@ -6825,11 +6943,13 @@ function transferStoryPart(text,msg,idx,key,gtid,who,hit,st){
     const author = msg.is_user ? userName() : (msg.name || who.name);
     generateTexts(who.id,
         `In the latest story message (written by ${author}), the narration indicates that ${who.name} sent a text message to ${userName()} ` +
-        `(matched phrase: "${hit}"). Write exactly that text message as it arrives on ${userName()}'s phone. ` +
+        `or a photo (matched phrase: "${hit}"). Write exactly that text message as it arrives on ${userName()}'s phone. ` +
+        `It has already been sent, so do not judge whether ${who.name} is busy. Transcribe only what is sent during THIS scene; skip texts or photos that are merely remembered, talked about, planned, or taken but not sent. ` +
+        `If a photo or selfie is sent, output one separate line per photo, "[PIC: WHO | English description of what the scene says it shows]", in story order; never omit it or replace it with a promise. If only a photo is sent, output only that line. ` +
         `If the story already states or quotes what the text says, use that content (you may split it into bubbles). ` +
         `If the narration actually describes ${userName()} texting ${who.name}: FIRST output ${userName()}'s text exactly as the story gives it (or a natural version of what the story says was sent), one bubble per line, each line starting with ">> ". THEN write ${who.name}'s reply (or [NO_REPLY]/[SEEN] if ${who.name} realistically wouldn't reply now). ` +
-        `IMPORTANT: this is ${userName()}'s phone. If the text in the story was sent to someone OTHER than ${userName()} (e.g. to another character), or was exchanged between other characters, ${userName()} cannot see it: output ONLY [NOT_FOR_USER]. Transcribe only texts in this exact private conversation, never group chat messages or spoken dialogue. If the scene explicitly contains a photo sent to this private chat, include its PIC directive. SOURCE SCENE:\n${text}`,
-        { allowSkip: true, allowUserLines: true, fromUserIdx: msg.is_user ? idx : null },
+        `IMPORTANT: this is ${userName()}'s phone. If the text in the story was sent to someone OTHER than ${userName()} (e.g. to another character), or was exchanged between other characters, ${userName()} cannot see it: output ONLY [NOT_FOR_USER]. Transcribe only texts in this exact private conversation, never group chat messages or spoken dialogue. SOURCE SCENE:\n${text}`,
+        { allowSkip: true, allowUserLines: true, fromUserIdx: msg.is_user ? idx : null, storyTransfer: true },
     );
 }
 
@@ -7618,7 +7738,7 @@ function bindUI() {
         }
         if (a === 'photo') { $root.find('.ism-file')[0]?.click(); return; }
         if (a === 'generate-photo') { openUserPhotoDraft(currentThread); return; }
-        if (a === 'first') { if (currentThread) generateTexts(currentThread, initiateTask(currentThread), { notify: false }); return; }
+        if (a === 'first') { if (currentThread) void requestFirstText(currentThread); return; }
         if (a === 'clock') { setTimeout(openPhoneClockSheet, 260); return; }
         if (a === 'setclock') {
             const v = String($root.find('.ism-clock-in').val() || '').slice(0, 16);
@@ -11222,7 +11342,7 @@ jQuery(async () => {
         summaryPending.clear();
         closeReplyFocus({restore:false});
         replyDrafts.clear();inlineDrafts.clear();
-        setTimeout(() => { if(!mainLinkEnabled())return; const st = store(); const n = (ctx().chat || []).length; if (st) st.detectFrom = Math.max(0, n - 2); }, 30);
+        setTimeout(() => { if(!mainLinkEnabled())return; const st = store(); const n = (ctx().chat || []).length; if (st) { recoverStoryPending(st); st.detectFrom = Math.max(0, n - 2); } }, 30);
         setTimeout(() => { rerender(); updateInjection(); updateTimePreview(); renderNpcSettings(); $('#ism_sumbox').empty(); }, 50);
         setTimeout(() => scanNpcs(), 3000); // 처음 여는 채팅이면 바로 인물 수집
         setTimeout(resumePics, 500);
