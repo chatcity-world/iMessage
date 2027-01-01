@@ -2376,6 +2376,15 @@ html.ism-open #slk-mobile-footer {
 #ism-root .ism-user-photo-draft .ism-draft-input{display:block;box-sizing:border-box;width:100%;min-height:100px;max-height:180px;resize:vertical;padding:12px;border:1px solid var(--ism-line);border-radius:14px;background:var(--ism-them);color:var(--ism-text);font:400 16px/22px var(--ism-font);outline:none}
 #ism-root .ism-user-photo-draft .ism-draft-input:focus{border-color:var(--ism-blue,#007aff)}
 #ism-root .ism-user-photo-draft .ism-draft-input::placeholder{color:var(--ism-sub)}
+#ism-root .ism-user-photo-draft .ism-draft-edit{display:block;box-sizing:border-box;width:100%;min-height:68px;max-height:160px;resize:vertical;margin:10px 0 0;padding:10px 12px;border:1px solid rgba(142,142,147,.30);border-radius:14px;background:var(--ism-bg);color:var(--ism-sub);font:400 14px/20px var(--ism-font);outline:none}
+#ism-root .ism-user-photo-draft .ism-draft-edit:focus{border-color:var(--ism-blue,#007aff);color:var(--ism-text)}
+#ism-root .ism-user-photo-draft .ism-draft-edit:disabled{opacity:.6}
+#ism-root .ism-user-photo-draft .ism-draft-genrow{display:flex;gap:8px;align-items:stretch}
+#ism-root .ism-user-photo-draft .ism-draft-result .ism-draft-genrow{margin-top:10px}
+#ism-root#ism-root .ism-user-photo-draft .ism-draft-genrow .ism-pick-photo-regenerate{margin-top:0}
+#ism-root#ism-root .ism-user-photo-draft .ism-draft-genrow .ism-pick-photo-regenerate{flex:1 1 0;width:auto!important;min-width:0}
+
+#ism-root#ism-root .ism-user-photo-draft .ism-draft-stop{flex:0 0 96px;width:96px!important;min-width:0;min-height:46px;margin:0;padding:11px 16px!important;border:0!important;border-radius:16px;background:var(--ism-them)!important;color:#ff3b30!important;font:600 16px/22px var(--ism-font)!important}
 #ism-root .ism-user-photo-draft .ism-draft-people{margin:14px 0 2px}
 #ism-root .ism-user-photo-draft .ism-draft-label{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--ism-text);font:600 14px/20px var(--ism-font);margin-bottom:8px}
 #ism-root .ism-user-photo-draft .ism-draft-count{color:var(--ism-sub);font:400 12px/18px var(--ism-font);font-variant-numeric:tabular-nums}

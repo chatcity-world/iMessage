@@ -8,7 +8,7 @@
  */
 
 const MODULE = 'iphone_messages';
-const ISM_VERSION = '3.34.237';
+const ISM_VERSION = '3.34.238';
 const META_KEY = 'iphone_messages';
 const DETACHED_META_KEY = META_KEY + '_detached';
 const INJECT_KEY = 'iphone_messages_thread';
@@ -9557,7 +9557,11 @@ function refreshUserPhotoDraft(s) {
     $s.find('.ism-wall-head b').text(result?'사진 재생성 및 선택':'사진 생성');
     $s.find('.ism-draft-form').prop('hidden',result);
     $s.find('.ism-draft-result').prop('hidden',!result);
-    $s.find('[data-draft-action="generate"]').prop('hidden',result);
+    $s.find('.ism-draft-genrow-first').prop('hidden',result);
+    $s.find('[data-draft-action="stop"]').prop('hidden',!busy);
+    const edit=$s.find('.ism-draft-edit');
+    if(p&&s.editFor!==p){s.editFor=p;edit.val(p.desc??s.description);}
+    edit.prop('disabled',busy||sending);
     $s.find('.ism-draft-actions').prop('hidden',!result);
     $s.find('.ism-draft-input,[data-draft-mode],.ism-draft-add-person,[data-draft-remove]').prop('disabled',busy||sending);
     refreshDraftPeople(s);
@@ -9565,7 +9569,7 @@ function refreshUserPhotoDraft(s) {
     $s.find('.ism-pick-photo-preview').html(p?`<img src="${esc(p.src)}" alt="선택한 사진" draggable="false">`:'');
     $s.find('.ism-pick-photo-history').html(versions.length>1?`<div class="ism-wall-section-title">생성한 사진</div><div class="ism-wall-grid">${versions.map((v,i)=>`<button type="button" class="ism-wall-tile${i===selected?' selected':''}" data-draft-version="${i}" aria-label="사진 ${i+1}" aria-pressed="${i===selected}" ${sending?'disabled':''}><span class="ism-wall-swatch"><img class="ism-wall-art" src="${esc(v.src)}" alt="" loading="lazy" draggable="false"><span class="ism-wall-check" aria-hidden="true">✓</span></span></button>`).join('')}</div>`:'');
     revealSelectedPhotoHistory($s);
-    $s.find('[data-draft-action="regenerate"]').prop('disabled',busy||sending).html(busy?'<i class="ism-spin"></i>재생성 중…':SVG_REFRESH+'사진 재생성');
+    $s.find('[data-draft-action="regenerate"]').prop('disabled',busy||sending||(result&&!String(edit.val()||'').trim())).html(busy?'<i class="ism-spin"></i>재생성 중…':SVG_REFRESH+'사진 재생성');
     $s.find('[data-draft-action="send"]').prop('disabled',!result||busy||sending).text(sending?'전송 중…':'전송');
     $s.find('[data-draft-action="save"]').prop('disabled',!result||sending);
     $s.find('.ism-pick-photo-status').text(s.status||'');
@@ -9574,16 +9578,19 @@ async function generateUserPhotoDraft(s) {
     if(!photoDraftVisible(s)||s.busy||s.sending||!s.description.trim())return;
     const people=selectedDraftPeople(s);
     if(people.length>USER_PHOTO_REF_LIMIT)return;
-    s.busy=true;s.status='';s.$s?.find('.ism-draft-input').trigger('blur');refreshUserPhotoDraft(s);
+    const token=s.genToken=(s.genToken||0)+1,desc=s.description;
+    const live=()=>photoDraftAlive(s)&&s.genToken===token;
+    s.busy=true;s.status='';s.$s?.find('.ism-draft-input,.ism-draft-edit').trigger('blur');refreshUserPhotoDraft(s);
     try{
-        const result=await requestDraftPhoto(s,people);
-        if(!result||!photoDraftAlive(s))return;
-        s.versions.push(makePhotoDraftVersion(result.photo));
+        const result=await requestDraftPhoto(s,people,live);
+        if(!result||!live())return;
+        s.versions.push(Object.assign(makePhotoDraftVersion(result.photo),{desc}));
         s.selected=s.versions.length-1;s.status=result.note;
     }catch(e){
-        if(photoDraftAlive(s))s.status='사진 생성에 실패했어요. 다시 시도해 주세요.';
+        if(live())s.status='사진 생성에 실패했어요. 다시 시도해 주세요.';
         dlog('user photo failed',String(e?.message||e).slice(0,180));
     }finally{
+        if(s.genToken!==token)return; // 중지됨: 이미 정리했음
         s.busy=false;
         if(photoDraftAlive(s)){
             refreshUserPhotoDraft(s);
@@ -9660,12 +9667,13 @@ function openUserPhotoDraft(tid) {
       </div>
       <div class="ism-draft-result" hidden>
         <div class="ism-pick-photo-preview"></div>
-        <button type="button" class="ism-pick-photo-regenerate ism-draft-regenerate" data-draft-action="regenerate"></button>
+        <textarea class="ism-draft-edit" rows="3" maxlength="1000" aria-label="사진 설명" placeholder="사진 설명을 고쳐서 다시 생성할 수 있어요"></textarea>
+        <div class="ism-draft-genrow"><button type="button" class="ism-pick-photo-regenerate ism-draft-regenerate" data-draft-action="regenerate"></button><button type="button" class="ism-draft-stop" data-draft-action="stop" hidden>중지</button></div>
         <div class="ism-pick-photo-history"></div>
       </div>
       </div>
       <div class="ism-pick-photo-footer">
-        <button type="button" class="ism-pick-photo-regenerate" data-draft-action="generate">사진 생성</button>
+        <div class="ism-draft-genrow ism-draft-genrow-first"><button type="button" class="ism-pick-photo-regenerate" data-draft-action="generate">사진 생성</button><button type="button" class="ism-draft-stop" data-draft-action="stop" hidden>중지</button></div>
         <div class="ism-draft-actions" hidden><button type="button" class="ism-photo-save" data-draft-action="save">${SVG_PHOTO_SAVE}사진 저장</button><button type="button" data-draft-action="send">전송</button></div>
         <p class="ism-pick-photo-note">전송한 사진 외에는 모두 영구 삭제됩니다.</p>
         <div class="ism-pick-photo-status" role="status" aria-live="polite"></div>
@@ -9678,6 +9686,7 @@ function openUserPhotoDraft(tid) {
     $s.on('focusin','.ism-draft-input',()=>updateDraftKeyboardLayout(s));
     $s.on('focusout','.ism-draft-input',()=>requestAnimationFrame(()=>updateDraftKeyboardLayout(s)));
     $s.on('click','[data-draft-mode]',function(){if(!(s.$s===$s&&photoDraftVisible(s))||s.busy||s.versions.length)return;s.mode=this.dataset.draftMode;refreshDraftPeople(s);});
+    $s.on('input','.ism-draft-edit',function(){if(s.$s===$s&&photoDraftVisible(s))$s.find('[data-draft-action="regenerate"]').prop('disabled',s.busy||s.sending||!this.value.trim());});
     $s.on('input','.ism-draft-input',function(){if((s.$s===$s&&photoDraftVisible(s))&&!s.busy){s.description=this.value;s.peopleOpen=false;refreshDraftPeople(s);}});
     $s.on('click','[data-draft-people-toggle]',function(){
         if(s.$s!==$s||!photoDraftVisible(s)||this.disabled||s.busy||s.sending)return;
@@ -9705,6 +9714,18 @@ function openUserPhotoDraft(tid) {
         if(!(s.$s===$s&&photoDraftVisible(s)))return;
         const action=this.dataset.draftAction;
         if(action==='close'){closeSheet();return;}
+        if(action==='stop'){
+            if(!s.busy)return;
+            s.genToken=(s.genToken||0)+1;s.busy=false;s.status='생성을 중지했어요.';
+            refreshUserPhotoDraft(s);
+            if(store()===s.st&&currentThread===s.tid)$root?.find('.ism-plusmenu [data-a="generate-photo"]').text(photoDraftMenuLabel(s.tid));
+            return;
+        }
+        if(action==='regenerate'){
+            const t=String($s.find('.ism-draft-edit').val()||'').trim();
+            if(!t)return;
+            s.description=t;$s.find('.ism-draft-input').val(t);
+        }
         if(action==='generate'||action==='regenerate'){void generateUserPhotoDraft(s);return;}
         if(action==='send'){void sendUserPhotoDraft(s);return;}
         if(action==='save'&&s.versions[s.selected]&&!s.sending)shareCapture(s.versions[s.selected].file);
